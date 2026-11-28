@@ -60,7 +60,7 @@ import { badRequest } from "../errors";
 import { absorptionRateEntries, standardCostHistory } from "./costing-settings";
 import { workspaceTimeZone } from "./time-zone";
 import { findBatch } from "./ports/production";
-import { batchOperationsCost } from "./ports/routings";
+import { batchOperationsCost, recordedOperationsByBatch } from "./ports/routings";
 import { approvedCreditLines } from "./purchase-credit-notes";
 import { approvedInvoiceLines } from "./ports/purchase-invoices";
 import { findLot, itemSummary, num } from "./ports/stock";
@@ -339,6 +339,11 @@ export async function loadGraph(
   );
   const itemMap = new Map(itemRows.map((r) => [r.id, r]));
 
+  const recordedOperations = new Map(
+    await inChunks([...batches.keys()], async (ids) => [
+      ...(await recordedOperationsByBatch(db, workspaceId, ids)),
+    ]),
+  );
   const graph: CostingGraph = {
     items: new Map(itemRows.map((r) => [r.id, toCostingItem(r)])),
     lots: new Map(
@@ -353,7 +358,12 @@ export async function loadGraph(
         },
       ]),
     ),
-    batches: new Map([...batches.values()].map((b) => [b.id, toCostingBatch(b, timeZone)])),
+    batches: new Map(
+      [...batches.values()].map((b) => [
+        b.id,
+        { ...toCostingBatch(b, timeZone), recordedOperations: recordedOperations.get(b.id) },
+      ]),
+    ),
     versions: new Map(
       versions.map((v): [string, CostingRecipeVersion] => [
         v.id,
@@ -430,6 +440,7 @@ function batchCostView(cost: BatchCost, loaded: Loaded) {
 /** The headline figures of a batch's cost, for lists. */
 const costSummary = (cost: BatchCost, output: ItemRow) => ({
   actualCost: cost.actualCost,
+  operationCost: cost.operationCost,
   estimatedPercent: cost.estimatedPercent,
   costComplete: cost.costComplete,
   provisional: cost.provisional,
@@ -511,7 +522,7 @@ export async function getBatchCost(
     conversion,
     operations,
     /** Materials, absorbed conversion and work-centre time together. */
-    totalCost: Math.round((cost.actualCost + conversion.total + (operations?.actualCost ?? 0)) * 100) / 100,
+    totalCost: Math.round((cost.actualCost + conversion.total + cost.operationCost) * 100) / 100,
   };
 }
 

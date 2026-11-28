@@ -1,6 +1,7 @@
 import {
   JOB_CARD_MAX_LOG_MINUTES,
   batchFactor,
+  openBatchStatuses,
   blockingPrevious,
   expectedOperationMinutes,
   jobCardStatusLabels,
@@ -150,6 +151,7 @@ const cardChange = (row: CardRow): ChangeInput => ({
     position: row.position,
     name: row.name,
     workCentreId: row.workCentreId,
+    scheduledOn: row.scheduledOn,
     status: row.status,
     updatedAt: row.updatedAt,
   },
@@ -740,6 +742,56 @@ interface CardProgress extends JobCardProgress {
   openExceptions: number;
 }
 
+/** Finished, non-voided time is the source of recorded operation cost. */
+const recordedCardTime = (db: Executor, cards: SQL | undefined) =>
+  db
+    .select({
+      id: jobCardTimeLogs.jobCardId,
+      minutes:
+        sql<string>`coalesce(sum(${jobCardTimeLogs.minutes}) filter (where ${jobCardTimeLogs.endedAt} is not null), 0)`.as(
+          "minutes",
+        ),
+      running: sql<number>`(count(*) filter (where ${jobCardTimeLogs.endedAt} is null))::int`.as("running"),
+    })
+    .from(jobCardTimeLogs)
+    .where(and(cards, isNull(jobCardTimeLogs.voidedAt)))
+    .groupBy(jobCardTimeLogs.jobCardId);
+
+export async function recordedOperationsByBatch(db: Executor, workspaceId: string, batchIds: string[]) {
+  const costs = new Map<string, { cost: number; running: boolean }>();
+  if (!batchIds.length) return costs;
+  const cards = db
+    .select({ id: jobCards.id, batchId: jobCards.batchId, rate: jobCards.costPerHour })
+    .from(jobCards)
+    .where(
+      and(
+        eq(jobCards.workspaceId, workspaceId),
+        inArray(jobCards.batchId, batchIds),
+        isNull(jobCards.deletedAt),
+      ),
+    )
+    .as("cost_cards");
+  const time = recordedCardTime(
+    db,
+    and(
+      eq(jobCardTimeLogs.workspaceId, workspaceId),
+      inArray(jobCardTimeLogs.jobCardId, db.select({ id: cards.id }).from(cards)),
+    ),
+  ).as("cost_time");
+  const rows = await db
+    .select({ batchId: cards.batchId, rate: cards.rate, minutes: time.minutes, running: time.running })
+    .from(cards)
+    .innerJoin(time, eq(time.id, cards.id));
+  for (const row of rows) {
+    const previous = costs.get(row.batchId);
+    costs.set(row.batchId, {
+      cost: round2((previous?.cost ?? 0) + workCentreCost(num(row.minutes), row.rate)),
+      running: Boolean(previous?.running || row.running),
+    });
+  }
+  return costs;
+}
+
 /** Good, scrap, minutes, running timers and open exceptions of each card (voided rows left out). */
 async function progressOf(db: Executor, cards: readonly CardRow[]): Promise<Map<string, CardProgress>> {
   const ids = cards.map((c) => c.id);
@@ -768,15 +820,7 @@ async function progressOf(db: Executor, cards: readonly CardRow[]): Promise<Map<
       .from(jobCardQuantities)
       .where(and(inArray(jobCardQuantities.jobCardId, ids), isNull(jobCardQuantities.voidedAt)))
       .groupBy(jobCardQuantities.jobCardId),
-    db
-      .select({
-        id: jobCardTimeLogs.jobCardId,
-        minutes: sql<string>`coalesce(sum(${jobCardTimeLogs.minutes}), 0)`,
-        running: sql<number>`(count(*) filter (where ${jobCardTimeLogs.endedAt} is null))::int`,
-      })
-      .from(jobCardTimeLogs)
-      .where(and(inArray(jobCardTimeLogs.jobCardId, ids), isNull(jobCardTimeLogs.voidedAt)))
-      .groupBy(jobCardTimeLogs.jobCardId),
+    recordedCardTime(db, inArray(jobCardTimeLogs.jobCardId, ids)),
     db
       .select({ id: jobCardExceptions.jobCardId, n: count() })
       .from(jobCardExceptions)
@@ -830,6 +874,7 @@ function serializeCard(
     operationId: card.operationId,
     position: card.position,
     name: card.name,
+    scheduledOn: card.scheduledOn,
     status: card.status,
     statusLabel: jobCardStatusLabels[card.status],
     workCentre: workCentreRef(centre),
@@ -960,12 +1005,124 @@ export async function batchOperationsCost(db: Executor, workspaceId: string, bat
   };
 }
 
+const scheduleBatchFilter = (workspaceId: string) =>
+  and(
+    eq(productionBatches.workspaceId, workspaceId),
+    isNull(productionBatches.deletedAt),
+    ne(productionBatches.status, "cancelled"),
+  );
+
+const unscheduledFilter = and(
+  isNull(jobCards.scheduledOn),
+  inArray(jobCards.status, [...openJobCardStatuses]),
+  inArray(productionBatches.status, [...openBatchStatuses]),
+);
+
+export async function getWorkCentreSchedule(db: Executor, workspaceId: string, day: string) {
+  const duration = sql`${jobCards.expectedSetupMinutes} + ${jobCards.expectedRunMinutes}`;
+  const [centres, loads] = await Promise.all([
+    db
+      .select()
+      .from(workCentres)
+      .where(and(eq(workCentres.workspaceId, workspaceId), isNull(workCentres.deletedAt)))
+      .orderBy(asc(workCentres.code)),
+    db
+      .select({
+        centreId: jobCards.workCentreId,
+        day: jobCards.scheduledOn,
+        cards: count(),
+        plannedMinutes: sql<string>`sum(${duration})`,
+        withoutDuration: sql<number>`(count(*) filter (where (${duration}) = 0))::int`,
+        withoutRate: sql<number>`(count(*) filter (where ${jobCards.costPerHour} = 0))::int`,
+      })
+      .from(jobCards)
+      .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
+      .where(
+        and(
+          eq(jobCards.workspaceId, workspaceId),
+          isNull(jobCards.deletedAt),
+          ne(jobCards.status, "cancelled"),
+          scheduleBatchFilter(workspaceId),
+          or(eq(jobCards.scheduledOn, day), unscheduledFilter),
+        ),
+      )
+      .groupBy(jobCards.workCentreId, jobCards.scheduledOn),
+  ]);
+  const scheduled = new Map(loads.filter((r) => r.day !== null).map((r) => [r.centreId, r]));
+  const backlog = new Map(loads.filter((r) => r.day === null).map((r) => [r.centreId, r]));
+  return {
+    day,
+    centres: centres.flatMap((centre) => {
+      const load = scheduled.get(centre.id);
+      const unscheduled = backlog.get(centre.id);
+      if (centre.status === "archived" && !load && !unscheduled) return [];
+      const capacityMinutes =
+        centre.status === "active" ? round2(centre.hoursPerDay * centre.stations * 60) : 0;
+      const plannedMinutes = num(load?.plannedMinutes);
+      return [
+        {
+          id: centre.id,
+          code: centre.code,
+          name: centre.name,
+          status: centre.status,
+          stations: centre.stations,
+          capacityMinutes,
+          plannedMinutes,
+          overloadMinutes: round2(Math.max(0, plannedMinutes - capacityMinutes)),
+          scheduled: load?.cards ?? 0,
+          withoutDuration: load?.withoutDuration ?? 0,
+          withoutRate: load?.withoutRate ?? 0,
+          unscheduled: unscheduled?.cards ?? 0,
+          unscheduledWithoutDuration: unscheduled?.withoutDuration ?? 0,
+          unscheduledWithoutRate: unscheduled?.withoutRate ?? 0,
+        },
+      ];
+    }),
+  };
+}
+
+export async function setJobCardSchedule(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  scheduledOn: string | null,
+) {
+  return db.transaction(async (tx) => {
+    const { card } = await openCard(tx, workspaceId, id, { batchRunning: false });
+    if (card.scheduledOn === scheduledOn) return { scheduledOn };
+    if (scheduledOn) {
+      const centre = await findWorkCentre(tx, workspaceId, card.workCentreId);
+      if (centre.status === "archived")
+        throw new ApiError(
+          409,
+          "work_centre_archived",
+          "Restore this work centre before scheduling work on it",
+        );
+    }
+    const [updated] = await tx
+      .update(jobCards)
+      .set({ scheduledOn, updatedAt: new Date() })
+      .where(eq(jobCards.id, id))
+      .returning();
+    await recordChanges(tx, workspaceId, actorId, [cardChange(updated!)]);
+    return { scheduledOn };
+  });
+}
+
 export async function listJobCards(db: Executor, workspaceId: string, query: JobCardListQuery) {
   const where: (SQL | undefined)[] = [eq(jobCards.workspaceId, workspaceId), isNull(jobCards.deletedAt)];
   if (query.status === "open") where.push(inArray(jobCards.status, [...openJobCardStatuses]));
   else if (query.status !== "all") where.push(eq(jobCards.status, query.status));
   if (query.batchId) where.push(eq(jobCards.batchId, query.batchId));
   if (query.workCentreId) where.push(eq(jobCards.workCentreId, query.workCentreId));
+  if (query.scheduledOn) {
+    where.push(
+      scheduleBatchFilter(workspaceId),
+      ne(jobCards.status, "cancelled"),
+      query.scheduledOn === "unscheduled" ? unscheduledFilter : eq(jobCards.scheduledOn, query.scheduledOn),
+    );
+  }
   const [rows, [total]] = await Promise.all([
     db
       .select({ card: jobCards, batch: productionBatches })
@@ -978,6 +1135,7 @@ export async function listJobCards(db: Executor, workspaceId: string, query: Job
     db
       .select({ n: count() })
       .from(jobCards)
+      .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
       .where(and(...where)),
   ]);
   const cards = rows.map((r) => r.card);

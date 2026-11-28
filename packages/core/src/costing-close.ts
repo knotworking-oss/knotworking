@@ -56,6 +56,7 @@ export interface FrozenBatch {
   costComplete: boolean;
   labour: number;
   overhead: number;
+  operationCost?: number;
   standardCost: number | null;
   variance: number | null;
 }
@@ -85,6 +86,7 @@ export interface CostingCloseSummary {
   materialCost: number;
   labourCost: number;
   overheadCost: number;
+  operationCost: number;
   totalCost: number;
   standardCost: number | null;
   variance: number | null;
@@ -97,6 +99,7 @@ export const closeSummary = (snapshot: CostingCloseSnapshot): CostingCloseSummar
   materialCost: snapshot.totals.actualCost,
   labourCost: snapshot.totals.conversion.labour,
   overheadCost: snapshot.totals.conversion.overhead,
+  operationCost: snapshot.totals.operationCost ?? 0,
   totalCost: snapshot.totals.totalCost,
   standardCost: snapshot.totals.standardCost,
   variance: snapshot.totals.variance.total,
@@ -116,7 +119,12 @@ export const costingDrift = (frozen: CostingTotals, live: CostingTotals): Costin
   const batches = live.batches - frozen.batches;
   const actualCost = Math.round((live.actualCost - frozen.actualCost) * 10_000) / 10_000;
   const variance = (live.variance.total ?? 0) - (frozen.variance.total ?? 0);
-  return { batches, actualCost, changed: batches !== 0 || actualCost !== 0 || Math.abs(variance) >= 0.00005 };
+  const operationCost = (live.operationCost ?? 0) - (frozen.operationCost ?? 0);
+  return {
+    batches,
+    actualCost,
+    changed: batches !== 0 || actualCost !== 0 || operationCost !== 0 || Math.abs(variance) >= 0.00005,
+  };
 };
 
 /** Who closed a period and when, for the report to show beside the frozen figures. */

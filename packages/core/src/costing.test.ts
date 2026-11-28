@@ -324,6 +324,38 @@ describe("multi-stage production", () => {
     expect(cost.provisional).toBe(false);
   });
 
+  it("carries recorded operation cost through WIP and uses net output", () => {
+    const producer = batch("d1", { recordedOperations: { cost: 9.5, running: true } });
+    const engine = createCostingEngine(
+      graph({
+        batches: [producer, { ...bread, recordedOperations: { cost: 3, running: false } }],
+        lots: [...purchased, lot("dl1", "dough")],
+        flows,
+      }),
+    );
+    expect(engine.lotCost("dl1")).toMatchObject({
+      unitCost: 2.38947368,
+      estimatedPercent: 5.3,
+      provisional: true,
+    });
+    expect(engine.batchCost("b1")).toMatchObject({
+      actualCost: 11.9474,
+      operationCost: 3,
+      costPerUnit: 1.49473684,
+      provisional: true,
+    });
+
+    const reversed = createCostingEngine(
+      graph({
+        batches: [producer, bread],
+        lots: [...purchased, lot("dl1", "dough")],
+        flows: flows.filter((f) => !(f.batchId === "d1" && f.kind === "output")),
+      }),
+    );
+    expect(reversed.batchCost("d1")).toMatchObject({ operationCost: 9.5, costPerUnit: null });
+    expect(reversed.lotCost("dl1")).toMatchObject({ source: "standard", unitCost: 1.5 });
+  });
+
   it("is provisional while an upstream batch is still in progress", () => {
     const g = graph({
       batches: [batch("d1", { status: "in_progress" }), bread],

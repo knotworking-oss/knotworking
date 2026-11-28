@@ -1,4 +1,4 @@
-import { jobCardStatuses, jobCardStatusLabels } from "@knotworking/core";
+import { jobCardStatuses, jobCardStatusLabels, jobCardListQuerySchema } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import type { Metadata } from "next";
 import Link from "next/link";
@@ -18,16 +18,20 @@ export default async function JobCardsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ status?: string; workCentreId?: string; offset?: string }>;
+  searchParams: Promise<{ status?: string; workCentreId?: string; offset?: string; scheduledOn?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const scheduledOn = jobCardListQuerySchema.shape.scheduledOn.safeParse(search.scheduledOn).data;
   const status: Filter = (filters as readonly string[]).includes(search.status ?? "")
     ? (search.status as Filter)
-    : "open";
+    : scheduledOn && scheduledOn !== "unscheduled"
+      ? "all"
+      : "open";
   const offset = Math.max(0, Number(search.offset) || 0);
   const [page, { workCentres }] = await Promise.all([
     getJobCards(slug, {
       status,
+      scheduledOn,
       ...(search.workCentreId ? { workCentreId: search.workCentreId } : {}),
       offset: String(offset),
     }),
@@ -37,8 +41,9 @@ export default async function JobCardsPage({
   const href = (patch: Record<string, string | number | undefined>) => {
     const query = new URLSearchParams();
     const merged = {
-      status: status === "open" ? undefined : status,
+      status,
       workCentreId: search.workCentreId,
+      scheduledOn,
       ...patch,
     };
     for (const [key, value] of Object.entries(merged))
@@ -50,13 +55,24 @@ export default async function JobCardsPage({
     <>
       <PageHeader>
         <h1 className="font-medium">Job cards</h1>
+        <Button asChild size="sm" variant="outline">
+          <Link href={`/${slug}/routings/schedule`}>Work-centre schedule</Link>
+        </Button>
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
         <div className="workspace-content space-y-4 py-4 md:py-6">
+          {scheduledOn && (
+            <p className="text-sm">
+              {scheduledOn === "unscheduled" ? "Unscheduled work" : `Scheduled for ${scheduledOn}`} ·{" "}
+              <Link className="underline" href={href({ scheduledOn: undefined })}>
+                Clear schedule filter
+              </Link>
+            </p>
+          )}
           <nav aria-label="Filter by status" className="flex flex-wrap gap-1.5">
             {filters.map((f) => (
               <Button key={f} size="sm" variant={status === f ? "secondary" : "ghost"} asChild>
-                <Link href={href({ status: f === "open" ? undefined : f, offset: undefined })}>
+                <Link href={href({ status: f, offset: undefined })}>
                   {f === "open" ? "Open" : f === "all" ? "All" : jobCardStatusLabels[f]}
                 </Link>
               </Button>
@@ -89,6 +105,7 @@ export default async function JobCardsPage({
                     <th className="p-2">Work centre</th>
                     <th className="p-2 text-right">Good / scrap</th>
                     <th className="p-2 text-right">Minutes (actual / expected)</th>
+                    <th className="p-2">Scheduled day</th>
                     <th className="p-2">Status</th>
                   </tr>
                 </thead>
@@ -117,6 +134,13 @@ export default async function JobCardsPage({
                       </td>
                       <td className="p-2 text-right tabular-nums">
                         {card.actualMinutes} / {card.expected.totalMinutes}
+                      </td>
+                      <td className="p-2">
+                        {card.scheduledOn ?? "Unscheduled"}
+                        {card.expected.totalMinutes === 0 && (
+                          <span className="block text-xs">No planned duration</span>
+                        )}
+                        {card.costPerHour === 0 && <span className="block text-xs">Zero hourly rate</span>}
                       </td>
                       <td className="p-2">
                         <JobCardStatusBadge status={card.status} />

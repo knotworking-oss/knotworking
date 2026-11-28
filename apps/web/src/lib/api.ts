@@ -976,10 +976,19 @@ export const getRoutings = (
 export const getRouting = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).routings[":id"].$get({ param: { slug, id } })));
 
+export const getWorkCentreSchedule = (slug: string, day: string) =>
+  load((api) => unwrap(ws(api).routings.schedule.$get({ param: { slug }, query: { day } })));
+
 /** Routings module: one page of job cards (see `jobCardListQuerySchema`). */
 export const getJobCards = (
   slug: string,
-  query: { status?: string; batchId?: string; workCentreId?: string; offset?: string } = {},
+  query: {
+    status?: string;
+    batchId?: string;
+    workCentreId?: string;
+    offset?: string;
+    scheduledOn?: string;
+  } = {},
 ) =>
   load((api) =>
     unwrap(

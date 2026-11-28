@@ -15,7 +15,7 @@ import type {
   WorkCentreStatus,
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { check, index, integer, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { check, date, index, integer, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { productionBatches, productionRecords } from "./production";
@@ -168,6 +168,7 @@ export const jobCards = pgTable(
     /** The work centre's rate when the card was made. */
     costPerHour: numeric("cost_per_hour", { precision: 14, scale: 4, mode: "number" }).notNull().default(0),
     status: text("status").$type<JobCardStatus>().notNull().default("pending"),
+    scheduledOn: date("scheduled_on"),
     startedAt: ts("started_at"),
     completedAt: ts("completed_at"),
     completedBy: uuid("completed_by").references(() => users.id, { onDelete: "set null" }),
@@ -180,6 +181,7 @@ export const jobCards = pgTable(
     uniqueIndex("job_cards_batch_position_key")
       .on(t.batchId, t.position)
       .where(sql`${t.status} <> 'cancelled' and ${t.deletedAt} is null`),
+    index("job_cards_workspace_schedule_idx").on(t.workspaceId, t.scheduledOn),
     index("job_cards_workspace_status_idx").on(t.workspaceId, t.status),
     index("job_cards_work_centre_idx").on(t.workCentreId, t.status),
   ],

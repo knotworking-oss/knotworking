@@ -206,6 +206,33 @@ describe("routings and job cards", () => {
       string,
     ];
 
+    const board = async (day = today) => (await ok("GET", `/routings/schedule?day=${day}`)).centres;
+    const centreLoad = (loads: { id: string }[]) => loads.find((centre) => centre.id === cut);
+    expect(centreLoad(await board())).toMatchObject({ capacityMinutes: 900, scheduled: 0, unscheduled: 1 });
+    const schedulePath = `${cutCard}/schedule`;
+    const tomorrow = addDays(today, 1);
+    await ok("PUT", `/members/${marcus.userId}/module-access/routings`, { level: "read" });
+    await expectStatus(await as(marcus.cookie).send("GET", `/routings/schedule?day=${today}`), 200);
+    await expectStatus(await as(marcus.cookie).send("PUT", schedulePath, { scheduledOn: today }), 403);
+    await ok("PUT", `/members/${marcus.userId}/module-access/routings`, { level: "write" });
+    await expectStatus(await as(marcus.cookie).send("PUT", schedulePath, { scheduledOn: today }), 200);
+    await ok("PATCH", `/routings/work-centres/${cut}`, { hoursPerDay: 0.5 });
+    expect(centreLoad(await board())).toMatchObject({
+      capacityMinutes: 60,
+      plannedMinutes: 65,
+      overloadMinutes: 5,
+      scheduled: 1,
+      unscheduled: 0,
+    });
+    await ok("PATCH", `/routings/work-centres/${cut}`, { hoursPerDay: 7.5 });
+    await ok("PUT", schedulePath, { scheduledOn: tomorrow });
+    expect(centreLoad(await board())).toMatchObject({ scheduled: 0, unscheduled: 0 });
+    expect(centreLoad(await board(tomorrow))).toMatchObject({ scheduled: 1, plannedMinutes: 65 });
+    await ok("PUT", schedulePath, { scheduledOn: null });
+    expect(centreLoad(await board(tomorrow))).toMatchObject({ scheduled: 0, unscheduled: 1 });
+    await ok("PUT", schedulePath, { scheduledOn: today });
+    expect((await ok("GET", `/routings/job-cards?scheduledOn=${today}`)).total).toBe(1);
+
     // Nothing is recorded on a batch that hasn't started.
     await refused("POST", `${cutCard}/time`, { minutes: 5 }, 409, "invalid_batch_status");
     await ok("POST", `/production/batches/${batch.id}/start`);
@@ -321,13 +348,32 @@ describe("routings and job cards", () => {
       30.5, 67.5, 12.5,
     ]);
     expect(cost.totalCost).toBeCloseTo(cost.actualCost + cost.conversion.total + 110.5, 2);
+    const lotCost = await ok("GET", `/costing/lots/${frameLot}`);
+    expect(lotCost).toMatchObject({ source: "batch", unitCost: 33.025, provisional: false });
+    expect(cost.costPerUnit).toBe(lotCost.unitCost);
+    const report = await ok("GET", `/costing/report?from=${today}&to=${today}`);
+    expect(report.totals).toMatchObject({ operationCost: 110.5 });
+    expect(report.rows[0]).toMatchObject({ operationCost: 110.5, costPerUnit: 33.025 });
+    const csv = await as(ada).send("GET", `/costing/export.csv?from=${today}&to=${today}`);
+    expect(await csv.text()).toContain("Work-centre time,RT-FRAME,RT-FRAME,4,each,1,110.5");
+    await refused("PUT", schedulePath, { scheduledOn: null }, 409, "job_card_closed");
+    expect(centreLoad(await board())).toMatchObject({ scheduled: 1, plannedMinutes: 65 });
+    await ok("PUT", `/members/${marcus.userId}/module-access/purchasing`, { level: "read" });
+    await ok("PUT", `/members/${marcus.userId}/module-access/costing`, { level: "read" });
+    await ok("PUT", `/members/${marcus.userId}/module-access/routings`, { level: "none" });
+    const limitedCost = await expectStatus(
+      await as(marcus.cookie).send("GET", `/costing/batches/${batch.id}`),
+      200,
+    );
+    expect(limitedCost).toMatchObject({ operationCost: 110.5, operations: null, totalCost: cost.totalCost });
+    await ok("PUT", `/members/${marcus.userId}/module-access/routings`, { level: "write" });
 
     // The job card list and the batch summary agree.
     const open = await ok("GET", "/routings/job-cards?status=completed&batchId=" + batch.id);
     expect(open.total).toBe(3);
     const summary = await ok("GET", `/routings/batches/${batch.id}/job-cards`);
     expect(summary.summary).toMatchObject({ completed: 3, actualCost: 110.5, scrap: 1 });
-  });
+  }, 15_000);
 
   it("refuses job card voids and routing approval to API tokens", async () => {
     const created = (await (
@@ -385,6 +431,7 @@ describe("routings and job cards", () => {
     expect(after.timeLogs.map((l: { running: boolean }) => l.running)).toEqual([false, false]);
     // The time worked stays in the cancelled batch's cost (121 min at Cut's 30/h).
     const cost = await ok("GET", `/costing/batches/${batch.id}`);
+    expect(cost.operationCost).toBe(60.5);
     expect(cost.operations).toMatchObject({
       cards: 0,
       actualMinutes: 121,
@@ -552,12 +599,14 @@ describe("routings and job cards", () => {
     await ok("POST", `${cut}/exceptions/${raised.exceptions[0].id}/resolve`, { resolution: "Arrived" });
     await ok("POST", `${cut}/quantities/${quantity.quantities[0].id}/void`, { reason: "Miscount" });
     const after = await ok("GET", cut);
-    await ok("POST", `${cut}/time/${after.timeLogs[0].id}/void`, { reason: "Wrong card" });
+    const timer = after.timeLogs.find((log: { minutes: number }) => log.minutes === 1);
+    await ok("POST", `${cut}/time/${timer.id}/void`, { reason: "Wrong card" });
     const { changes } = await ok("GET", `/sync?after=${cursor}&limit=1000`);
     const touched = changes.filter(
       (c: { entity: string; entityId: string }) => c.entity === "job_card" && c.entityId === cardId,
     );
     expect(touched).toHaveLength(8);
+    expect((await ok("GET", `/costing/batches/${(await ok("GET", cut)).batchId}`)).operationCost).toBe(2.5);
     expect(new Date((await ok("GET", cut)).updatedAt).getTime()).toBeGreaterThan(new Date(before).getTime());
   });
 

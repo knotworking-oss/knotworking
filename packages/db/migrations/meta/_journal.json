@@ -862,6 +862,13 @@
       "when": 1795888929430,
       "tag": "0139_automation_pipelines",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1795895900000,
+      "tag": "0140_job_card_schedule",
+      "breakpoints": true
     }
   ]
 }

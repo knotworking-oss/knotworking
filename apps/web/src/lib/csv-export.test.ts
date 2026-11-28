@@ -91,7 +91,8 @@ describe("list builders", () => {
         produced: { display: 120, displayUnit: "kg" },
         yieldPercent: 98.5,
         actualCost: 412.3,
-        costPerUnit: 3.4358,
+        operationCost: 7.2,
+        costPerUnit: 3.4958,
         standardCostPerUnit: null,
         variance: -12.5,
         variancePercent: -2.9,
@@ -103,7 +104,7 @@ describe("list builders", () => {
     const rows = batchCostsCsv([batch]);
     expect(rows[1]).toContain(-12.5);
     expect(csvDocument(rows)).toContain(
-      "B-1,completed,2026-11-03,SAU-001,Tomato sauce,120,kg,98.5,412.3,3.4358,,-12.5,-2.9,0,No,Yes",
+      "B-1,completed,2026-11-03,SAU-001,Tomato sauce,120,kg,98.5,412.3,7.2,3.4958,,-12.5,-2.9,0,No,Yes",
     );
   });
 

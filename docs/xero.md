@@ -64,6 +64,18 @@ TEST_POSTGRES_URL=postgres://… pnpm --filter @knotworking/server exec vitest r
 
 The same fake transport covers partial shipments, signed-off billable hours, sales and credit read-back, credit allocation (including a failed or lost allocation that is allocated again or recorded as settled), duplicate preparation, revenue account and tax rate checks at preparation, re-preparing a rejected invoice or credit, rejected tax rates, deferred and interrupted sends, and local PDF output with the Xero connection disabled.
 
+The synthetic acceptance scenarios check these GBP amounts in the posting receipts and fake ledger:
+
+| Scenario                                  |    Net |   Tax |  Gross | Reviewed codes    |
+| ----------------------------------------- | -----: | ----: | -----: | ----------------- |
+| Stocked ingredient purchase               |  20.00 |  4.00 |  24.00 | `7500` / `INPUT2` |
+| Non-stock equipment service purchase      |  20.00 |  4.00 |  24.00 | `7500` / `INPUT2` |
+| Partial shipment invoice                  |  50.00 | 10.00 |  60.00 | `200` / `OUTPUT2` |
+| Credit for the partial shipment           |  50.00 | 10.00 |  60.00 | `200` / `OUTPUT2` |
+| Invoice for 91 signed-off service minutes | 151.67 | 30.33 | 182.00 | `200` / `OUTPUT2` |
+
+The scenarios check the mapped contact, provider document IDs and invoice source URLs. After a simulated lost bill response, a mismatched total leaves the posting uncertain. Correct read-back reconciles the original bill and records its ID in the posting history. The service invoice and the partial shipment credit allocation also recover after a lost response without a second write. The credit carries the posting reference and its allocation identifies the original Xero invoice.
+
 ## Demo Company acceptance evidence
 
 Automated tests use a fake Xero HTTP service. Record live results here when acceptance is run. Use synthetic suppliers, customers, purchases and sales. Keep OAuth credentials, tokens and callback URLs out of evidence.

@@ -1,0 +1,1 @@
+ALTER TABLE "sales_order_lines" ADD COLUMN "non_stock" boolean DEFAULT false NOT NULL;

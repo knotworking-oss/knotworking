@@ -370,12 +370,20 @@ export async function salesInvoiceSource(
     currency: order.currency,
     reference: order.reference,
   };
-  if (useDespatch)
-    return {
-      ...identity,
-      ...(await billableShipments(db, ws, await shipments(db, ws, { orderId: id }), order.currency)),
-    };
-
+  const delivered = useDespatch
+    ? await billableShipments(db, ws, await shipments(db, ws, { orderId: id }), order.currency)
+    : { lines: [], claims: [] };
+  // A cancelled order can still bill a real delivery. Direct billing requires confirmation.
+  if (order.status !== "confirmed") return { ...identity, ...delivered };
+  if (!useDespatch) {
+    // An order that has had deliveries cannot switch to billing all ordered quantities.
+    const [linked] = await db
+      .select({ id: salesFulfilments.id })
+      .from(salesFulfilments)
+      .where(and(eq(salesFulfilments.workspaceId, ws), eq(salesFulfilments.orderId, id)))
+      .limit(1);
+    if (linked) throw invoiceConflict("Enable Dispatch to bill this order's deliveries");
+  }
   const lines = await db
     .select()
     .from(salesOrderLines)
@@ -384,16 +392,10 @@ export async function salesInvoiceSource(
         eq(salesOrderLines.workspaceId, ws),
         eq(salesOrderLines.orderId, id),
         isNull(salesOrderLines.removedAt),
+        useDespatch ? eq(salesOrderLines.nonStock, true) : undefined,
       ),
     )
     .orderBy(asc(salesOrderLines.position));
-  // Even with Dispatch disabled, an order that has had deliveries cannot switch billing basis.
-  const [linked] = await db
-    .select({ id: salesFulfilments.id })
-    .from(salesFulfilments)
-    .where(and(eq(salesFulfilments.workspaceId, ws), eq(salesFulfilments.orderId, id)))
-    .limit(1);
-  if (linked) throw invoiceConflict("Enable Dispatch to bill this order's deliveries");
   const billed = await activeClaims(
     db,
     ws,
@@ -403,18 +405,29 @@ export async function salesInvoiceSource(
   const pending = lines.filter((line) => !billed.has(line.id));
   return {
     ...identity,
-    lines: pending.map((line) =>
-      sourceLine(
-        line.itemName,
-        line.unit,
-        line.quantity,
-        line.unitPrice,
-        order.currency,
-        line.id,
-        shipmentPrice(line.baseQuantity, line, order.currency),
+    lines: [
+      ...delivered.lines,
+      ...pending.map((line) =>
+        sourceLine(
+          line.itemName,
+          line.unit,
+          line.quantity,
+          line.unitPrice,
+          order.currency,
+          line.id,
+          shipmentPrice(line.baseQuantity, line, order.currency),
+        ),
       ),
-    ),
-    claims: pending.map((line) => ({ kind: "sales_line", sourceId: line.id, orderLineId: line.id })),
+    ],
+    claims: [
+      ...delivered.claims,
+      ...pending.map((line) => ({
+        kind: "sales_line" as const,
+        sourceId: line.id,
+        orderLineId: line.id,
+        quantity: decimal(line.quantity),
+      })),
+    ],
   };
 }
 

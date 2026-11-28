@@ -167,6 +167,7 @@ export const sellableItemTypes = [
   "wip",
   "merchandise",
   "spare_part",
+  "service",
 ] as const satisfies readonly ItemType[];
 export const isSellableItem = (type: ItemType) => (sellableItemTypes as readonly ItemType[]).includes(type);
 export const itemTypeLabels: Record<ItemType, string> = {

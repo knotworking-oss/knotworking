@@ -9,6 +9,8 @@ import {
 import { Hono } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
+import { readCustomerInvoicePayments } from "../accounting/customer-documents";
+import { requireAdmin } from "../middleware/roles";
 import { forbidTokens } from "../middleware/auth";
 import { assertModule, requireModuleLevel } from "../middleware/modules";
 import { customerDocumentPdf } from "../services/invoice-pdf";
@@ -81,6 +83,23 @@ export const invoicingRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("json"),
         ),
       ),
+  )
+  .get(
+    "/invoicing/:id/xero-payment",
+    requireAdmin,
+    requireModuleLevel("accounting", "manage"),
+    validate("param", idParam),
+    async (c) => {
+      c.header("Cache-Control", "private, no-store");
+      return c.json(
+        await readCustomerInvoicePayments(
+          c.var.db,
+          c.var.workspace,
+          c.req.valid("param").id,
+          c.var.accountingAdapters,
+        ),
+      );
+    },
   )
   .get("/invoicing/:id/pdf", validate("param", idParam), async (c) => {
     const doc = await findCustomerDocument(c.var.db, c.var.workspace.id, c.req.valid("param").id);

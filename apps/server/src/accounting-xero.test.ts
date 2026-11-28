@@ -55,7 +55,15 @@ const totals = (lines: Invoice["LineItems"]) => {
 function mockXero() {
   const bills = new Map<
     string,
-    Invoice & { InvoiceID: string; SubTotal: number; TotalTax: number; Total: number; AmountDue: number }
+    Invoice & {
+      InvoiceID: string;
+      SubTotal: number;
+      TotalTax: number;
+      Total: number;
+      AmountDue: number;
+      AmountPaid: number;
+      Status?: string;
+    }
   >();
   const credits = new Map<string, Credit>();
   const keys = new Set<string>();
@@ -226,7 +234,7 @@ function mockXero() {
           const invoice: Invoice = JSON.parse(String(init.body)).Invoices[0];
           const InvoiceID = newId();
           const value = totals(invoice.LineItems);
-          bills.set(InvoiceID, { ...invoice, InvoiceID, ...value, AmountDue: value.Total });
+          bills.set(InvoiceID, { ...invoice, InvoiceID, ...value, AmountDue: value.Total, AmountPaid: 0 });
           if (state.loseReply) throw new Error("Simulated response lost after commit");
           return Response.json({ Invoices: [{ InvoiceID, HasErrors: false }] });
         }
@@ -996,6 +1004,10 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
     expect(await ok(draft("sales", order.id), 201)).toMatchObject({ net: "75.00" });
 
     await mapCustomer(customer.id);
+    const paymentPath = `/invoicing/${invoice.id}/xero-payment`;
+    const beforePaymentCalls = xero.state.apiCalls;
+    expect(await ok(send("GET", paymentPath))).toEqual({ payments: [] });
+    expect(xero.state.apiCalls).toBe(beforePaymentCalls);
     const posting = await prepareCustomer(invoice);
     xero.state.salesTaxRate = 5;
     const rejected = await ok(send("POST", `${posting.path}/send`));
@@ -1026,6 +1038,42 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
       Total: 60,
       LineItems: [{ AccountCode: "200", TaxType: "OUTPUT2", TaxAmount: 10 }],
     });
+
+    const postCount = xero.state.postCalls;
+    const payment = await send("GET", paymentPath);
+    expect(payment.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await ok(Promise.resolve(payment))).toMatchObject({
+      payments: [
+        {
+          state: "checked",
+          status: "AUTHORISED",
+          currency: "GBP",
+          amountDue: "60.00",
+          amountPaid: "0.00",
+          checkedAt: expect.any(String),
+        },
+      ],
+    });
+    const xeroInvoice = xero.bills.get(posted.externalId)!;
+    xeroInvoice.AmountPaid = 18;
+    xeroInvoice.AmountDue = 42;
+    expect(await ok(send("GET", paymentPath))).toMatchObject({
+      payments: [{ state: "checked", amountDue: "42.00", amountPaid: "18.00" }],
+    });
+    xeroInvoice.AmountPaid = 0;
+    xeroInvoice.AmountDue = 60;
+    xero.state.rateLimited = 1;
+    const unavailable = await ok(send("GET", paymentPath));
+    expect(unavailable.payments[0]).toMatchObject({
+      state: "unavailable",
+      message: expect.stringContaining("limiting"),
+    });
+    expect(unavailable.payments[0]).not.toHaveProperty("amountDue");
+    expect(unavailable.payments[0]).not.toHaveProperty("checkedAt");
+    const apiCalls = xero.state.apiCalls;
+    await ok(send("GET", paymentPath, undefined, member), 403);
+    expect(xero.state.apiCalls).toBe(apiCalls);
+    expect(xero.state.postCalls).toBe(postCount);
 
     const correction = {
       kind: "credit",

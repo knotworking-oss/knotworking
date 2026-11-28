@@ -83,6 +83,12 @@ export const getDespatchImpact = (
   lotId: string,
   query: { depth?: string; offset?: string } = {},
 ) => load((api) => unwrap(ws(api).despatch.lots[":lotId"].impact.$get({ param: { slug, lotId }, query })));
+export const getRecallImpact = (
+  slug: string,
+  lotId: string,
+  query: { depth?: string; offset?: string } = {},
+) =>
+  load((api) => unwrap(ws(api).quality["recall-impact"][":lotId"].$get({ param: { slug, lotId }, query })));
 /** Historical trace roots include lots with no remaining stock. */
 export const findImpactLots = (slug: string, q: string) =>
   load((api) =>

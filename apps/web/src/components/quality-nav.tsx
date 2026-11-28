@@ -18,6 +18,7 @@ export function QualityNav({ slug }: { slug: string }) {
     // Item- and stock-centric parts need those modules (soft dependencies of Quality).
     ...(store?.can("items") ? [{ href: `${base}/authenticity`, label: "Authenticity" }] : []),
     ...(store?.can("stock") ? [{ href: `${base}/recall-tests`, label: "Recall tests" }] : []),
+    { href: `${base}/recall-impact`, label: "Recall impact" },
     ...(store?.can("despatch") && store?.can("production")
       ? [{ href: `${base}/incidents`, label: "Live cases" }]
       : []),

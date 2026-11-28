@@ -1,6 +1,7 @@
 import { prepareDespatch } from "./despatch-test-helpers";
 import { DEFAULT_TIME_ZONE, newId, todayInZone } from "@knotworking/core";
-import { items, stockLots, workspaces } from "@knotworking/db";
+import { items, productionRecords, stockLots, workspaces } from "@knotworking/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { traceForwardProduction } from "./services/ports/production";
 import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
@@ -239,6 +240,70 @@ describe("forward distribution impact", () => {
     expect(after.cursor).toBe(before.cursor);
   });
 
+  it("reports split stock locations, historical contacts and partial coverage from Quality", async () => {
+    const second = await ok(
+      await call("POST", "/stock/locations", { name: "Impact overflow", code: "OVR" }),
+      201,
+    );
+    await ok(
+      await call("POST", "/stock/transfers", {
+        lotId: cakeLot,
+        fromLocationId: store,
+        toLocationId: second.id,
+        quantity: 2,
+        unit: "each",
+      }),
+      201,
+    );
+    const path = `/quality/recall-impact/${root}`;
+    const full = await ok(await call("GET", `${path}?limit=1`));
+    expect(full.summary).toEqual({ lots: 5, batches: 3, despatches: 2, customers: 2, deliveryLines: 3 });
+    expect(full.lots.find((l: { id: string }) => l.id === cakeLot)).toMatchObject({
+      onHand: { display: 5, displayUnit: "each" },
+      locations: [
+        {
+          locationId: second.id,
+          locationName: "Impact overflow",
+          locationCode: "OVR",
+          amount: { display: 2, displayUnit: "each" },
+        },
+        { locationId: store, locationName: "Impact store", amount: { display: 3, displayUnit: "each" } },
+      ],
+    });
+    expect(full.lots.find((l: { id: string }) => l.id === wipA).locations).toEqual([]);
+    expect(full.deliveries.lines).toHaveLength(1);
+    expect(full.deliveries.lines[0]).toMatchObject({
+      despatchId: firstDespatch,
+      deliveryAddress: "1 Original Road",
+      email: "buyer@example.test",
+    });
+    const next = await ok(await call("GET", `${path}?limit=1&offset=1`));
+    expect(next.deliveries.total).toBe(3);
+    expect(next.deliveries.lines[0].lineId).not.toBe(full.deliveries.lines[0].lineId);
+    const partial = await ok(await call("GET", `${path}?depth=1`));
+    expect(partial.coverage).toMatchObject({ status: "partial", reasons: ["depth_limit"] });
+    expect(partial.deliveries.total).toBe(0);
+    const direct = await ok(await call("GET", `/despatch/lots/${root}/recipients`));
+    expect(direct).toMatchObject({ scope: "direct_lot_only", total: 0 });
+  });
+
+  it("terminates on a recorded production cycle without repeating lots or batches", async () => {
+    const lot = await receive();
+    const batch = await start(rawRecipe);
+    await consume(batch, [{ lotId: lot, quantity: 1 }]);
+    const made = await output(batch, 1, "kg");
+    await finish(batch);
+    // Simulate imported genealogy in which the batch points back to its input lot.
+    await ctx.handle.db
+      .update(productionRecords)
+      .set({ lotId: lot, itemId: raw })
+      .where(eq(productionRecords.id, made.recordId));
+    const cycle = await ok(await call("GET", `/quality/recall-impact/${lot}?depth=1`));
+    expect(cycle.lots.map((entry: { id: string }) => entry.id)).toEqual([lot]);
+    expect(cycle.batches).toMatchObject([{ id: batch, outputLinks: 1 }]);
+    expect(cycle.coverage.status).toBe("complete");
+  });
+
   it("only follows descendants of the actual lot and does not trace back through sibling inputs", async () => {
     expect((await report(other)).summary).toMatchObject({ lots: 1, batches: 0, deliveryLines: 0 });
     expect((await report(cakeLot)).summary).toMatchObject({ lots: 1, batches: 0, deliveryLines: 2 });
@@ -306,11 +371,15 @@ describe("forward distribution impact", () => {
   it("requires production and despatch access for JSON and CSV, including API-token allowlists", async () => {
     const grant = async (module: string, level: string) =>
       ok(await call("PUT", `/members/${marcusId}/module-access/${module}`, { level }));
+    const qualityPath = `/quality/recall-impact/${root}`;
+    await grant("quality", "read");
     for (const m of ["items", "stock", "customers", "despatch"]) await grant(m, "read");
+    expect((await call("GET", qualityPath, undefined, marcus)).status).toBe(403);
     for (const suffix of ["impact", "impact.csv"])
       expect((await call("GET", `/despatch/lots/${root}/${suffix}`, undefined, marcus)).status).toBe(403);
     for (const m of ["recipes", "demand", "production"]) await grant(m, "read");
     expect((await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus)).status).toBe(200);
+    expect((await call("GET", qualityPath, undefined, marcus)).status).toBe(200);
     const token = (
       await ok(
         await ctx.req("/v1/me/api-tokens", {
@@ -319,7 +388,7 @@ describe("forward distribution impact", () => {
           json: {
             name: "Distribution only",
             scope: "read",
-            modules: ["items", "stock", "customers", "despatch"],
+            modules: ["items", "stock", "customers", "despatch", "quality"],
           },
         }),
         201,
@@ -330,17 +399,35 @@ describe("forward distribution impact", () => {
     });
     expect(hidden.status).toBe(403);
     expect(await hidden.text()).not.toContain("buyer@example.test");
+    const tokenRecall = await ctx.req(`${WS}${qualityPath}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(tokenRecall.status).toBe(403);
+    expect(await tokenRecall.text()).not.toContain("buyer@example.test");
+    await grant("quality", "none");
+    expect((await call("GET", qualityPath, undefined, marcus)).status).toBe(403);
+    expect((await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus)).status).toBe(200);
+    await grant("quality", "read");
     await grant("despatch", "none");
+    const hiddenQuality = await call("GET", qualityPath, undefined, marcus);
+    expect(hiddenQuality.status).toBe(403);
+    expect(await hiddenQuality.text()).not.toContain("buyer@example.test");
     expect((await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus)).status).toBe(403);
   });
 
   it("refuses inactive production explicitly, while direct lot-recipient routes remain independent", async () => {
-    const off = await makeApp({ seed: true, activeModules: ["items", "stock", "customers", "despatch"] });
+    const off = await makeApp({
+      seed: true,
+      activeModules: ["items", "stock", "customers", "despatch", "quality"],
+    });
     try {
       const cookie = (await signIn(off, "ada@knotworking.dev")).cookie;
       const impact = await off.req(`${WS}/despatch/lots/${root}/impact`, { cookie });
       expect(impact.status).toBe(404);
       expect((await impact.json()).error.code).toBe("module_inactive");
+      const recall = await off.req(`${WS}/quality/recall-impact/${root}`, { cookie });
+      expect(recall.status).toBe(404);
+      expect((await recall.json()).error.code).toBe("module_inactive");
       const direct = await off.req(`${WS}/despatch/lots/${root}/recipients`, { cookie });
       expect((await direct.json()).error.code).toBe("not_found");
     } finally {
@@ -367,9 +454,26 @@ describe("forward distribution impact", () => {
       .insert(stockLots)
       .values({ workspaceId: ws!.id, itemId: i!.id, lotCode: "HIDDEN", receivedOn: today })
       .returning();
-    const r = await call("GET", `/despatch/lots/${lot!.id}/impact`);
-    expect(r.status).toBe(404);
-    expect(await r.text()).not.toContain("Hidden product");
+    for (const path of [`/despatch/lots/${lot!.id}/impact`, `/quality/recall-impact/${lot!.id}`]) {
+      const r = await call("GET", path);
+      expect(r.status).toBe(404);
+      expect(await r.text()).not.toContain("Hidden product");
+    }
+
+    const local = await receive();
+    const batch = await start(rawRecipe);
+    await consume(batch, [{ lotId: local, quantity: 1 }]);
+    const outputRecord = await output(batch, 1, "kg");
+    await finish(batch);
+    // Imported cross-tenant links must not admit the target into the readable graph.
+    await ctx.handle.db
+      .update(productionRecords)
+      .set({ lotId: lot!.id, itemId: i!.id })
+      .where(eq(productionRecords.id, outputRecord.recordId));
+    const report = await ok(await call("GET", `/quality/recall-impact/${local}`));
+    expect(report.coverage).toMatchObject({ status: "partial", reasons: ["missing_lot"] });
+    expect(report.lots.map((l: { id: string }) => l.id)).toEqual([local]);
+    expect(JSON.stringify(report)).not.toContain("Hidden product");
   });
 
   it("ignores corrected consumption and warns about open production and reversed output", async () => {

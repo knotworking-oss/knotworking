@@ -718,6 +718,7 @@ const ROUTES: Record<string, Classification> = {
   "POST /v1/workspaces/:slug/training/records/:id/void": "token-forbidden",
   // Quality. Agents may log complaints, raise non-conformances and plan audits; closing,
   // verifying, reopening, completing an audit and recording or voiding a recall test are a person's.
+  "GET /v1/workspaces/:slug/quality/recall-impact/:lotId": "token-ok",
   "GET /v1/workspaces/:slug/quality/summary": "token-ok",
   "GET /v1/workspaces/:slug/quality/complaints": "token-ok",
   "GET /v1/workspaces/:slug/quality/complaints/:id": "token-ok",

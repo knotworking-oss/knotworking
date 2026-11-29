@@ -1860,7 +1860,9 @@ export const getFacilityAssignments = (slug: string) =>
 export const getFacilityAccess = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).facilities[":id"].access.$get({ param: { slug, id } })));
 export const getFacilityStock = (slug: string, scope: string, offset?: string) =>
-  load((api) => unwrap(ws(api).facilities[":scope"].stock.$get({ param: { slug, scope }, query: { offset } })));
+  load((api) =>
+    unwrap(ws(api).facilities[":scope"].stock.$get({ param: { slug, scope }, query: { offset } })),
+  );
 export const getFacilityProduction = (
   slug: string,
   scope: string,

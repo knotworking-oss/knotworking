@@ -150,13 +150,14 @@ export const wikiItem: NavItem = {
 export const visiblePinned = (access: NavAccess): NavItem[] =>
   pinnedItems.filter((i) => !i.show || i.show(access));
 
-/** Roots of the pinned pages (and their detail pages): they belong to no module. */
+/** Roots reachable from the workspace menu or pinned navigation, independent of module areas. */
 export const globalRoots: readonly string[] = [
   ...pinnedItems.map((i) => i.path.split("/")[0] ?? ""),
   wikiItem.path,
   "task",
   "team",
   "inbox",
+  "facilities",
 ];
 
 export const navAreas: readonly NavArea[] = [

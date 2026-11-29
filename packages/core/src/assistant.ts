@@ -309,6 +309,8 @@ const PAGE_MODULES: Record<string, ModuleId> = {
   suppliers: "items",
   "purchase-requests": "purchase_requests",
   "client-services": "client_services",
+  "food-diary": "food_diary",
+  "pos-import": "pos_import",
   "my-tasks": "tasks",
   projects: "tasks",
   task: "tasks",

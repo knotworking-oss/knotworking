@@ -19,7 +19,7 @@ import { runBiQuery, type BiWorkspace } from "./bi/query";
 import { listStandards } from "./governance-standards";
 import { insertNotifications, type NotificationRow } from "./notifications";
 import { listAudits, qualitySummary } from "./quality";
-import { listLocations, listStockLevels } from "./stock";
+import { listLocations, listStockLevels } from "./ports/stock";
 import { createTask } from "./tasks";
 
 export type PipelineEffect = {

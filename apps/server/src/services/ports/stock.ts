@@ -20,7 +20,9 @@ export {
   assertSupplierCanDeliver,
   createLot,
   getLot,
+  listLocations,
   listLotLocationBalances,
+  listStockLevels,
   lotCodeTaken,
   pickCandidates,
 } from "../stock";

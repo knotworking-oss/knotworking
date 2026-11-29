@@ -1685,6 +1685,37 @@ export async function receiveOrder(
 
 // ─── Suggestions from the material shortfall ─────────────────────────────────
 
+/** Remaining stock receipts on sent purchase orders, dated by the current line or order promise. */
+export async function planningPurchaseSupply(db: Executor, workspaceId: string, itemIds: string[]) {
+  if (!itemIds.length) return [];
+  const entries = await db
+    .select({ line: purchaseOrderLines, order: purchaseOrders })
+    .from(purchaseOrderLines)
+    .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseOrderLines.purchaseOrderId))
+    .where(
+      and(
+        eq(purchaseOrders.workspaceId, workspaceId),
+        eq(purchaseOrderLines.workspaceId, workspaceId),
+        isNull(purchaseOrders.deletedAt),
+        eq(purchaseOrders.status, "sent"),
+        isNull(purchaseOrderLines.deletedAt),
+        eq(purchaseOrderLines.kind, "stock"),
+        inArray(purchaseOrderLines.itemId, itemIds),
+      ),
+    );
+  const totals = await lineTotals(
+    db,
+    entries.map(({ line }) => line.id),
+  );
+  return entries.map(({ line, order }) => ({
+    itemId: line.itemId!,
+    date: lineExpectedOn(line, order),
+    quantity: outstanding(line.quantity, totals.get(line.id)?.received ?? 0),
+    source: "purchase" as const,
+    reference: order.reference,
+  }));
+}
+
 /**
  * What to order for production's shortfall between two dates (production's material requirements),
  * minus what is outstanding on sent orders of the item (whatever their expected date); drafts are

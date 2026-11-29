@@ -35,7 +35,7 @@ import {
   type Executor,
   type Transaction,
 } from "@knotworking/db";
-import { and, asc, count, desc, eq, gte, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { assertNoCrmLinkOnCustomerChange } from "./crm-quote-link";
 import { findCustomer } from "./customers";
@@ -268,7 +268,7 @@ export async function createSalesOrder(db: Database, ws: string, actor: string, 
 }
 
 /** All amounts in the original base unit. A real return does not silently create a replacement order. */
-async function fulfilmentTotals(db: Executor, ws: string, orderId: string) {
+async function fulfilmentTotals(db: Executor, ws: string, orderIds: string[]) {
   const rows = await db
     .select({
       lineId: fulfilments.orderLineId,
@@ -282,7 +282,7 @@ async function fulfilmentTotals(db: Executor, ws: string, orderId: string) {
     .where(
       and(
         eq(fulfilments.workspaceId, ws),
-        eq(fulfilments.orderId, orderId),
+        inArray(fulfilments.orderId, orderIds),
         isNull(fulfilments.voidedAt),
         eq(despatchLines.workspaceId, ws),
         eq(despatches.workspaceId, ws),
@@ -370,7 +370,7 @@ export async function saveSalesOrder(
           ),
         );
       const linked = new Set(allLinks.map((l) => l.lineId));
-      const { totals } = await fulfilmentTotals(tx, ws, id);
+      const { totals } = await fulfilmentTotals(tx, ws, [id]);
       for (const line of resolved) {
         const old = line.id ? existing.find((l) => l.id === line.id) : null;
         if (line.id && !old) throw badRequest("Line ID does not belong to the current document");
@@ -673,7 +673,7 @@ export async function getSalesFulfilments(
   return db.transaction(
     async (tx) => {
       const row = await snapshot(tx, ws, id);
-      const { totals } = await fulfilmentTotals(tx, ws, id);
+      const { totals } = await fulfilmentTotals(tx, ws, [id]);
       const where = and(eq(fulfilments.workspaceId, ws), eq(fulfilments.orderId, id));
       const rows = await tx
         .select({ link: fulfilments, delivery: despatchLines, despatch: despatches })
@@ -761,7 +761,7 @@ export async function linkSalesFulfilment(
       );
     if (linked) throw conflict("This despatch line is already assigned to an order");
     await assertInvoiceFulfilmentUnclaimed(tx, ws, input.despatchLineId, line.id, false);
-    const { totals } = await fulfilmentTotals(tx, ws, id);
+    const { totals } = await fulfilmentTotals(tx, ws, [id]);
     if (roundQuantity((totals.get(line.id)?.shipped ?? 0) + delivery.line.quantity) > line.baseQuantity)
       throw conflict("Delivery exceeds the remaining order quantity; amend the order first");
     await tx.insert(fulfilments).values({
@@ -819,55 +819,66 @@ export async function unlinkSalesFulfilment(
   );
 }
 
-/** Deliberately separate from weekly forecasts. No copying or summing with forecast demand. */
-export async function salesCommitments(db: Database, ws: string, q: SalesCommitmentsQuery) {
-  const where = and(
+function commitmentFilter(ws: string, to: string, from?: string) {
+  return and(
     eq(lines.workspaceId, ws),
     eq(orders.workspaceId, ws),
     eq(orders.kind, "order"),
     eq(orders.status, "confirmed"),
     isNull(lines.removedAt),
     eq(lines.nonStock, false),
-    gte(lines.dueOn, q.from),
-    lte(lines.dueOn, q.to),
+    from ? gte(lines.dueOn, from) : undefined,
+    lte(lines.dueOn, to),
   );
+}
+
+const commitmentRows = (db: Executor, where: ReturnType<typeof commitmentFilter>) =>
+  db
+    .select({ line: lines, order: orders })
+    .from(lines)
+    .innerJoin(orders, eq(orders.id, lines.orderId))
+    .where(where)
+    .orderBy(asc(lines.dueOn), asc(orders.id), asc(lines.position));
+
+async function projectCommitments(db: Executor, ws: string, rows: { line: Line; order: Order }[]) {
+  if (!rows.length) return [];
+  const { totals } = await fulfilmentTotals(db, ws, [...new Set(rows.map((r) => r.order.id))]);
+  return rows.map(({ line, order }) => ({
+    orderId: order.id,
+    reference: order.reference,
+    lineId: line.id,
+    customerId: order.customerId,
+    customerName: order.recipient.name,
+    itemId: line.itemId,
+    itemCode: line.itemCode,
+    itemName: line.itemName,
+    dueOn: line.dueOn,
+    baseUnit: line.baseUnit,
+    ordered: line.baseQuantity,
+    outstanding: roundQuantity(Math.max(0, line.baseQuantity - (totals.get(line.id)?.shipped ?? 0))),
+  }));
+}
+
+/** Includes overdue quantities and shares the public Sales commitment calculation. */
+export async function planningSalesCommitments(db: Executor, ws: string, through: string) {
+  return projectCommitments(db, ws, await commitmentRows(db, commitmentFilter(ws, through)));
+}
+
+/** The Sales endpoint returns commitments without forecast adjustments. */
+export async function salesCommitments(db: Database, ws: string, q: SalesCommitmentsQuery) {
+  const where = commitmentFilter(ws, q.to, q.from);
   return db.transaction(
     async (tx) => {
-      const rows = await tx
-        .select({ line: lines, order: orders })
-        .from(lines)
-        .innerJoin(orders, eq(orders.id, lines.orderId))
-        .where(where)
-        .orderBy(asc(lines.dueOn), asc(orders.id), asc(lines.position))
-        .limit(q.limit)
-        .offset(q.offset);
+      const rows = await commitmentRows(tx, where).limit(q.limit).offset(q.offset);
       const [total] = await tx
         .select({ n: count() })
         .from(lines)
         .innerJoin(orders, eq(orders.id, lines.orderId))
         .where(where);
-      const totals = new Map<string, Awaited<ReturnType<typeof fulfilmentTotals>>["totals"]>();
-      for (const id of new Set(rows.map((r) => r.order.id)))
-        totals.set(id, (await fulfilmentTotals(tx, ws, id)).totals);
       return {
         basis: "confirmed_sales_orders_only" as const,
         forecastIncluded: false as const,
-        lines: rows.map(({ line, order }) => ({
-          orderId: order.id,
-          reference: order.reference,
-          lineId: line.id,
-          customerId: order.customerId,
-          customerName: order.recipient.name,
-          itemId: line.itemId,
-          itemCode: line.itemCode,
-          itemName: line.itemName,
-          dueOn: line.dueOn,
-          baseUnit: line.baseUnit,
-          ordered: line.baseQuantity,
-          outstanding: roundQuantity(
-            Math.max(0, line.baseQuantity - (totals.get(order.id)?.get(line.id)?.shipped ?? 0)),
-          ),
-        })),
+        lines: await projectCommitments(tx, ws, rows),
         total: total!.n,
         ...q,
       };

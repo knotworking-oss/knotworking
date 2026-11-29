@@ -4,6 +4,8 @@ export {
   findBatch,
   getBatch,
   getMaterialRequirements,
+  getPlanningProduction,
+  getPlanningRecipes,
   recordConsumption,
   recordOutput,
   traceLot,

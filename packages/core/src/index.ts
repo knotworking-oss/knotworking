@@ -106,3 +106,4 @@ export * from "./bi";
 export * from "./task-automation";
 
 export * from "./automation-pipeline";
+export * from "./material-planning";

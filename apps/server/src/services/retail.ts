@@ -30,8 +30,6 @@ import {
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { ApiError, badRequest, notFound } from "../errors";
-import { reservedByLot, reservedByLotLocation } from "./reservations-core";
-import { pickCandidates } from "./stock";
 import {
   balanceAt,
   findActiveLocation,
@@ -39,8 +37,10 @@ import {
   findLot,
   insertMovements,
   movementChange,
+  pickCandidates,
   toBase,
-} from "./stock-ledger";
+} from "./ports/stock";
+import { reservedByLot, reservedByLotLocation } from "./reservations-core";
 import { workspaceToday } from "./time-zone";
 
 type Scope = { id: string; currency: string; stockEnabled: boolean };

@@ -216,3 +216,21 @@ Analytic queries never write: they run read-only under the analytic guard (`apps
 ### Intake
 
 `intake_forms` stores the published form revision, field mappings and workspace routing. `intake_submissions` stores a unique hashed delivery key per form, payload hash, task ID, default acceptance state and first acceptance time. Receipts survive task deletion. `intake_triage` stores the most recent decision, reviewer and snooze deadline. Tasks record the form or email source and use a regular workflow state in the Triage category. See [Intake and triage](intake.md).
+## Roadmap
+
+`initiatives` holds a workspace initiative's name, description, optional member owner, project-style
+status and health, target date and optional parent initiative. The service permits one level of
+nesting. `initiative_projects` links live projects to one or more initiatives. Removing a parent
+promotes its children to the top level. A portfolio rollup deduplicates projects before counting
+their live tasks, including older completed tasks. Canceled tasks are excluded from progress.
+
+`roadmap_goals` stores one optional Governance objective link per initiative or project. Both targets
+and objectives must be live in the same workspace. Objective links are queried with access to both
+modules and their identifiers are excluded from the replica payload. Initiative bootstrap rows
+include linked live project IDs.
+
+`roadmap_working_hours` stores an optional seven-day working-minutes pattern for a workspace member,
+ordered Monday to Sunday. A missing pattern means unknown capacity. Zero is an explicit day off.
+Weekly workload is a live calculation over date-only task schedules and configured working hours.
+Workforce unavailability is applied only for authorized readers when the absence source is enabled.
+The response excludes absence records and HR fields. Goal and hours edits emit opaque change events.

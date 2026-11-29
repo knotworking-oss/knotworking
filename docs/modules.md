@@ -5,6 +5,7 @@ Knotworking is a **platform** plus **modules**. The platform is always on: sign-
 | Module                         | Id               | Depends on                            | What it holds                                                                                                                                                                                                                                                                                                           |
 | ------------------------------ | ---------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Tasks                          | `tasks`          |                                       | Tasks, workflow states, labels, dependencies, comments, projects                                                                                                                                                                                                                                                        |
+| Roadmap | `roadmap` | `tasks` | Initiatives, project and milestone timelines, and team workload |
 | Automation                     | `automation`     |                                       | Scheduled pipelines, cross-module reports, task rules, recurring tasks and signed webhooks |
 | Intake | `intake` | `tasks` | [Submission forms, team triage and inbound email relay](intake.md) |
 | Documents                      | `docs`           |                                       | The wiki: documents, version history, backlinks                                                                                                                                                                                                                                                                         |
@@ -91,7 +92,7 @@ Phase 3 adds **Customers** (`customers`, no dependencies) and **Despatch** (`des
 
 ## Module activation and access
 
-**1. The environment decides which modules are available.** `KNOTWORKING_MODULES` is a comma-separated list of ids (`tasks,docs`). Unset enables the default modules. Administrators opt in to `calendar`, `accounting`, `invoicing`, `bi` and `automation`. `all` includes those modules (handy for trying the demo); `none` means the platform alone. An unknown id or a missing dependency (`time` without `tasks`) stops the API at startup, except for `food_items` in a list written before it left Items (see [Food items](#food-items-module)). The API and MCP server read the same variable.
+**1. The environment decides which modules are available.** `KNOTWORKING_MODULES` is a comma-separated list of ids (`tasks,docs`). Unset enables the default modules. Administrators opt in to `calendar`, `accounting`, `invoicing`, `bi`, `automation` and `roadmap`. `all` includes those modules (handy for trying the demo); `none` means the platform alone. An unknown id or a missing dependency (`time` without `tasks`) stops the API at startup, except for `food_items` in a list written before it left Items (see [Food items](#food-items-module)). The API and MCP server read the same variable.
 
 **2. Owners and admins decide which available modules the workspace uses.** First-run setup offers **General Business** for work, documents, customers and people operations, and **Food Manufacturing** to use all server-enabled modules. Existing workspaces also follow the server until an admin saves a custom selection under **Workspace settings → Modules**. Enabling a module in the form selects its dependencies. Clearing a module also clears the modules that depend on it. To resume following the server, select **Food Manufacturing** and save.
 
@@ -1261,3 +1262,35 @@ Under Private HR records (`/workforce/hr/payroll-runs/*`, module `workforce_hr`)
 ## Dashboards (`bi`)
 
 Business intelligence over other modules' data. Default access is `role` (members `write`, guests `read`). Members can build drafts, and users with `manage` can publish and freeze board snapshots. No dependencies: each dataset checks its own module, and the modules of the joins a query uses, when the query runs. Enable the module with `bi` in `KNOTWORKING_MODULES`. Routes: `GET /bi/datasets` (the caller's catalogue) and `GET /bi/query?spec=<JSON>`, both token-ok; dashboards under `/bi/dashboards` (list, create, update, versions, duplicate, archive, restore, data). Publishing (`/publish`, `/unpublish`) needs `manage` and a person, unless an owner or admin switches on the token action `bi.publish`. Board snapshots (`/bi/dashboards/:id/snapshots`, `/bi/snapshots`) and packs (`/bi/packs`) need `manage` and a person to write, unless the token action `bi.board_packs` is on; issued packs are read by their audience. Certified metrics are the `certified_metrics` dataset, each also needing read on its own module. Sync entities `bi_dashboard` and `bi_dashboard_version` (filtered by audience), and the headers `bi_snapshot` and `bi_board_pack`. Pages: `/<workspace>/dashboards`, `/dashboards/[id]` (and `/edit`), `/dashboards/glossary`, `/dashboards/snapshots/[id]` and `/dashboards/packs`. MCP tools in `apps/mcp/src/tools/bi.ts` (catalogue, preview, drafts; no publish tool), listed in [mcp.md](mcp.md).
+
+## Roadmap
+
+Roadmap is optional and depends on Tasks. Enable `roadmap` in `KNOTWORKING_MODULES` (or use `all`),
+then include it in workspace module settings if the workspace uses a custom list. Members can read
+the timeline and workload with Roadmap read access. Roadmap managers edit initiatives, project
+links, optional objectives and working hours. An initiative can have child initiatives one level deep.
+The timeline groups projects and milestone dates by initiative or project team.
+
+The roadmap API is under `/v1/workspaces/:slug/roadmap`. `GET /` returns the overview,
+`GET /initiatives` returns initiative records, and `POST /initiatives` creates one. Replace or remove
+an initiative with `PUT` or `DELETE /initiatives/:id`. `GET /goals` and
+`PUT /goals/:target/:id` require Governance read access, including for tokens. Use target
+`initiative` or `project` and send `{ "objectiveId": null }` to unlink. Governance objectives
+show their Roadmap links for readers of both modules.
+
+`GET /workload?teamId=…&from=YYYY-MM-DD&to=YYYY-MM-DD` accepts an inclusive range of up to
+91 workspace calendar days. It groups into Monday-based weeks and clips boundary weeks to the dates
+requested. It counts current open tasks in the selected team, across backlog, unstarted and started
+states. An estimate in minutes is allocated evenly across the task's inclusive calendar span.
+A single start or due date allocates the full estimate to that day. The report counts planning gaps
+for undated, unassigned and unestimated tasks. Each person's capacity is their configured working time
+for that week, so compare across teams for people who work on several teams.
+
+Managers set a member's Monday-through-Sunday working minutes with `PUT /hours/:userId`, or clear
+the pattern with `{ "minutes": null }`. `GET /hours` lists configured patterns for managers.
+Without a pattern, capacity stays unknown. With Workforce read access and the Workforce HR source
+enabled, capacity subtracts configured time on dates covered by recorded unavailability. Other
+readers see configured capacity. Roadmap uses estimate minutes throughout.
+
+In Dashboards, the Delivery health and Task throughput templates use the existing Tasks dataset
+for project and team reporting.

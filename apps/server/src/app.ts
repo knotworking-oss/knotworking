@@ -83,6 +83,7 @@ import { structureRoutes } from "./routes/structure";
 import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
 import { taskRoutes } from "./routes/tasks";
 import { automationPipelineRoutes } from "./routes/automation-pipelines";
+import { roadmapRoutes } from "./routes/roadmap";
 import { taskAutomationRoutes } from "./routes/task-automation";
 import { deriveAutomationKey } from "./services/task-automation";
 import { timeRoutes } from "./routes/time";
@@ -338,6 +339,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", workspaceRoutes)
     .route("/v1/workspaces/:slug", taskRoutes)
     .route("/v1/workspaces/:slug", intakeRoutes)
+    .route("/v1/workspaces/:slug", roadmapRoutes)
     .route("/v1/workspaces/:slug", automationPipelineRoutes)
     .route("/v1/workspaces/:slug", taskAutomationRoutes)
     .route("/v1/workspaces/:slug", docRoutes)

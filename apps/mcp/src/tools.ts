@@ -14,6 +14,7 @@ import { fetchBootstrap, fetchMe, Model } from "./model";
 import { registerAttachmentTools } from "./tools/attachments";
 import { registerAttendanceTools } from "./tools/attendance";
 import { registerAutomationTools } from "./tools/automation";
+import { registerRoadmapTools } from "./tools/roadmap";
 import { registerCostingTools } from "./tools/costing";
 import { registerWorkforceTools } from "./tools/workforce";
 import { registerHseTools } from "./tools/hse";
@@ -409,6 +410,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   registerTaskTools(workspaceTools);
   registerIntakeTools(workspaceTools);
   registerAutomationTools(workspaceTools);
+  registerRoadmapTools(workspaceTools);
   registerDocTools(workspaceTools);
   registerTimeTools(workspaceTools);
   registerAssetTools({ define, slugOf, workspaceParam });

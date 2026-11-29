@@ -69,11 +69,18 @@ describe("parseActiveModules", () => {
         id !== "bi" &&
         id !== "invoicing" &&
         id !== "automation" &&
-        id !== "intake",
+        id !== "intake" &&
+        id !== "roadmap",
     );
     expect(parseActiveModules(undefined)).toEqual(standard);
     expect(parseActiveModules("  ")).toEqual(standard);
     expect(parseActiveModules("all")).toEqual([...moduleIds]);
+  });
+
+  it("requires Tasks for the optional Roadmap module", () => {
+    expect(parseActiveModules(undefined)).not.toContain("roadmap");
+    expect(parseActiveModules("tasks,roadmap")).toEqual(["tasks", "roadmap"]);
+    expect(() => parseActiveModules("roadmap")).toThrow(ModuleConfigError);
   });
 
   it("keeps calendar behind its flag until it is named", () => {
@@ -261,6 +268,7 @@ describe("resolveModuleAccess", () => {
       invoicing: "none",
       automation: "none",
       intake: "none",
+      roadmap: "none",
     });
   });
 

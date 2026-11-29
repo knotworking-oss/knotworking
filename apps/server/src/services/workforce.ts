@@ -382,6 +382,14 @@ export async function correctAbsence(
     return updated!;
   });
 }
+/** Date-only availability used by planning surfaces, without absence kind or notes. */
+export const workforceUnavailableIn = (from: string, to: string) =>
+  and(
+    inArray(absences.state, ["approved", "reported", "recorded"]),
+    lte(absences.startOn, to),
+    or(isNull(absences.endOn), gte(absences.endOn, from)),
+  );
+
 export async function workforceAvailability(
   db: Database,
   ws: string,
@@ -403,9 +411,7 @@ export async function workforceAvailability(
         eq(absences.workspaceId, ws),
         eq(staff.workspaceId, ws),
         isNull(staff.deletedAt),
-        inArray(absences.state, ["approved", "reported", "recorded"]),
-        lte(absences.startOn, query.to),
-        or(isNull(absences.endOn), gte(absences.endOn, query.from)),
+        workforceUnavailableIn(query.from, query.to),
       ),
     )
     .orderBy(asc(staff.id), asc(absences.startOn), asc(absences.id))

@@ -235,6 +235,9 @@ export const syncEntityTypes = [
   "bi_dashboard_version",
   "bi_snapshot",
   "bi_board_pack",
+  "initiative",
+  "roadmap_goal",
+  "roadmap_working_hours",
 ] as const;
 export type SyncEntityType = (typeof syncEntityTypes)[number];
 

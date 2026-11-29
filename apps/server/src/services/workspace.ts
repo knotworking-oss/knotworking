@@ -35,6 +35,7 @@ import {
 import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { listDocuments } from "./documents";
+import { listInitiatives } from "./roadmap";
 import { listProjectMilestones } from "./project-milestones";
 import { listProjectSections } from "./project-sections";
 import { listTaskRelations } from "./task-relations";
@@ -116,6 +117,7 @@ export async function bootstrap(
     viewRows,
     milestoneRows,
     sectionRows,
+    initiativeRows,
   ] = await Promise.all([
     db
       .select({
@@ -170,6 +172,7 @@ export async function bootstrap(
     can("tasks") ? listTaskViews(db, workspaceId, options.userId) : none,
     can("tasks") ? listProjectMilestones(db, workspaceId) : none,
     can("tasks") ? listProjectSections(db, workspaceId) : none,
+    can("roadmap") ? listInitiatives(db, workspaceId) : none,
   ]);
 
   return {
@@ -190,6 +193,7 @@ export async function bootstrap(
     taskViews: viewRows,
     projectMilestones: milestoneRows,
     projectSections: sectionRows,
+    initiatives: initiativeRows,
     ...(closedWindow ? { closedWindow } : {}),
     /** Label links with their IDs, so clients can apply `task_label` changes (tasks also carry `labelIds`). */
     taskLabels: taskLabelRows,

@@ -164,6 +164,22 @@ export const navAreas: readonly NavArea[] = [
     sections: [{ items: [{ label: "Intake", path: "intake", icon: Funnel }] }],
   },
   {
+    id: "roadmap",
+    label: "Roadmap",
+    description: "Initiatives, project timelines and team workload",
+    icon: CalendarRange,
+    group: "Work",
+    visible: needs("roadmap"),
+    sections: [
+      {
+        items: [
+          { label: "Roadmap", path: "roadmap", icon: CalendarRange },
+          { label: "Team workload", path: "roadmap/workload", icon: Users },
+        ],
+      },
+    ],
+  },
+  {
     id: "automation",
     label: "Automation",
     description: "Scheduled reports, pipelines and task rules",

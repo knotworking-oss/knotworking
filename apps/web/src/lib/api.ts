@@ -1861,3 +1861,8 @@ export const getIntakeTriage = (
   slug: string,
   query: { teamId: string; before?: string; snoozed?: "true" | "false" },
 ) => load((api) => unwrap(ws(api).intake.triage.$get({ param: { slug }, query })));
+export const getRoadmap = (slug: string) => load((api) => unwrap(ws(api).roadmap.$get({ param: { slug } })));
+export const getRoadmapGoals = (slug: string) =>
+  load((api) => unwrap(ws(api).roadmap.goals.$get({ param: { slug } })));
+export const getRoadmapHours = (slug: string) =>
+  load((api) => unwrap(ws(api).roadmap.hours.$get({ param: { slug } })));

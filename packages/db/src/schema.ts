@@ -593,3 +593,4 @@ export * from "./schema/automation-pipeline";
 export * from "./schema/customer-links";
 export * from "./schema/facilities";
 export * from "./schema/intake";
+export * from "./schema/roadmap";

@@ -63,6 +63,7 @@ export const moduleIds = [
   "invoicing",
   "automation",
   "intake",
+  "roadmap",
 ] as const;
 export type ModuleId = (typeof moduleIds)[number];
 
@@ -114,6 +115,16 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "role",
     defaultActive: false,
     syncEntities: ["intake_form", "intake_submission", "intake_triage"],
+  },
+  roadmap: {
+    id: "roadmap",
+    name: "Roadmap",
+    description: "Initiatives, project and milestone timelines, and team workload.",
+    dependsOn: ["tasks"],
+    enhancedBy: ["governance", "workforce"],
+    defaultAccess: "role",
+    defaultActive: false,
+    syncEntities: ["initiative", "roadmap_goal", "roadmap_working_hours"],
   },
   automation: {
     id: "automation",

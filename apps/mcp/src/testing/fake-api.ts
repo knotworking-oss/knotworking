@@ -68,6 +68,7 @@ import { mountFakePurchasing } from "./fake-purchasing";
 import { mountFakeCosting } from "./fake-costing";
 import { mountFakeMaintenance } from "./fake-maintenance";
 import { mountFakeAutomation } from "./fake-automation";
+import { mountFakeRoadmap } from "./fake-roadmap";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
 import { mountFakeSite } from "./fake-site";
@@ -1224,6 +1225,7 @@ export function createFakeApi() {
       snoozed: c.req.query("snoozed"),
     }),
   );
+  mountFakeRoadmap(app, ws);
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
   const siteModule = mountFakeSite(app, ws, assetsModule, maintenanceModule);

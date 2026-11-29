@@ -123,6 +123,7 @@ export function GanttChart({
   onReschedule,
   onOpen,
   defaultZoom = "week",
+  rowLabel = "Tasks",
   className,
 }: {
   tasks: GanttTask[];
@@ -136,6 +137,7 @@ export function GanttChart({
   /** Opens a task (Enter on a bar, or a click without dragging). */
   onOpen?: (task: GanttTask) => void;
   defaultZoom?: Zoom;
+  rowLabel?: string;
   className?: string;
 }) {
   const [zoom, setZoom] = useState<Zoom>(defaultZoom);
@@ -405,7 +407,7 @@ export function GanttChart({
           <div className="flex">
             {/* Task names, sticky on the left. */}
             <ul
-              aria-label="Tasks"
+              aria-label={rowLabel}
               className="sticky left-0 z-10 shrink-0 border-r bg-background"
               style={{ width: NAME_WIDTH }}
             >

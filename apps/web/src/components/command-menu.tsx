@@ -401,6 +401,32 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
               ))}
             </CommandGroup>
             <CommandSeparator />
+            {!!query.trim() && can("roadmap") && idx.boot.initiatives.length > 0 && (
+              <CommandGroup heading="Initiatives">
+                {idx.boot.initiatives.map((initiative) => (
+                  <CommandItem
+                    key={initiative.id}
+                    value={`${initiative.name} initiative ${initiative.id}`}
+                    onSelect={() => go(`${base}/roadmap?initiative=${initiative.id}`)}
+                  >
+                    <span>{initiative.name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
+            {!!query.trim() && can("tasks") && idx.boot.projectMilestones.length > 0 && (
+              <CommandGroup heading="Project milestones">
+                {idx.boot.projectMilestones.map((milestone) => (
+                  <CommandItem
+                    key={milestone.id}
+                    value={`${milestone.name} milestone ${milestone.id}`}
+                    onSelect={() => go(`${base}/projects/${milestone.projectId}?view=timeline`)}
+                  >
+                    <span>{milestone.name}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            )}
             <CommandGroup heading="Tasks">
               {taskChoices.map((i) => (
                 <CommandItem

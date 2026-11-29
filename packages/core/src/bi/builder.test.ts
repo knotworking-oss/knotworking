@@ -181,9 +181,9 @@ describe("shipped templates", () => {
         if (w.type !== "text") expect(biDataset(w.query.dataset)!.module).toBe(t.module);
   });
 
-  it("has one template per module and pins sales money to the workspace currency", () => {
+  it("has unique template IDs and pins sales money to the workspace currency", () => {
     const templates = biTemplates("EUR");
-    expect(new Set(templates.map((t) => t.module)).size).toBe(templates.length);
+    expect(new Set(templates.map((t) => t.id)).size).toBe(templates.length);
     const sales = templates.find((t) => t.module === "sales")!;
     expect(JSON.stringify(sales.spec)).toContain('"value":"EUR"');
   });

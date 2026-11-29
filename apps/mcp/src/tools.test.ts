@@ -59,6 +59,7 @@ const READ_TOOLS = [
   "list_intake_triage",
   "list_views",
   "list_milestones",
+  "list_initiatives",
   "run_view",
   "query_tasks",
   "list_projects",

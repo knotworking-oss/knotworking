@@ -378,7 +378,10 @@ describe("forward distribution impact", () => {
     for (const suffix of ["impact", "impact.csv"])
       expect((await call("GET", `/despatch/lots/${root}/${suffix}`, undefined, marcus)).status).toBe(403);
     for (const m of ["recipes", "demand", "production"]) await grant(m, "read");
-    expect((await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus)).status).toBe(200);
+    const distribution = await ok(await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus));
+    expect(distribution.lots.length).toBeGreaterThan(0);
+    expect(distribution.lots.every((lot: { locations?: unknown }) => lot.locations === undefined)).toBe(true);
+    expect(distribution.coverage.limits).not.toHaveProperty("locations");
     expect((await call("GET", qualityPath, undefined, marcus)).status).toBe(200);
     const token = (
       await ok(
@@ -404,6 +407,10 @@ describe("forward distribution impact", () => {
     });
     expect(tokenRecall.status).toBe(403);
     expect(await tokenRecall.text()).not.toContain("buyer@example.test");
+    await grant("stock", "none");
+    expect((await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus)).status).toBe(403);
+    expect((await call("GET", qualityPath, undefined, marcus)).status).toBe(403);
+    await grant("stock", "read");
     await grant("quality", "none");
     expect((await call("GET", qualityPath, undefined, marcus)).status).toBe(403);
     expect((await call("GET", `/despatch/lots/${root}/impact`, undefined, marcus)).status).toBe(200);

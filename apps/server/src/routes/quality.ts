@@ -133,7 +133,13 @@ export const qualityRoutes = new Hono<WorkspaceEnv>()
     validate("query", despatchImpactQuerySchema),
     async (c) =>
       c.json(
-        await despatchImpact(c.var.db, c.var.workspace.id, c.req.valid("param").lotId, c.req.valid("query")),
+        await despatchImpact(
+          c.var.db,
+          c.var.workspace.id,
+          c.req.valid("param").lotId,
+          c.req.valid("query"),
+          true,
+        ),
       ),
   )
   .get("/quality/summary", async (c) => {

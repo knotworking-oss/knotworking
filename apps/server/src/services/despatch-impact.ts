@@ -27,8 +27,9 @@ export async function despatchImpact(
   workspaceId: string,
   lotId: string,
   query: DespatchImpactQuery,
+  includeLocations = false,
 ): Promise<DespatchImpactReport> {
-  return db.transaction((tx) => readDespatchImpact(tx, workspaceId, lotId, query), {
+  return db.transaction((tx) => readDespatchImpact(tx, workspaceId, lotId, query, includeLocations), {
     isolationLevel: "repeatable read",
     accessMode: "read only",
   });
@@ -39,6 +40,7 @@ export async function readDespatchImpact(
   workspaceId: string,
   lotId: string,
   query: DespatchImpactQuery,
+  includeLocations = false,
 ): Promise<DespatchImpactReport> {
   const graph = await traceForwardProduction(tx, workspaceId, lotId, query.depth);
   const ids = [...graph.lots.keys()];
@@ -60,9 +62,9 @@ export async function readDespatchImpact(
   const balanceOf = new Map(balances.map((b) => [b.lotId, b]));
   const itemByLot = new Map(lots.map(({ lot, item }) => [lot.id, item]));
   const readableIds = [...itemByLot.keys()];
-  const locations = await listLotLocationBalances(tx, workspaceId, readableIds, {
-    limit: impactLimits.locations + 1,
-  });
+  const locations = includeLocations
+    ? await listLotLocationBalances(tx, workspaceId, readableIds, { limit: impactLimits.locations + 1 })
+    : [];
   const locationsByLot = new Map<string, NonNullable<ImpactLot["locations"]>>();
   for (const { lotId, total, ...location } of locations.slice(0, impactLimits.locations)) {
     const entries = locationsByLot.get(lotId) ?? [];
@@ -113,7 +115,7 @@ export async function readDespatchImpact(
         lots: graph.limits.lots,
         batches: graph.limits.batches,
         links: graph.limits.links,
-        locations: impactLimits.locations,
+        ...(includeLocations ? { locations: impactLimits.locations } : {}),
       },
     },
     lots: lots
@@ -125,7 +127,7 @@ export async function readDespatchImpact(
         status: lot.status,
         expiresOn: lot.expiresOn,
         onHand: stockAmount(Number(balanceOf.get(lot.id)?.onHand ?? 0), item),
-        locations: locationsByLot.get(lot.id) ?? [],
+        ...(includeLocations ? { locations: locationsByLot.get(lot.id) ?? [] } : {}),
         despatched: stockAmount(Number(balanceOf.get(lot.id)?.despatched ?? 0), item),
       }))
       .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id)),

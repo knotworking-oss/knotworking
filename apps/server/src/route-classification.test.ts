@@ -550,6 +550,18 @@ const ROUTES: Record<string, Classification> = {
   "DELETE /v1/workspaces/:slug/stock/release-rules/:itemId": "token-forbidden",
   "POST /v1/workspaces/:slug/stock/stocktakes": "token-action",
   "POST /v1/workspaces/:slug/stock/movements/:id/reverse": "token-forbidden",
+  // Facility report grants apply only to these session-only views.
+  "GET /v1/workspaces/:slug/facilities": "token-forbidden",
+  "POST /v1/workspaces/:slug/facilities": "token-forbidden",
+  "PATCH /v1/workspaces/:slug/facilities/:id": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/assignments": "token-forbidden",
+  "PUT /v1/workspaces/:slug/facilities/assignments/stock/:id": "token-forbidden",
+  "PUT /v1/workspaces/:slug/facilities/assignments/production/:id": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/:id/access": "token-forbidden",
+  "PUT /v1/workspaces/:slug/facilities/:id/access/:userId": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/:scope/stock": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/:scope/production": "token-forbidden",
+
   // Production. Agents may read, plan and record; completing a batch is a sign-off (`manage` and
   // a person), and corrections and cancellations are a person's act.
   "GET /v1/workspaces/:slug/production/batches": "token-ok",

@@ -1834,3 +1834,18 @@ export const getPipelineOptions = (slug: string) =>
 
 export const getAutomationRun = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).automation.runs[":id"].$get({ param: { slug, id } })));
+
+export const getFacilities = cache((slug: string) =>
+  load((api) => unwrap(ws(api).facilities.$get({ param: { slug } }))),
+);
+export const getFacilityAssignments = (slug: string) =>
+  load((api) => unwrap(ws(api).facilities.assignments.$get({ param: { slug } })));
+export const getFacilityAccess = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).facilities[":id"].access.$get({ param: { slug, id } })));
+export const getFacilityStock = (slug: string, scope: string, offset?: string) =>
+  load((api) => unwrap(ws(api).facilities[":scope"].stock.$get({ param: { slug, scope }, query: { offset } })));
+export const getFacilityProduction = (
+  slug: string,
+  scope: string,
+  query: { offset?: string; from?: string; to?: string },
+) => load((api) => unwrap(ws(api).facilities[":scope"].production.$get({ param: { slug, scope }, query })));

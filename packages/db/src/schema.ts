@@ -591,3 +591,4 @@ export * from "./schema/task-automation";
 export * from "./schema/automation-pipeline";
 
 export * from "./schema/customer-links";
+export * from "./schema/facilities";

@@ -117,6 +117,7 @@ docs/           Architecture, data model and design system guides
 - [Accounting integrations](docs/accounting.md) — shared posting foundation, optional provider adapters and contribution guide
 - [Customer self-service links](docs/customer-access.md) — share issued quotes and invoices or provide customer-visible delivery status
 - [Modules](docs/modules.md) — switching modules on per environment, per-member access, and the contract for new modules
+- [Facilities and outlets](docs/facilities.md) — site register, report access and stock and production views
 - [Data model](docs/data-model.md) — entities and the conventions that make them sync-friendly
 - [Self-hosting](docs/self-hosting.md) — Docker Compose on a local server or cloud VM, HTTPS, backups, managing access
 - [Desktop app](docs/desktop.md) — the Tauri app: running it, how it connects to a server

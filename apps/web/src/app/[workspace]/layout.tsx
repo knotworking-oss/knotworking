@@ -6,7 +6,7 @@ import { AssistantPanel } from "@/components/assistant-panel";
 import { CommandMenuProvider } from "@/components/command-menu";
 import { NewTaskProvider } from "@/components/new-task-dialog";
 import { ShortcutsHelpProvider } from "@/components/shortcuts-help";
-import { getBootstrap, getMe, getUnreadCount } from "@/lib/api";
+import { getBootstrap, getFacilities, getMe, getUnreadCount } from "@/lib/api";
 import { AssistantProvider } from "@/lib/assistant-store";
 import { defaultAreaCookie, lastAreaCookie, teamsCollapsedCookie } from "@/lib/sidebar-cookies";
 import { WorkspaceProvider } from "@/lib/workspace-store";
@@ -30,6 +30,12 @@ export default async function WorkspaceLayout({
   const role = me.workspaces.find((w) => w.id === boot.workspace.id)?.role ?? "guest";
   // The assistant sidebar needs the module (it isn't a page, so there's no requireModule layout).
   const assistant = boot.modules.some((m) => m.id === "assistant" && m.access !== "none");
+
+  const facilityAccess = boot.modules.some(
+    (m) => (m.id === "stock" || m.id === "production") && m.access !== "none",
+  )
+    ? await getFacilities(slug)
+    : null;
 
   return (
     <WorkspaceProvider boot={boot} slug={slug} viewer={{ id: me.user.id, role }}>
@@ -64,6 +70,9 @@ export default async function WorkspaceLayout({
                   initialDefaultArea={cookieStore.get(defaultAreaCookie(slug))?.value ?? null}
                   initialLastArea={cookieStore.get(lastAreaCookie(slug))?.value ?? null}
                   initialTeamsCollapsed={cookieStore.get(teamsCollapsedCookie(slug))?.value === "1"}
+                  showFacilities={Boolean(
+                    facilityAccess && (facilityAccess.canManage || facilityAccess.facilities.length),
+                  )}
                   unreadCount={unreadCount}
                   myTaskCount={
                     boot.tasks.filter((i) => i.assigneeId === me.user.id && isOpen(i.stateId)).length

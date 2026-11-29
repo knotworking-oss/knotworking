@@ -60,6 +60,7 @@ export interface SidebarData {
   initialDefaultArea: string | null;
   initialLastArea: string | null;
   initialTeamsCollapsed: boolean;
+  showFacilities?: boolean;
 }
 
 export function AppSidebar({
@@ -71,6 +72,7 @@ export function AppSidebar({
   initialDefaultArea,
   initialLastArea,
   initialTeamsCollapsed,
+  showFacilities,
 }: SidebarData) {
   const pathname = usePathname();
   const { setOpenMobile } = useSidebar();
@@ -318,7 +320,7 @@ export function AppSidebar({
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <UserMenu user={user} slug={slug} />
+            <UserMenu user={user} slug={slug} showFacilities={showFacilities} />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

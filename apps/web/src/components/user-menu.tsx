@@ -16,6 +16,7 @@ import {
 import { SidebarMenuButton } from "@knotworking/ui/components/sidebar";
 import { UserAvatar } from "@knotworking/ui/components/user-avatar";
 import {
+  Building2,
   CalendarCog,
   Landmark,
   ChevronsUpDown,
@@ -38,7 +39,15 @@ import { useRouter } from "next/navigation";
 import { authClient } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 
-export function UserMenu({ user, slug }: { user: { name: string; email: string }; slug: string }) {
+export function UserMenu({
+  user,
+  slug,
+  showFacilities,
+}: {
+  user: { name: string; email: string };
+  slug: string;
+  showFacilities?: boolean;
+}) {
   const router = useRouter();
   const { theme, setTheme } = useTheme();
   const { can, viewer } = useWorkspace();
@@ -84,6 +93,13 @@ export function UserMenu({ user, slug }: { user: { name: string; email: string }
             <Workflow /> Teams & workflows
           </Link>
         </DropdownMenuItem>
+        {showFacilities && (
+          <DropdownMenuItem asChild>
+            <Link href={`/${slug}/facilities`}>
+              <Building2 /> Facilities
+            </Link>
+          </DropdownMenuItem>
+        )}
         {can("tasks") && (
           <DropdownMenuItem asChild>
             <Link href={`/${slug}/settings/labels`}>

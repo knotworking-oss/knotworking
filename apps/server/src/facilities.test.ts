@@ -1,0 +1,257 @@
+import { newId } from "@knotworking/core";
+import { addWorkspaceMember, workspaces } from "@knotworking/db";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createAssistantToken } from "./services/api-tokens";
+import { makeApp, signIn, type TestCtx } from "./test-utils";
+
+const ws = "/v1/workspaces/acme";
+const root = "/facilities";
+const day = "2026-01-01";
+
+describe("facility reports", () => {
+  let ctx: TestCtx;
+  let owner: string;
+  let member: string;
+  let memberId: string;
+  let north: string;
+  let south: string;
+  let foreignSite: string;
+  let foreignLocation: string;
+  let locations: string[];
+  let line: string;
+  let itemId: string;
+  let northLot: string;
+  let localBatch: string;
+
+  const req = (method: string, path: string, json?: unknown, cookie = owner) =>
+    ctx.req(ws + path, { method, cookie, json });
+  const ok = async (response: ReturnType<TestCtx["req"]>, status = 200) => {
+    const res = await response;
+    const body = await res.json();
+    expect(res.status, JSON.stringify(body)).toBe(status);
+    return body;
+  };
+  const assign = (kind: string, id: string, facilityId: string | null, cookie = owner) =>
+    req("PUT", `${root}/assignments/${kind}/${id}`, { facilityId }, cookie);
+  const grant = (allowed: boolean) => req("PUT", `${root}/${north}/access/${memberId}`, { allowed });
+  const access = (module: string, level: string | null) =>
+    req("PUT", `/members/${memberId}/module-access/${module}`, { level });
+  const stock = (site: string) => `${root}/${site}/stock`;
+  const plan = (site: string) => `${root}/${site}/production?from=${day}&to=${day}`;
+
+  beforeAll(async () => {
+    ctx = await makeApp({ seed: true });
+    const ada = await signIn(ctx, "ada@knotworking.dev");
+    owner = ada.cookie;
+    const marcus = await signIn(ctx, "marcus@knotworking.dev");
+    member = marcus.cookie;
+    memberId = (await ok(req("GET", "/members"))).members.find(
+      (m: { email: string }) => m.email === "marcus@knotworking.dev",
+    ).userId;
+
+    expect((await ok(req("GET", root))).facilities).toEqual([]);
+    const [other] = await ctx.handle.db
+      .insert(workspaces)
+      .values({ slug: "other", name: "Other" })
+      .returning();
+    const ownerId = (await ok(req("GET", "/members"))).members.find(
+      (m: { email: string }) => m.email === "ada@knotworking.dev",
+    ).userId;
+    await addWorkspaceMember(ctx.handle.db, other!.id, ownerId, "owner");
+    const otherPost = (path: string, json: object) =>
+      ok(ctx.req(`/v1/workspaces/other${path}`, { method: "POST", cookie: owner, json }), 201);
+    foreignSite = (await otherPost(root, { name: "Other", code: "other" })).id;
+    foreignLocation = (await otherPost("/stock/locations", { name: "Other store" })).id;
+
+    const flour = await ok(
+      req("POST", "/items", { code: "FAC-FLR", name: "Flour", type: "ingredient", unit: "kg" }),
+      201,
+    );
+    const bread = await ok(
+      req("POST", "/items", { code: "FAC-BRD", name: "Bread", type: "finished", unit: "each" }),
+      201,
+    );
+    itemId = flour.id;
+    locations = await Promise.all(
+      ["North store", "South store", "Legacy store", "North chiller"].map(
+        async (name) => (await ok(req("POST", "/stock/locations", { name }), 201)).id,
+      ),
+    );
+    const [northStore, southStore, legacyStore, northChiller] = locations;
+    for (const [index, [locationId, quantity]] of [
+      [northStore, 2],
+      [southStore, 3],
+      [legacyStore, 8],
+      [northChiller, 1],
+    ].entries()) {
+      const receipt = await ok(
+        req("POST", "/stock/receipts", {
+          locationId,
+          itemId,
+          quantity,
+          unit: "kg",
+          receivedOn: day,
+          lotCode: `FL-${index}`,
+        }),
+        201,
+      );
+      if (index === 0) northLot = receipt.id;
+    }
+
+    const recipe = await ok(
+      req("POST", "/recipes", {
+        code: "FAC-BREAD",
+        name: "Bread",
+        outputItemId: bread.id,
+        draft: { yieldQuantity: 4, yieldUnit: "each", lines: [{ itemId, quantity: 1, unit: "kg" }] },
+      }),
+      201,
+    );
+    await ok(req("POST", `/recipes/${recipe.id}/draft/approve`));
+    line = (await ok(req("POST", "/production/lines", { name: "North oven" }), 201)).id;
+    const createBatch = (code: string, lineId?: string, outputLocationId?: string) =>
+      ok(
+        req("POST", "/production/batches", {
+          recipeId: recipe.id,
+          batches: 1,
+          plannedOn: day,
+          batchCode: code,
+          lineId,
+          outputLocationId,
+        }),
+        201,
+      );
+    localBatch = (await createBatch("LOCAL", line, northStore)).id;
+    await createBatch("MIXED", line, southStore);
+    await createBatch("UNKNOWN-OUTPUT", line, legacyStore);
+    await createBatch("NO-LINE", undefined, northStore);
+
+    north = (await ok(req("POST", root, { code: "north", name: "North" }), 201)).id;
+    south = (await ok(req("POST", root, { code: "south", name: "South" }), 201)).id;
+    expect((await ok(req("GET", stock("all")))).rows).toEqual([]);
+    expect((await ok(req("GET", plan("all")))).rows).toEqual([]);
+    await ok(assign("stock", northStore!, north));
+    await ok(assign("stock", southStore!, south));
+    await ok(assign("stock", northChiller!, north));
+    await ok(assign("production", line, north));
+
+    for (const module of ["items", "recipes", "stock", "production"]) await ok(access(module, "read"));
+  }, 60_000);
+
+  afterAll(async () => {
+    await ctx?.handle.close();
+  });
+
+  it("groups balances by facility and item, excludes unassigned stock and keeps legacy operations usable", async () => {
+    const result = await ok(req("GET", stock("all")));
+    expect(result.rows).toEqual([
+      expect.objectContaining({
+        facility: expect.objectContaining({ id: north }),
+        itemId,
+        onHand: "3000.0000",
+        unit: "g",
+      }),
+      expect.objectContaining({
+        facility: expect.objectContaining({ id: south }),
+        itemId,
+        onHand: "3000.0000",
+        unit: "g",
+      }),
+    ]);
+    const { locations: configured } = await ok(req("GET", `${root}/assignments`));
+    expect(configured.find((r: { id: string }) => r.id === locations[2]).facilityId).toBeNull();
+    expect((await req("GET", "/stock/levels", undefined, member)).status).toBe(200);
+  });
+
+  it("includes only open plans resolved to a single facility", async () => {
+    expect((await ok(req("GET", plan(north)))).rows).toEqual([
+      expect.objectContaining({ id: localBatch, code: "LOCAL", plannedQuantity: 4, unit: "each" }),
+    ]);
+    expect((await ok(req("GET", plan(south)))).rows).toEqual([]);
+    expect((await ok(req("GET", plan("all")))).rows).toHaveLength(1);
+    expect((await req("GET", `${root}/all/production?from=${day}&to=2026-04-02`)).status).toBe(400);
+  });
+
+  it("requires both a current facility grant and module access and refuses consolidation to ordinary members", async () => {
+    expect((await ok(req("GET", root, undefined, member))).facilities).toEqual([]);
+    expect((await req("GET", stock(north), undefined, member)).status).toBe(404);
+    await ok(grant(true));
+    const visible = await req("GET", root, undefined, member);
+    expect(visible.headers.get("cache-control")).toBe("private, no-store");
+    expect((await visible.json()).facilities.map(({ id }: { id: string }) => id)).toEqual([north]);
+    for (const id of [south, "all", newId(), foreignSite]) {
+      expect((await req("GET", stock(id), undefined, member)).status).toBe(404);
+    }
+    expect((await ok(req("GET", stock(north), undefined, member))).rows).toHaveLength(1);
+    expect((await ok(req("GET", plan(north), undefined, member))).rows).toHaveLength(1);
+    await ok(access("production", null));
+    expect((await req("GET", plan(north), undefined, member)).status).toBe(403);
+    await ok(grant(false));
+    expect((await req("GET", stock(north), undefined, member)).status).toBe(404);
+  });
+
+  it("rejects cross-workspace or unauthorized configuration and never publishes facility data to sync or agents", async () => {
+    expect((await assign("stock", locations[0]!, foreignSite)).status).toBe(404);
+    expect((await assign("stock", foreignLocation, north)).status).toBe(404);
+    expect((await assign("production", line, south, member)).status).toBe(403);
+    expect((await req("GET", `${root}/assignments`, undefined, member)).status).toBe(403);
+    expect((await req("GET", stock(foreignSite))).status).toBe(404);
+    expect((await req("POST", root, { code: " NORTH ", name: "Duplicate" })).status).toBe(409);
+    expect((await req("PATCH", `${root}/${south}`, { code: "north", name: "Duplicate" })).status).toBe(409);
+
+    const token = (
+      await ok(
+        ctx.req("/v1/me/api-tokens", {
+          method: "POST",
+          cookie: owner,
+          json: { name: "Test", scope: "write" },
+        }),
+        201,
+      )
+    ).token;
+    const assistant = await createAssistantToken(ctx.handle.db, memberId, "write");
+    for (const credential of [token, assistant.token]) {
+      const headers = { authorization: `Bearer ${credential}`, origin: "" };
+      for (const path of [
+        root,
+        stock(north),
+        plan("all"),
+        `${root}/assignments`,
+        `${root}/${north}/access`,
+      ]) {
+        expect((await ctx.req(ws + path, { headers })).status).toBe(403);
+      }
+      expect(
+        (
+          await ctx.req(ws + root, {
+            method: "POST",
+            headers,
+            json: { name: "Token attempt", code: "token" },
+          })
+        ).status,
+      ).toBe(403);
+    }
+
+    const sync = await ok(req("GET", "/sync?after=0"));
+    expect(JSON.stringify(sync)).not.toContain(north);
+    expect(JSON.stringify(sync)).not.toContain(south);
+  });
+
+  it("reflects a workspace transfer and then excludes a cleared assignment", async () => {
+    await ok(
+      req("POST", "/stock/transfers", {
+        lotId: northLot,
+        fromLocationId: locations[0],
+        toLocationId: locations[1],
+        quantity: 1,
+        unit: "kg",
+      }),
+      201,
+    );
+    expect((await ok(req("GET", stock(north)))).rows[0].onHand).toBe("2000.0000");
+    expect((await ok(req("GET", stock(south)))).rows[0].onHand).toBe("4000.0000");
+    await ok(assign("stock", locations[0]!, null));
+    expect((await ok(req("GET", stock(north)))).rows[0].onHand).toBe("1000.0000");
+    expect((await ok(req("GET", plan(north)))).rows).toEqual([]);
+  });
+});

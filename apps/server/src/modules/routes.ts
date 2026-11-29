@@ -48,6 +48,8 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/(?:recipes|boms)(\/|$)/, "recipes"],
   // SOPs.
   [/^\/sops(\/|$)/, "sops"],
+  [/^\/waste(\/|$)/, "waste"],
+  [/^\/pos-import(\/|$)/, "pos_import"],
   // Stock: locations, lots and the movement ledger.
   [/^\/stock(\/|$)/, "stock"],
   [/^\/customer-links(\/|$)/, "platform"], // Checks the target module per link kind.

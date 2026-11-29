@@ -38,6 +38,7 @@ import { attendanceRoutes } from "./routes/attendance";
 import { kioskPairRoutes, kioskRoutes, requireDevice } from "./routes/kiosk";
 import { recipeRoutes } from "./routes/recipes";
 import { sopRoutes } from "./routes/sops";
+import { retailWorkspaceRoutes } from "./routes/retail";
 import { stockRoutes } from "./routes/stock";
 import { facilityRoutes } from "./routes/facilities";
 import { customerRoutes } from "./routes/customers";
@@ -360,6 +361,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", sopRoutes)
     .route("/v1/workspaces/:slug", stockRoutes)
     .route("/v1/workspaces/:slug", facilityRoutes)
+    .route("/v1/workspaces/:slug", retailWorkspaceRoutes)
     .route("/v1/workspaces/:slug", customerRoutes)
     .route("/v1/workspaces/:slug", invoicingRoutes)
     .route("/v1/workspaces/:slug", hseRoutes)

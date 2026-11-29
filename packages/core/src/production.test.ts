@@ -181,6 +181,8 @@ describe("lot mass balance", () => {
       { type: "consumption", quantity: -500 },
       { type: "consumption", quantity: 500 }, // reversal
       { type: "waste", quantity: -1000 },
+      { type: "pos_sale", quantity: -600 },
+      { type: "pos_sale", quantity: 100 },
       { type: "stocktake", quantity: -100 },
     ]);
     expect(balance).toEqual({
@@ -189,10 +191,11 @@ describe("lot mass balance", () => {
       produced: 0,
       consumed: 3000,
       despatched: 0,
+      soldAtTill: 500,
       wasted: 1000,
       adjusted: -100,
       transferred: 0,
-      onHand: 5900,
+      onHand: 5400,
       input: 10_000,
       adjustedPercent: -1,
     });

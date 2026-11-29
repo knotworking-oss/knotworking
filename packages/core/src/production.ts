@@ -455,6 +455,8 @@ export interface LotMassBalance {
   consumed: number;
   /** Sent to customers (positive, net of voids). */
   despatched: number;
+  /** Sold through till imports (positive, net of reversals). */
+  soldAtTill: number;
   /** Thrown away (positive). */
   wasted: number;
   /** Adjustments and stocktake differences (signed). */
@@ -471,7 +473,7 @@ export interface LotMassBalance {
 /**
  * A lot's mass balance from its movements (reversals included: they carry the opposite sign of
  * the row they correct, so they cancel it). For a mock recall: everything that came in is either
- * still on hand, used in a batch, despatched, thrown away or written off by a counted adjustment.
+ * still on hand, used in a batch, despatched, sold at a till, thrown away or written off by a counted adjustment.
  */
 export function lotMassBalance(
   movements: readonly { type: StockMovementType; quantity: number }[],
@@ -489,6 +491,7 @@ export function lotMassBalance(
     produced,
     consumed: roundQuantity(-sum(["consumption"])),
     despatched: roundQuantity(-sum(["despatch"])),
+    soldAtTill: roundQuantity(-sum(["pos_sale"])),
     wasted: roundQuantity(-sum(["waste"])),
     adjusted,
     transferred: sum(["transfer_in", "transfer_out"]),

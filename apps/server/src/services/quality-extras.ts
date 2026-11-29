@@ -622,17 +622,18 @@ export async function recallTestPrefill(
     produced: shown(base.produced),
     consumed: shown(base.consumed),
     despatched: shown(base.despatched),
+    soldAtTill: shown(base.soldAtTill),
     wasted: shown(base.wasted),
     adjusted: shown(base.adjusted),
     onHand: shown(base.onHand),
     input: shown(base.input),
   };
   const quantityExpected = balance.input;
-  const quantityTraced = shown(base.onHand + base.consumed + base.wasted + base.despatched);
+  const quantityTraced = shown(base.onHand + base.consumed + base.wasted + base.despatched + base.soldAtTill);
 
   const lines: string[] = [
     `Lot ${lot.lotCode} of ${lot.itemCode} ${lot.itemName}, in ${lot.unit}.`,
-    `Mass balance: received ${balance.received}, customer returns ${balance.returned}, produced ${balance.produced}, used in batches ${balance.consumed}, wasted ${balance.wasted}, despatched ${balance.despatched}, on hand ${balance.onHand}, adjustments and stocktakes ${balance.adjusted}.`,
+    `Mass balance: received ${balance.received}, customer returns ${balance.returned}, produced ${balance.produced}, used in batches ${balance.consumed}, wasted ${balance.wasted}, despatched ${balance.despatched}${balance.soldAtTill ? `, sold at till ${balance.soldAtTill}` : ""}, on hand ${balance.onHand}, adjustments and stocktakes ${balance.adjusted}.`,
   ];
   let trace: Awaited<ReturnType<typeof traceLot>> | null = null;
   if (withProduction) {

@@ -123,6 +123,7 @@ docs/           Architecture, data model and design system guides
 - [Desktop app](docs/desktop.md) — the Tauri app: running it, how it connects to a server
 - [MCP server](docs/mcp.md) — let AI agents (Claude Code, Claude Desktop) use Knotworking through scoped API tokens
 - [Assistant](docs/assistant.md) — the ⌘J AI sidebar, using each person's own API key (Claude, OpenAI, Gemini and more) with their permissions
+- [Retail waste, till sales and counts](docs/retail.md) — reviewed retail stock and cost workflows
 - [Business intelligence](docs/modules.md#dashboards-bi) — dashboards, board packs and verified analyses
 - [Calendar sync](docs/calendar.md): connecting Google and Microsoft, what syncs, and provider setup
 - [Database](docs/database.md) — free hosting options (Neon, Supabase) and connection setup

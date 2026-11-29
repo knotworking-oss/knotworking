@@ -73,6 +73,8 @@ describe("parseActiveModules", () => {
         id !== "roadmap" &&
         id !== "cycles" &&
         id !== "food_diary" &&
+        id !== "waste" &&
+        id !== "pos_import" &&
         id !== "menus",
     );
     expect(parseActiveModules(undefined)).toEqual(standard);
@@ -238,6 +240,8 @@ describe("resolveModuleAccess", () => {
       recipes: "none",
       sops: "none",
       stock: "none",
+      waste: "none",
+      pos_import: "none",
       customers: "none",
       despatch: "none",
       sales: "none",

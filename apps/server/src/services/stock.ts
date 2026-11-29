@@ -49,6 +49,7 @@ import {
   stockBalances,
   stockLocations,
   stockLots,
+  retailRecords,
   stockMovements,
   suppliers,
   users,
@@ -1113,6 +1114,19 @@ export async function reverseMovement(
       .from(stockMovements)
       .where(and(eq(stockMovements.id, id), eq(stockMovements.workspaceId, workspaceId)));
     if (!target) throw notFound("Movement");
+    const [retail] = target.reference
+      ? await tx
+          .select({ id: retailRecords.id })
+          .from(retailRecords)
+          .where(
+            and(
+              eq(retailRecords.workspaceId, workspaceId),
+              sql`${retailRecords.id}::text = ${target.reference}`,
+              sql`${target.id}::uuid = any(${retailRecords.movementIds})`,
+            ),
+          )
+      : [];
+    if (retail) throw new ApiError(409, "retail_movement", "Reverse this movement from its retail record");
     const originals = target.transferId
       ? await tx
           .select()

@@ -197,6 +197,9 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("workforce", "Manage personal leave and sickness requests", "attestation"),
   personOnly("workforce_hr", "Access private HR absence records", "attestation"),
   personOnly("workforce_hr", "Prepare, approve and export payroll runs", "sign_off"),
+  personOnly("waste", "Apply or reverse costed waste", "sign_off"),
+  personOnly("pos_import", "Apply or reverse till sales", "sign_off"),
+  personOnly("stock", "Apply or reverse retail counts", "sign_off"),
   // Sign-offs and approvals.
   personOnly("purchase_requests", "Decide or withdraw purchase requests", "sign_off"),
   personOnly("invoicing", "Approve or discard customer invoices and credit notes", "sign_off"),

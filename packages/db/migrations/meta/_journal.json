@@ -925,6 +925,13 @@
       "when": 1795981046511,
       "tag": "0148_foodservice",
       "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1795981069748,
+      "tag": "0149_retail",
+      "breakpoints": true
     }
   ]
 }

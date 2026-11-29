@@ -83,6 +83,7 @@ export function MassBalance({
     produced: Amount;
     consumed: Amount;
     despatched: Amount;
+    soldAtTill?: Amount;
     wasted: Amount;
     adjusted: Amount;
     onHand: Amount;
@@ -102,6 +103,9 @@ export function MassBalance({
       {balance.produced.display !== 0 && row("Produced", formatAmount(balance.produced))}
       {row("Used in batches", formatAmount(balance.consumed))}
       {row("Despatched", formatAmount(balance.despatched))}
+      {balance.soldAtTill &&
+        balance.soldAtTill.display !== 0 &&
+        row("Sold at till", formatAmount(balance.soldAtTill))}
       {row("Wasted", formatAmount(balance.wasted))}
       {row(
         "Adjusted",

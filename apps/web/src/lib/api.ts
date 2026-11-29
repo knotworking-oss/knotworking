@@ -15,6 +15,7 @@ import {
   type ItemType,
   type LotStatus,
   type ModuleId,
+  type RetailKind,
   type ProductionBatchStatus,
   type PurchaseCreditNoteListStatus,
   type PurchaseInvoiceListStatus,
@@ -778,6 +779,18 @@ export const getStockLots = (
 /** One lot with its supplier, balances and full movement history. */
 export const getStockLot = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).stock.lots[":id"].$get({ param: { slug, id } })));
+
+export const getRetailHistory = (slug: string, kind: RetailKind, offset: number) =>
+  load((api) => {
+    const workspace = ws(api);
+    const route =
+      kind === "count"
+        ? workspace.stock["retail-counts"]
+        : kind === "waste"
+          ? workspace.waste
+          : workspace["pos-import"];
+    return unwrap(route.$get({ param: { slug }, query: { offset: String(offset) } }));
+  });
 
 /** Demand module: totals per item (and customer) per ISO week (see `demandSummaryQuerySchema`). */
 export const getDemandSummary = (slug: string, query: { from?: string; to?: string; byCustomer?: "true" }) =>

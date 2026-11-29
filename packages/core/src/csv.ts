@@ -56,6 +56,15 @@ export function detectCsvSeparator(text: string): CsvSeparator {
   return best;
 }
 
+export class CsvSyntaxError extends Error {
+  constructor(
+    readonly row: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /**
  * Parses CSV text (RFC 4180) into records of fields: quoted fields may hold separators, line
  * breaks and doubled quotes; CRLF, LF and CR all end a record; a leading byte-order mark is
@@ -63,17 +72,23 @@ export function detectCsvSeparator(text: string): CsvSeparator {
  * position, so `records[i]` is spreadsheet row `i + 1`; a blank line is a record with one empty
  * field. Lenient where spreadsheets are: a quote inside an unquoted field is kept as text.
  */
-export function parseCsv(text: string, separator: CsvSeparator = detectCsvSeparator(text)): string[][] {
+export function parseCsv(
+  text: string,
+  separator: CsvSeparator = detectCsvSeparator(text),
+  { strict = false }: { strict?: boolean } = {},
+): string[][] {
   const input = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
   const records: string[][] = [];
   let record: string[] = [];
   let field = "";
   let quoted = false;
   let fieldStarted = false;
+  let closedQuote = false;
   const endField = () => {
     record.push(field);
     field = "";
     fieldStarted = false;
+    closedQuote = false;
   };
   const endRecord = () => {
     endField();
@@ -87,7 +102,10 @@ export function parseCsv(text: string, separator: CsvSeparator = detectCsvSepara
       else if (input[i + 1] === '"') {
         field += '"';
         i++;
-      } else quoted = false;
+      } else {
+        quoted = false;
+        closedQuote = true;
+      }
     } else if (ch === '"' && !fieldStarted) {
       quoted = true;
       fieldStarted = true;
@@ -96,10 +114,14 @@ export function parseCsv(text: string, separator: CsvSeparator = detectCsvSepara
       endRecord();
       if (ch === "\r" && input[i + 1] === "\n") i++;
     } else {
+      if (strict && (closedQuote || ch === '"')) {
+        throw new CsvSyntaxError(records.length + 1, "Unexpected text or quote in a CSV field");
+      }
       field += ch;
       fieldStarted = true;
     }
   }
+  if (strict && quoted) throw new CsvSyntaxError(records.length + 1, "Unclosed quoted CSV field");
   // The last record, unless the text ended with a line break.
   if (fieldStarted || record.length > 0) endRecord();
   return records;

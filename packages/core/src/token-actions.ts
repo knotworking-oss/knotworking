@@ -298,6 +298,8 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("site", "Record pre-start and changeover checks", "attestation"),
   personOnly("site", "Correct site records", "attestation"),
   personOnly("checklists", "Record completed checklists", "attestation"),
+  personOnly("food_diary", "Record kitchen checks and probe readings", "attestation"),
+  personOnly("food_diary", "Review and sign off a kitchen day", "sign_off"),
   personOnly("checklists", "Correct checklist results", "attestation"),
   personOnly("checklists", "Resolve checklist follow-ups", "attestation"),
   personOnly("maintenance", "Correct maintenance records", "attestation"),

@@ -1298,3 +1298,7 @@ readers see configured capacity. Roadmap uses estimate minutes throughout.
 
 In Dashboards, the Delivery health and Task throughput templates use the existing Tasks dataset
 for project and team reporting.
+
+## Foodservice
+
+[Kitchen diary and menus](foodservice.md) are optional modules. `food_diary` depends on Checklists and requires a person for diary writes and manage access for daily sign-off. `menus` depends on Recipes and Food items and gives read-level staff the front-of-house allergen matrix and CSV export. Both default to inactive and no member access. Their records use dedicated workspace-scoped routes.

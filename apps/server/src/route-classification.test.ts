@@ -49,6 +49,16 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/workspaces/:slug/cycles/:teamId/reports": "token-ok",
   "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "token-forbidden",
   "PATCH /v1/workspaces/:slug/cycles/:teamId/tasks/:taskId": "token-forbidden",
+  "GET /v1/workspaces/:slug/food-diary": "token-ok",
+  "PUT /v1/workspaces/:slug/food-diary/:day/checks": "token-forbidden",
+  "POST /v1/workspaces/:slug/food-diary/:day/probes": "token-forbidden",
+  "POST /v1/workspaces/:slug/food-diary/:day/reviews": "token-forbidden",
+  "GET /v1/workspaces/:slug/food-diary/:day/reviews/:id": "token-ok",
+  "GET /v1/workspaces/:slug/menus": "token-ok",
+  "GET /v1/workspaces/:slug/menus/sources": "token-ok",
+  "GET /v1/workspaces/:slug/menus/:id": "token-ok",
+  "POST /v1/workspaces/:slug/menus": "token-ok",
+  "PUT /v1/workspaces/:slug/menus/:id": "token-ok",
   "GET /v1/workspaces/:slug/automation/pipelines": "token-ok",
   "GET /v1/workspaces/:slug/automation/pipeline-options": "token-ok",
   "GET /v1/workspaces/:slug/automation/runs/:id": "token-ok",
@@ -1195,6 +1205,9 @@ const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
 const PERSON_ONLY_ROUTES: Record<string, string> = {
   "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "Configure team cycle cadence and estimates",
   "PATCH /v1/workspaces/:slug/cycles/:teamId/tasks/:taskId": "Plan tasks into cycles",
+  "PUT /v1/workspaces/:slug/food-diary/:day/checks": "Record kitchen checks and probe readings",
+  "POST /v1/workspaces/:slug/food-diary/:day/probes": "Record kitchen checks and probe readings",
+  "POST /v1/workspaces/:slug/food-diary/:day/reviews": "Review and sign off a kitchen day",
   "POST /v1/workspaces/:slug/automation/pipelines": "Manage and run automation pipelines",
   "PUT /v1/workspaces/:slug/automation/pipelines/:id": "Manage and run automation pipelines",
   "DELETE /v1/workspaces/:slug/automation/pipelines/:id": "Manage and run automation pipelines",
@@ -1430,6 +1443,7 @@ const ID = "00000000-0000-7000-8000-000000000000";
 const concrete = (path: string) =>
   path
     .replace(":slug", "acme")
+    .replace(":day", "2026-01-01")
     .replace(/:(id|userId|revisionId|jobId|formId|taskId)\b/g, ID)
     .replace(":moduleId", "tasks")
     .replace(":action", "purchasing.send")

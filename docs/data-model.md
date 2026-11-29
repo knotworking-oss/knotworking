@@ -234,3 +234,9 @@ ordered Monday to Sunday. A missing pattern means unknown capacity. Zero is an e
 Weekly workload is a live calculation over date-only task schedules and configured working hours.
 Workforce unavailability is applied only for authorized readers when the absence source is enabled.
 The response excludes absence records and HR fields. Goal and hours edits emit opaque change events.
+
+## Foodservice
+
+`kitchen_days` associates a workspace-local date with completed general opening and closing checks. `kitchen_probes` stores timestamped observations in Celsius. `kitchen_reviews` stores append-only daily evidence snapshots and the reviewer and note. The evidence identifier covers checklist results, corrections and probe IDs. Diary review and checklist corrections share the workspace transaction lock.
+
+`food_menus` stores ordered dishes and their item or approved recipe version references. Sources are checked against the workspace on write and read. Edits increment a revision used for optimistic concurrency. The matrix is evaluated on read with both current catalogue declarations and the approval roll-up of each linked recipe version. Foodservice records are retrieved through their dedicated APIs.

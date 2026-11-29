@@ -71,7 +71,9 @@ describe("parseActiveModules", () => {
         id !== "automation" &&
         id !== "intake" &&
         id !== "roadmap" &&
-        id !== "cycles",
+        id !== "cycles" &&
+        id !== "food_diary" &&
+        id !== "menus",
     );
     expect(parseActiveModules(undefined)).toEqual(standard);
     expect(parseActiveModules("  ")).toEqual(standard);
@@ -271,6 +273,8 @@ describe("resolveModuleAccess", () => {
       intake: "none",
       roadmap: "none",
       cycles: "none",
+      food_diary: "none",
+      menus: "none",
     });
   });
 

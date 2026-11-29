@@ -65,6 +65,8 @@ export const moduleIds = [
   "intake",
   "roadmap",
   "cycles",
+  "food_diary",
+  "menus",
 ] as const;
 export type ModuleId = (typeof moduleIds)[number];
 
@@ -301,6 +303,26 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "none",
     // Keep the existing entity IDs so earlier sync log entries retain their owner.
     syncEntities: ["site_asset", "site_maintenance_task", "site_maintenance_record", "site_work_order"],
+  },
+  food_diary: {
+    id: "food_diary",
+    name: "Kitchen diary",
+    description: "Opening and closing checks, probe readings and daily review history.",
+    dependsOn: ["checklists"],
+    enhancedBy: [],
+    defaultActive: false,
+    defaultAccess: "none",
+    syncEntities: [],
+  },
+  menus: {
+    id: "menus",
+    name: "Menus",
+    description: "Dishes linked to approved recipe versions and food items, with an allergen matrix.",
+    dependsOn: ["recipes", "food_items"],
+    enhancedBy: [],
+    defaultActive: false,
+    defaultAccess: "none",
+    syncEntities: [],
   },
   checklists: {
     id: "checklists",

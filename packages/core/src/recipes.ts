@@ -163,7 +163,9 @@ export interface AllergenRollup {
 }
 
 /** Allergens rolled up from the ingredients, in declaration order. */
-export function rollUpAllergens(lines: readonly Pick<RecipeRollupLine, "item">[]): AllergenRollup {
+export function rollUpAllergens(
+  lines: readonly { item: Pick<RecipeItemFacts, "allergens" | "mayContain"> }[],
+): AllergenRollup {
   const contains = new Set(lines.flatMap((line) => [...line.item.allergens]));
   const mayContain = lines.flatMap((line) => [...line.item.mayContain]).filter((code) => !contains.has(code));
   return { contains: sortAllergens(contains), mayContain: sortAllergens(mayContain) };

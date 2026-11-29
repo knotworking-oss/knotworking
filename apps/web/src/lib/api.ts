@@ -1866,3 +1866,21 @@ export const getRoadmapGoals = (slug: string) =>
   load((api) => unwrap(ws(api).roadmap.goals.$get({ param: { slug } })));
 export const getRoadmapHours = (slug: string) =>
   load((api) => unwrap(ws(api).roadmap.hours.$get({ param: { slug } })));
+
+export const getKitchenDay = (slug: string, day?: string) =>
+  load((api) => unwrap(ws(api)["food-diary"].$get({ param: { slug }, query: { day } })));
+export const getKitchenReview = (slug: string, day: string, id: string) =>
+  load((api) => unwrap(ws(api)["food-diary"][":day"].reviews[":id"].$get({ param: { slug, day, id } })));
+export const getKitchenChecks = (slug: string, day: string, offset: number) =>
+  load((api) =>
+    unwrap(
+      ws(api).checklists.checks.$get({
+        param: { slug },
+        query: { from: day, to: day, includeCorrected: "false", limit: "50", offset: String(offset) },
+      }),
+    ),
+  );
+export const getMenus = (slug: string, offset: string | undefined) =>
+  load((api) => unwrap(ws(api).menus.$get({ param: { slug }, query: { offset } })));
+export const getMenu = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).menus[":id"].$get({ param: { slug, id } })));

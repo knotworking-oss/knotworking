@@ -26,6 +26,7 @@ import {
   roundQuantity,
   stockAmount,
   type BatchMaterial,
+  type PlanningRecipe,
   type ExpiryType,
   type LotTraceQuery,
   type MaterialRequirementsQuery,
@@ -1563,23 +1564,15 @@ export async function suggestBatchPick(db: Database, workspaceId: string, id: st
 
 // ─── Material requirements ───────────────────────────────────────────────────
 
-/**
- * What the planned and in-progress batches between two dates need, per ingredient, against stock
- * that can be used today (released, not past use-by), with the shortfall. Computed on read.
- */
-export async function getMaterialRequirements(
-  db: Database,
-  workspaceId: string,
-  query: MaterialRequirementsQuery,
-) {
+async function loadOpenRequirements(db: Executor, workspaceId: string, to: string, from?: string) {
   const rows = await batchQuery(db)
     .where(
       and(
         eq(productionBatches.workspaceId, workspaceId),
         isNull(productionBatches.deletedAt),
         inArray(productionBatches.status, [...openBatchStatuses]),
-        gte(productionBatches.plannedOn, query.from),
-        lte(productionBatches.plannedOn, query.to),
+        from ? gte(productionBatches.plannedOn, from) : undefined,
+        lte(productionBatches.plannedOn, to),
       ),
     )
     .orderBy(asc(productionBatches.plannedOn), asc(productionBatches.batchCode), asc(productionBatches.id));
@@ -1605,6 +1598,84 @@ export async function getMaterialRequirements(
     materials: materialsOf(batch, loaded),
     consumed: consumedBy.get(batch.id),
   }));
+  return { rows, batches, requirementBatches };
+}
+
+export async function getPlanningProduction(db: Executor, workspaceId: string, today: string, to: string) {
+  const { batches, requirementBatches } = await loadOpenRequirements(db, workspaceId, to);
+  const batchIds = batches.map((batch) => batch.id);
+  const reservations = batchIds.length
+    ? await db
+        .select()
+        .from(productionReservations)
+        .where(
+          and(
+            eq(productionReservations.workspaceId, workspaceId),
+            inArray(productionReservations.batchId, batchIds),
+            eq(productionReservations.status, "active"),
+            or(isNull(productionReservations.expiresOn), gte(productionReservations.expiresOn, today)),
+          ),
+        )
+    : [];
+  return {
+    batches,
+    requirements: materialRequirements(requirementBatches, {}),
+    reservations,
+  };
+}
+
+export async function getPlanningRecipes(db: Executor, workspaceId: string): Promise<PlanningRecipe[]> {
+  const approved = await db
+    .select({ recipe: recipes, version: recipeVersions })
+    .from(recipes)
+    .innerJoin(
+      recipeVersions,
+      and(
+        eq(recipeVersions.recipeId, recipes.id),
+        eq(recipeVersions.status, "approved"),
+        isNull(recipeVersions.deletedAt),
+      ),
+    )
+    .where(
+      and(eq(recipes.workspaceId, workspaceId), eq(recipes.status, "active"), isNull(recipes.deletedAt)),
+    );
+  const loaded = await loadVersions(
+    db,
+    workspaceId,
+    approved.map((r) => r.version.id),
+    approved.map((r) => r.recipe.outputItemId),
+  );
+  return approved.map(({ recipe, version }) => ({
+    id: recipe.id,
+    versionId: version.id,
+    code: recipe.code,
+    itemId: recipe.outputItemId,
+    yield: plannedOutputBase(version, loaded.itemMap.get(recipe.outputItemId)!, { batches: 1 }),
+    lines: batchMaterials(
+      loaded.linesOf(version.id).map((line) => ({
+        ...line,
+        item: loaded.itemMap.get(line.itemId)!,
+      })),
+      1,
+    ).map(({ itemId, required }) => ({ itemId, quantity: required })),
+  }));
+}
+
+/**
+ * What the planned and in-progress batches between two dates need, per ingredient, against stock
+ * that can be used today (released, not past use-by), with the shortfall. Computed on read.
+ */
+export async function getMaterialRequirements(
+  db: Database,
+  workspaceId: string,
+  query: MaterialRequirementsQuery,
+) {
+  const { rows, batches, requirementBatches } = await loadOpenRequirements(
+    db,
+    workspaceId,
+    query.to,
+    query.from,
+  );
   const itemIds = [...new Set(requirementBatches.flatMap((b) => b.materials.map((m) => m.itemId)))];
   const candidates = await pickCandidates(db, workspaceId, itemIds);
   const day = await workspaceToday(db, workspaceId);

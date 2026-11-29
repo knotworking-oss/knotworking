@@ -4,6 +4,7 @@ import { Input } from "@knotworking/ui/components/input";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { getWorkCentreSchedule, getWorkspaceToday } from "@/lib/api";
+import { JobSchedulePlan } from "./job-schedule-plan";
 
 export const metadata = { title: "Work-centre schedule" };
 
@@ -15,8 +16,9 @@ export default async function SchedulePage({
   searchParams: Promise<{ day?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
-  const day = workCentreScheduleQuerySchema.safeParse(search).data?.day ?? (await getWorkspaceToday(slug));
-  const { centres } = await getWorkCentreSchedule(slug, day);
+  const today = await getWorkspaceToday(slug);
+  const day = workCentreScheduleQuerySchema.safeParse(search).data?.day ?? today;
+  const { centres, dayOff } = await getWorkCentreSchedule(slug, day);
   const cards = `/${slug}/routings/job-cards`;
   return (
     <>
@@ -35,6 +37,7 @@ export default async function SchedulePage({
               <Link href={`${cards}?scheduledOn=unscheduled`}>Unscheduled job cards</Link>
             </Button>
           </form>
+          {dayOff && <p className="text-sm">Workspace day off{dayOff.reason ? ` · ${dayOff.reason}` : ""}</p>}
           {centres.length === 0 ? (
             <p className="text-sm text-muted-foreground">No work centres to schedule.</p>
           ) : (
@@ -94,6 +97,7 @@ export default async function SchedulePage({
               </table>
             </div>
           )}
+          <JobSchedulePlan slug={slug} today={today} />
         </div>
       </div>
     </>

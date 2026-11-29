@@ -49,10 +49,11 @@ export default async function RequirementsPage({
   let to = ISO.test(search.to ?? "") ? search.to! : addDays(from, 6);
   if (to < from) to = from;
   if (to > addDays(from, 366)) to = addDays(from, 366);
-  const [data, purchasing, foodItems] = await Promise.all([
+  const [data, purchasing, foodItems, demand] = await Promise.all([
     getMaterialRequirements(slug, from, to),
     canReadModule(slug, "purchasing"),
     canReadModule(slug, "food_items"),
+    canReadModule(slug, "demand"),
   ]);
   const terms = recipeTerms(foodItems);
   const short = data.requirements.filter((r) => r.shortfall.base > 0).length;
@@ -88,6 +89,11 @@ export default async function RequirementsPage({
             <Button type="submit" variant="outline">
               Show
             </Button>
+            {demand && (
+              <Button variant="outline" asChild>
+                <Link href={`/${slug}/demand/materials`}>Plan from sales and forecasts</Link>
+              </Button>
+            )}
             {purchasing && short > 0 && (
               <Button variant="outline" asChild className="ml-auto">
                 <Link href={`/${slug}/purchasing/suggestions?from=${from}&to=${to}`}>

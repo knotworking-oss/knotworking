@@ -7,6 +7,8 @@ import {
   jobCardOutputSchema,
   jobCardQuantitySchema,
   jobCardScheduleSchema,
+  jobScheduleApplySchema,
+  jobSchedulePreviewSchema,
   workCentreScheduleQuerySchema,
   jobCardTimeEntrySchema,
   jobCardTimerStartSchema,
@@ -22,6 +24,8 @@ import {
 import { Hono } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
+import { todayIn } from "../middleware/workspace";
+import { badRequest } from "../errors";
 import { forbidTokens } from "../middleware/auth";
 import { ledgerInput } from "../middleware/ledger-command";
 import { requireModuleLevel } from "../middleware/modules";
@@ -40,6 +44,8 @@ import {
   getRouting,
   getWorkCentre,
   getWorkCentreSchedule,
+  previewJobSchedule,
+  applyJobSchedule,
   setJobCardSchedule,
   listBatchJobCards,
   listJobCards,
@@ -75,6 +81,16 @@ export const routingRoutes = new Hono<WorkspaceEnv>()
   .get("/routings/schedule", validate("query", workCentreScheduleQuerySchema), async (c) =>
     c.json(await getWorkCentreSchedule(c.var.db, c.var.workspace.id, c.req.valid("query").day)),
   )
+  .get("/routings/schedule/plan", validate("query", jobSchedulePreviewSchema), async (c) => {
+    const range = c.req.valid("query");
+    if (range.from < todayIn(c)) throw badRequest("Choose a planning window starting today or later.");
+    return c.json(await previewJobSchedule(c.var.db, c.var.workspace.id, range));
+  })
+  .post("/routings/schedule/plan", validate("json", jobScheduleApplySchema), async (c) => {
+    const input = c.req.valid("json");
+    if (input.from < todayIn(c)) throw badRequest("Choose a planning window starting today or later.");
+    return c.json(await applyJobSchedule(c.var.db, c.var.workspace.id, c.var.user.id, input));
+  })
   .put(
     "/routings/job-cards/:id/schedule",
     validate("param", idParam),

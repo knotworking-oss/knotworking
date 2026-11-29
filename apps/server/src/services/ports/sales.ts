@@ -8,6 +8,7 @@ export {
   salesHistory,
   listSalesPrices,
   salesCommitments,
+  planningSalesCommitments,
   listSalesReferences,
   mapSalesReference,
 } from "../sales";

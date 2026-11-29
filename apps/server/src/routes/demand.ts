@@ -1,5 +1,6 @@
 import {
   demandCapacityQuerySchema,
+  materialPlanQuerySchema,
   demandCoverageQuerySchema,
   demandForecastApplySchema,
   demandForecastQuerySchema,
@@ -31,6 +32,7 @@ import {
 } from "../services/demand";
 import { canRead } from "../middleware/modules";
 import { getDemandCapacity } from "../services/demand-capacity";
+import { getMaterialPlan, materialPlanModules } from "../services/material-planning";
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
@@ -63,6 +65,18 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
   .post("/demand/forecast/apply", validate("json", demandForecastApplySchema), async (c) =>
     c.json(await applyDemandForecast(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"))),
   )
+  .get("/demand/material-plan", validate("query", materialPlanQuerySchema), async (c) => {
+    const missing = materialPlanModules.filter(
+      (module) => !c.var.activeModules.includes(module) || !canRead(c, module),
+    );
+    const plan = missing.length
+      ? { available: false as const, missing }
+      : {
+          available: true as const,
+          ...(await getMaterialPlan(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+        };
+    return c.json(plan);
+  })
   // Demand against stock and planned batches. Stock and production figures are included only when
   // the caller can read those modules (demand doesn't depend on them).
   .get("/demand/coverage", validate("query", demandCoverageQuerySchema), async (c) =>

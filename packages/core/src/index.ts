@@ -36,6 +36,7 @@ export * from "./production-performance";
 export * from "./production-packing";
 export * from "./production-devices";
 export * from "./routings";
+export * from "./job-scheduling";
 export * from "./demand-capacity";
 export * from "./lot-barcode";
 export * from "./haccp";
@@ -105,3 +106,4 @@ export * from "./bi";
 export * from "./task-automation";
 
 export * from "./automation-pipeline";
+export * from "./material-planning";

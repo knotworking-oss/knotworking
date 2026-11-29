@@ -24,7 +24,7 @@ import {
   type Transaction,
 } from "@knotworking/db";
 import { and, asc, desc, eq, getTableColumns, inArray, isNull, min, or, sql, type SQL } from "drizzle-orm";
-import { badRequest, notFound } from "../errors";
+import { ApiError, badRequest, notFound } from "../errors";
 import {
   notifyMentioned,
   notifyTaskCreated,
@@ -60,9 +60,10 @@ export function serializeTask(
   labelIds: string[],
   withDescription = false,
 ) {
-  const { description, deletedAt: _deleted, workspaceId: _ws, ...rest } = row;
+  const { description, source, deletedAt: _deleted, workspaceId: _ws, ...rest } = row;
   return {
     ...rest,
+    ...(source ? { source } : {}),
     labelIds,
     ...(withDescription ? { description } : {}),
   };
@@ -281,7 +282,9 @@ async function resolveState(
     .where(and(eq(workflowStates.teamId, teamId), isNull(workflowStates.deletedAt)))
     .orderBy(asc(workflowStates.sortOrder));
   const state =
-    states.find((s) => s.type === preferred) ?? states.find((s) => s.type === "unstarted") ?? states[0];
+    states.find((s) => s.type === preferred) ??
+    states.find((s) => s.type === "unstarted") ??
+    states.find((s) => s.type !== "triage");
   if (!state) throw badRequest("Team has no workflow states");
   return state;
 }
@@ -325,7 +328,7 @@ async function assignTaskReference(tx: Transaction, workspaceId: string, prefix:
 export async function createTask(
   db: Executor,
   workspaceId: string,
-  actorId: string,
+  actorId: string | null,
   input: TaskCreateInput,
   onNotified?: NotifiedCallback,
   source: TaskActivitySource = "internal",
@@ -363,6 +366,7 @@ export async function createTask(
         workspaceId,
         teamId: team.id,
         title: input.title,
+        source: source === "form" || source === "email" ? source : null,
         reference: hasTeamFeature(team, "shortReferences")
           ? await assignTaskReference(tx, workspaceId, team.key)
           : null,
@@ -419,6 +423,7 @@ export async function updateTask(
   input: TaskUpdateInput,
   onNotified?: NotifiedCallback,
   source: TaskActivitySource = "internal",
+  { triageDecision = false }: { triageDecision?: boolean } = {},
 ) {
   let notified: NotificationRow[] = [];
   const result = await db.transaction(async (tx) => {
@@ -454,6 +459,14 @@ export async function updateTask(
     const teamId = fields.teamId ?? current.task.teamId;
     const moving = teamId !== current.task.teamId;
     let previousType: WorkflowStateType | undefined;
+    if (current.task.source && !triageDecision && (moving || (stateId && stateId !== current.task.stateId))) {
+      const [state] = await tx
+        .select({ type: workflowStates.type })
+        .from(workflowStates)
+        .where(eq(workflowStates.id, current.task.stateId));
+      if (state?.type === "triage")
+        throw new ApiError(409, "triage_required", "Use Intake to decide this triage request");
+    }
     if (moving) {
       const activeTeams = await tx
         .select({ id: teams.id })

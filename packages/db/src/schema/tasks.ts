@@ -205,6 +205,7 @@ export const tasks = pgTable(
       .notNull()
       .references(() => teams.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    source: text("source").$type<"form" | "email">(),
     reference: text("reference"),
     description: jsonb("description").$type<DocContent>(),
     stateId: uuid("state_id")

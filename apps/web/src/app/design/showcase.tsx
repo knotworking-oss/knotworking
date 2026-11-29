@@ -1,5 +1,7 @@
 "use client";
 
+import { IntakeQuestionInput } from "@/components/intake-submission";
+
 import {
   assetKinds,
   salesStatuses,
@@ -630,6 +632,35 @@ export function Showcase() {
                     <Kbd>G</Kbd>
                     <Kbd>I</Kbd>
                   </KbdGroup>
+                </div>
+              </div>
+            </Demo>
+          </Section>
+
+          <Section id="intake" title="Intake" description="Submission questions and the team review queue.">
+            <Demo>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="grid gap-3 rounded-lg border bg-card p-4">
+                  <h3 className="font-medium">Facilities request</h3>
+                  <IntakeQuestionInput
+                    field={{ target: "title", label: "Subject", required: true, type: "text", options: [] }}
+                  />
+                  <IntakeQuestionInput
+                    field={{
+                      target: "description",
+                      label: "Details",
+                      required: false,
+                      type: "text",
+                      options: [],
+                    }}
+                  />
+                </div>
+                <div className="space-y-3 rounded-lg border bg-card p-4">
+                  <h3 className="font-medium">Team triage</h3>
+                  <p className="flex items-center gap-2 text-sm">
+                    <StatusIcon type="triage" /> Replace reception light
+                  </p>
+                  <p className="text-sm text-muted-foreground">The light above the visitor desk flickers.</p>
                 </div>
               </div>
             </Demo>

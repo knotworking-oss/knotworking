@@ -19,7 +19,7 @@ export const taskActivityFields = [
 ] as const;
 
 export type TaskActivityField = (typeof taskActivityFields)[number];
-export type TaskActivitySource = "session" | "token" | "internal" | "automation";
+export type TaskActivitySource = "session" | "token" | "internal" | "automation" | "form" | "email";
 export type TaskActivityValue = string | number | boolean | null | string[];
 export type TaskActivityChange = { from: TaskActivityValue; to: TaskActivityValue };
 export type TaskActivityDetails =

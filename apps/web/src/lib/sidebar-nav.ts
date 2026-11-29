@@ -155,6 +155,15 @@ export const globalRoots: readonly string[] = [
 
 export const navAreas: readonly NavArea[] = [
   {
+    id: "intake",
+    label: "Intake",
+    description: "Submission forms and team triage",
+    icon: Funnel,
+    group: "Work",
+    visible: (access) => access.can("intake") && access.can("tasks"),
+    sections: [{ items: [{ label: "Intake", path: "intake", icon: Funnel }] }],
+  },
+  {
     id: "automation",
     label: "Automation",
     description: "Scheduled reports, pipelines and task rules",

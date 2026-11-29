@@ -1853,3 +1853,11 @@ export const getFacilityProduction = (
   scope: string,
   query: { offset?: string; from?: string; to?: string },
 ) => load((api) => unwrap(ws(api).facilities[":scope"].production.$get({ param: { slug, scope }, query })));
+
+export const getIntakeForms = (slug: string) =>
+  load((api) => unwrap(ws(api).intake.forms.$get({ param: { slug } })));
+
+export const getIntakeTriage = (
+  slug: string,
+  query: { teamId: string; before?: string; snoozed?: "true" | "false" },
+) => load((api) => unwrap(ws(api).intake.triage.$get({ param: { slug }, query })));

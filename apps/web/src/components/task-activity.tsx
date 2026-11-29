@@ -123,7 +123,12 @@ export function TaskActivity({ taskId }: { taskId: string }) {
                   <span className="font-medium">
                     {event.source === "automation"
                       ? "Automation"
-                      : (event.actorId && idx.users.get(event.actorId)?.name) || "Unknown member"}
+                      : (event.actorId && idx.users.get(event.actorId)?.name) ||
+                        (event.source === "form"
+                          ? "Intake form"
+                          : event.source === "email"
+                            ? "Inbound email"
+                            : "Unknown member")}
                   </span>{" "}
                   {activityText(event.details)}
                 </span>

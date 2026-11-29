@@ -21,6 +21,7 @@ x-auth-env: &auth-env
   MICROSOFT_CLIENT_SECRET: ${MICROSOFT_CLIENT_SECRET:-}
   MICROSOFT_TENANT_ID: ${MICROSOFT_TENANT_ID:-}
   CALENDAR_SYNC_INTERVAL_SECONDS: ${CALENDAR_SYNC_INTERVAL_SECONDS:-300}
+  INTAKE_EMAIL_SECRET: ${INTAKE_EMAIL_SECRET:-}
   SMTP_URL: ${SMTP_URL:-}
   # No value: passed through only when set in deploy/.env, so an unset MAIL_FROM
   # reaches the API as "unset" (not as an empty string) and its default applies.

@@ -27,6 +27,7 @@ const fieldNames = {
 type Field = keyof typeof fieldNames;
 
 const stateNames = {
+  triage: "Triage",
   backlog: "Backlog",
   unstarted: "To do",
   started: "In progress",

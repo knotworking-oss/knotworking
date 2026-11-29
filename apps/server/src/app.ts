@@ -80,6 +80,7 @@ import { routingRoutes } from "./routes/routings";
 import { notificationRoutes } from "./routes/notifications";
 import { registerNotificationDelivery } from "./services/notifications";
 import { structureRoutes } from "./routes/structure";
+import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
 import { taskRoutes } from "./routes/tasks";
 import { automationPipelineRoutes } from "./routes/automation-pipelines";
 import { taskAutomationRoutes } from "./routes/task-automation";
@@ -140,6 +141,7 @@ export interface AppOptions {
   /** Installed accounting adapters (default: none, so nothing is ever sent). */
   accountingAdapters?: AccountingAdapterRegistry;
   xero?: XeroConnectionService;
+  intakeEmailSecret?: string;
 }
 
 export function createApp({
@@ -167,6 +169,7 @@ export function createApp({
   assistantDeps,
   assistantMcpUrl = "http://127.0.0.1:4100/mcp",
   xero,
+  intakeEmailSecret,
   accountingAdapters = createAccountingAdapterRegistry(xero ? { xero: xero.adapter } : {}),
 }: AppOptions) {
   const app = new Hono<AppEnv>();
@@ -322,6 +325,7 @@ export function createApp({
   const routes = app
     .get("/health", (c) => c.json({ ok: true }))
     .route("/v1/public", publicRoutes)
+    .route("/v1/public", publicIntakeRoutes(secret, intakeEmailSecret))
     .route("/v1/public", kioskPairRoutes)
     .route("/v1/public", attachmentLinkRoutes)
     .route("/v1/public", publicCustomerLinkRoutes)
@@ -333,6 +337,7 @@ export function createApp({
     .route("/v1/me", assistantKeyRoutes)
     .route("/v1/workspaces/:slug", workspaceRoutes)
     .route("/v1/workspaces/:slug", taskRoutes)
+    .route("/v1/workspaces/:slug", intakeRoutes)
     .route("/v1/workspaces/:slug", automationPipelineRoutes)
     .route("/v1/workspaces/:slug", taskAutomationRoutes)
     .route("/v1/workspaces/:slug", docRoutes)

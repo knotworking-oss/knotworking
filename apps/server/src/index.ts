@@ -55,6 +55,7 @@ const app = createApp({
   secret: config.secret,
   accountingAdapters,
   xero,
+  intakeEmailSecret: config.intakeEmailSecret,
   log: true,
 });
 

@@ -9,6 +9,7 @@ import type { ModuleId } from "./modules";
  */
 export const notificationTypes = [
   "task_assigned",
+  "triage_item_added",
   "automation_notice",
   "automation_report_ready",
   "task_status_changed",
@@ -84,6 +85,11 @@ export const notificationTypeInfo: Record<
   NotificationType,
   { label: string; description: string; module: ModuleId | null }
 > = {
+  triage_item_added: {
+    label: "Triage submissions",
+    description: "A request arrives in Intake",
+    module: "intake",
+  },
   task_assigned: { label: "Task assigned", description: "A task is assigned to you", module: "tasks" },
   automation_report_ready: {
     label: "Automation reports",
@@ -365,6 +371,8 @@ export function notificationPath(n: {
   taskId?: string | null;
   data: NotificationData;
 }): string | null {
+  if (n.type === "triage_item_added")
+    return n.data.subjectId ? `/intake?team=${encodeURIComponent(n.data.subjectId)}` : "/intake";
   if (n.taskId) return `/task/${n.taskId}`;
   if (n.data.documentId) return `/docs/${n.data.documentId}`;
   switch (n.type) {
@@ -462,6 +470,8 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return `"${title}" is ready`;
     case "automation_notice":
       return data.snippet ?? `Automation ran on "${data.taskTitle}"`;
+    case "triage_item_added":
+      return `New triage request "${data.taskTitle}"`;
     case "task_assigned":
       return `${actor} assigned you "${data.taskTitle}"`;
     case "task_status_changed":

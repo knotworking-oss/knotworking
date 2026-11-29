@@ -62,6 +62,7 @@ export const moduleIds = [
   "crm",
   "invoicing",
   "automation",
+  "intake",
 ] as const;
 export type ModuleId = (typeof moduleIds)[number];
 
@@ -104,6 +105,16 @@ export interface ModuleDefinition {
 }
 
 export const modules: Record<ModuleId, ModuleDefinition> = {
+  intake: {
+    id: "intake",
+    name: "Intake",
+    description: "Submission forms and per-team task triage.",
+    dependsOn: ["tasks"],
+    enhancedBy: [],
+    defaultAccess: "role",
+    defaultActive: false,
+    syncEntities: ["intake_form", "intake_submission", "intake_triage"],
+  },
   automation: {
     id: "automation",
     name: "Automation",

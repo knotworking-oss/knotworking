@@ -67,6 +67,7 @@ const BAR_HEIGHT = 20;
 
 /** Bar colour by state category, from the status palette. */
 const barColor: Record<WorkflowStateType, string> = {
+  triage: "border-status-started bg-status-started/25",
   backlog: "border-status-backlog bg-status-backlog/25",
   unstarted: "border-status-unstarted bg-status-unstarted/25",
   started: "border-status-started bg-status-started/40",
@@ -74,6 +75,7 @@ const barColor: Record<WorkflowStateType, string> = {
   canceled: "border-status-canceled bg-status-canceled/20 opacity-60",
 };
 const markerColor: Record<WorkflowStateType, string> = {
+  triage: "bg-status-started",
   backlog: "bg-status-backlog",
   unstarted: "bg-status-unstarted",
   started: "bg-status-started",

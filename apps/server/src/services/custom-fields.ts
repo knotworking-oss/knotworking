@@ -265,7 +265,7 @@ function validatedColumns(field: Definition, value: Exclude<CustomFieldValue, nu
 export async function setCustomFieldValue(
   db: Executor,
   workspaceId: string,
-  actorId: string,
+  actorId: string | null,
   target: CustomFieldTarget,
   id: string,
   fieldId: string,

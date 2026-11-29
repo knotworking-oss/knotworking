@@ -1211,6 +1211,19 @@ export function createFakeApi() {
   const costingModule = mountFakeCosting(app, ws);
   const maintenanceModule = mountFakeMaintenance(app, ws, assetsModule);
   mountFakeAutomation(app, ws);
+  app.get(`${ws}/intake/forms`, (c) =>
+    c.json({
+      forms: [{ id: "form-1", name: "Facilities requests", visibility: "members", configuration: null }],
+    }),
+  );
+  app.get(`${ws}/intake/triage`, (c) =>
+    c.json({
+      items: [],
+      nextCursor: null,
+      teamId: c.req.query("teamId"),
+      snoozed: c.req.query("snoozed"),
+    }),
+  );
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
   const siteModule = mountFakeSite(app, ws, assetsModule, maintenanceModule);

@@ -11,7 +11,7 @@ import {
   workspaces,
   type Transaction,
 } from "@knotworking/db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { taskFilterSql } from "./task-query";
 
 const automationScope = new AsyncLocalStorage<boolean>();
@@ -48,6 +48,7 @@ export async function matchAutomationTask(
       and(
         eq(tasks.workspaceId, workspaceId),
         eq(tasks.id, taskId),
+        or(isNull(tasks.source), ne(workflowStates.type, "triage")),
         isNull(tasks.deletedAt),
         teamId ? eq(tasks.teamId, teamId) : undefined,
         filter ? taskFilterSql(filter) : undefined,
@@ -161,6 +162,7 @@ export async function queueOverdueEvents(tx: Transaction, workspaceId: string, t
     isNull(tasks.deletedAt),
     sql`${tasks.dueDate} < ${today}`,
     sql`${workflowStates.type} NOT IN ('completed', 'canceled')`,
+    or(isNull(tasks.source), ne(workflowStates.type, "triage")),
   );
   const rules = await tx
     .select()

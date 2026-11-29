@@ -32,6 +32,7 @@ export const tokenActionIds = [
   "bi.publish",
   "bi.board_packs",
   "tasks.custom_fields",
+  "intake.manage_forms",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -47,6 +48,13 @@ export interface TokenActionDefinition {
 }
 
 export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinition & { id: K } } = {
+  "intake.manage_forms": {
+    id: "intake.manage_forms",
+    module: "intake",
+    label: "Manage intake forms",
+    description: "Tokens may configure, publish and disable intake forms and email routes.",
+    level: "manage",
+  },
   "purchasing.send": {
     id: "purchasing.send",
     module: "purchasing",

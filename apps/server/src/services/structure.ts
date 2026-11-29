@@ -327,7 +327,20 @@ async function getState(tx: Transaction, workspaceId: string, stateId: string) {
 }
 
 /** Puts tasks into a state; their started/completed/canceled timestamps follow its category. */
-async function placeTasks(tx: Transaction, taskRows: TaskRow[], stateId: string, type: WorkflowStateType) {
+async function placeTasks(
+  tx: Transaction,
+  taskRows: TaskRow[],
+  stateId: string,
+  type: WorkflowStateType,
+  previousType: WorkflowStateType,
+) {
+  if (previousType === "triage" && type !== "triage" && taskRows.some((task) => task.source)) {
+    throw new ApiError(
+      409,
+      "triage_required",
+      "Decide intake requests before moving this state out of triage",
+    );
+  }
   const placed: TaskRow[] = [];
   for (const task of taskRows) {
     const [row] = await tx
@@ -404,18 +417,20 @@ export async function updateState(
     await lockWorkspace(tx, workspaceId);
     const current = await getState(tx, workspaceId, stateId);
     if (Object.keys(patchOf(input)).length === 0) return current;
+    const changedCategory = input.type && input.type !== current.type;
+    const placed = changedCategory
+      ? await placeTasks(tx, await tasksIn(tx, stateId), stateId, input.type!, current.type)
+      : [];
     const [state] = await tx
       .update(workflowStates)
       .set(input)
       .where(eq(workflowStates.id, stateId))
       .returning();
+    if (changedCategory) await assertWorkflowUsable(tx, current.teamId);
     const changes: ChangeList = [
       { entity: "workflow_state", entityId: stateId, action: "upsert", data: state },
+      ...taskChanges(placed),
     ];
-    if (input.type && input.type !== current.type) {
-      await assertWorkflowUsable(tx, current.teamId);
-      changes.push(...taskChanges(await placeTasks(tx, await tasksIn(tx, stateId), stateId, input.type)));
-    }
     await recordChanges(tx, workspaceId, actorId, changes);
     return state!;
   });
@@ -453,7 +468,7 @@ export async function deleteState(
         throw badRequest("Unknown moveTasksTo state");
       });
       if (target.teamId !== state.teamId) throw badRequest("moveTasksTo must be a state of the same team");
-      changes.push(...taskChanges(await placeTasks(tx, inState, target.id, target.type)));
+      changes.push(...taskChanges(await placeTasks(tx, inState, target.id, target.type, state.type)));
     }
 
     await tx.update(workflowStates).set({ deletedAt: new Date() }).where(eq(workflowStates.id, stateId));

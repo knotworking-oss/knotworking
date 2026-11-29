@@ -18,7 +18,9 @@ type Classification =
   /** Reachable without any credential. */
   | "public"
   /** The attendance kiosk: a paired tablet's credential (`knk_…`) only; sessions and personal tokens are refused. */
-  | "device";
+  | "device"
+  /** Inbound email relay authenticated with a form-scoped shared credential. */
+  | "relay";
 
 /**
  * Every route under `/v1` and `/api` that the app registers, classified for personal API tokens.
@@ -34,6 +36,16 @@ type Classification =
  * Keys are "METHOD path" exactly as Hono registers them.
  */
 const ROUTES: Record<string, Classification> = {
+  "GET /v1/workspaces/:slug/intake/forms": "token-ok",
+  "POST /v1/workspaces/:slug/intake/forms": "token-action",
+  "PUT /v1/workspaces/:slug/intake/forms/:formId": "token-action",
+  "GET /v1/workspaces/:slug/intake/forms/:formId": "token-ok",
+  "POST /v1/workspaces/:slug/intake/forms/:formId/submit": "token-ok",
+  "GET /v1/workspaces/:slug/intake/triage": "token-ok",
+  "POST /v1/workspaces/:slug/intake/triage/:taskId": "token-ok",
+  "GET /v1/public/intake/:slug/:formId": "public",
+  "POST /v1/public/intake/:slug/:formId": "public",
+  "POST /v1/public/intake/:slug/:formId/email": "relay",
   "GET /v1/workspaces/:slug/automation/pipelines": "token-ok",
   "GET /v1/workspaces/:slug/automation/pipeline-options": "token-ok",
   "GET /v1/workspaces/:slug/automation/runs/:id": "token-ok",
@@ -1137,6 +1149,8 @@ const ROUTES: Record<string, Classification> = {
  * switched the action on (`@knotworking/core` token-actions.ts). Classified "token-action" above.
  */
 const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
+  "POST /v1/workspaces/:slug/intake/forms": "intake.manage_forms",
+  "PUT /v1/workspaces/:slug/intake/forms/:formId": "intake.manage_forms",
   "POST /v1/workspaces/:slug/tasks/custom-fields": "tasks.custom_fields",
   "PATCH /v1/workspaces/:slug/tasks/custom-fields/:id": "tasks.custom_fields",
   "DELETE /v1/workspaces/:slug/tasks/custom-fields/:id": "tasks.custom_fields",
@@ -1401,7 +1415,7 @@ const ID = "00000000-0000-7000-8000-000000000000";
 const concrete = (path: string) =>
   path
     .replace(":slug", "acme")
-    .replace(/:(id|userId|revisionId|jobId)\b/g, ID)
+    .replace(/:(id|userId|revisionId|jobId|formId|taskId)\b/g, ID)
     .replace(":moduleId", "tasks")
     .replace(":action", "purchasing.send")
     .replace(":token", "not-a-real-token")
@@ -1654,6 +1668,15 @@ describe("route classification for personal API tokens", () => {
         expect(res.status, `${method} ${path}`).toBe(401);
         expect((await res.json()).error.code, `${method} ${path}`).toBe("device_required");
       }
+    }
+  });
+
+  it("refuses emails from ordinary session and API credentials", async () => {
+    const relay = entries("relay");
+    expect(relay).toHaveLength(1);
+    const path = "/v1/public/intake/acme/00000000-0000-4000-8000-000000000001/email";
+    for (const headers of [bearer(writeToken), { cookie: ada, origin: "http://localhost:3000" }]) {
+      expect((await ctx.req(path, { method: "POST", headers, json: {} })).status).toBe(404);
     }
   });
 

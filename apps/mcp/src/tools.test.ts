@@ -55,6 +55,8 @@ const READ_TOOLS = [
   "search_tasks",
   "get_task",
   "list_task_activity",
+  "list_intake_forms",
+  "list_intake_triage",
   "list_views",
   "list_milestones",
   "run_view",

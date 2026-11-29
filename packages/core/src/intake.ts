@@ -1,0 +1,83 @@
+import { z } from "zod";
+
+const id = z.uuid().toLowerCase();
+const taskTargets = ["title", "description", "priority", "startDate", "dueDate", "estimateMinutes"] as const;
+export const intakeTargetSchema = z.union([z.enum(taskTargets), id]);
+export const intakeFieldSchema = z.strictObject({
+  target: intakeTargetSchema,
+  label: z.string().trim().min(1).max(100),
+  required: z.boolean(),
+});
+
+export const intakeFormSchema = z
+  .strictObject({
+    name: z.string().trim().min(1).max(100),
+    teamId: id,
+    projectId: id.nullable(),
+    triageStateId: id,
+    acceptStateId: id,
+    visibility: z.enum(["members", "public"]),
+    enabled: z.boolean(),
+    emailEnabled: z.boolean(),
+    fields: z.array(intakeFieldSchema).min(1).max(12),
+  })
+  .refine(
+    ({ fields }) =>
+      fields.some((field) => field.target === "title" && field.required) &&
+      new Set(fields.map((field) => field.target)).size === fields.length,
+    "Map a required title and use each target only once",
+  )
+  .refine(
+    ({ emailEnabled, fields }) =>
+      !emailEnabled ||
+      !fields.some((field) => field.required && field.target !== "title" && field.target !== "description"),
+    "Email can only supply a title and description",
+  );
+export type IntakeFormInput = z.infer<typeof intakeFormSchema>;
+
+export const intakeSubmitSchema = z.strictObject({
+  key: id,
+  revision: id,
+  answers: z
+    .record(
+      intakeTargetSchema,
+      z.union([z.string().max(10_000), z.number().min(-1e12).max(1e12), z.boolean(), z.array(id).max(100)]),
+    )
+    .refine((answers) => Object.keys(answers).length <= 12, "Too many answers"),
+});
+export type IntakeSubmitInput = z.infer<typeof intakeSubmitSchema>;
+
+export const intakePublicSubmitSchema = intakeSubmitSchema.safeExtend({
+  challenge: z.string().max(100),
+  website: z
+    .string()
+    .max(100)
+    .refine((value) => value === "")
+    .optional(),
+});
+
+export const intakeEmailSchema = z.strictObject({
+  messageId: z
+    .string()
+    .trim()
+    .min(1)
+    .max(512)
+    .regex(/^[!-~]+$/),
+  subject: z.string().max(512),
+  text: z.string().max(10_000),
+});
+
+export const intakeQueueSchema = z.object({
+  teamId: id,
+  before: id.optional(),
+  snoozed: z.enum(["true", "false"]).optional(),
+});
+
+export const intakeDecisionSchema = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("accept"), stateId: id.optional() }),
+  z.strictObject({ action: z.literal("decline") }),
+  z.strictObject({ action: z.literal("duplicate"), targetId: id }),
+  z.strictObject({ action: z.literal("snooze"), until: z.iso.datetime({ offset: true }) }),
+  z.strictObject({ action: z.literal("wake") }),
+]);
+export type IntakeDecision = z.infer<typeof intakeDecisionSchema>;

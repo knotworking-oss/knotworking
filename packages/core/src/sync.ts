@@ -21,6 +21,9 @@ import { z } from "zod";
  */
 
 export const syncEntityTypes = [
+  "intake_form",
+  "intake_submission",
+  "intake_triage",
   "workspace",
   /** Enabled modules changed. Clients fetch a new snapshot under the new scope. */
   "workspace_modules",

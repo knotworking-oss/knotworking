@@ -37,7 +37,7 @@ export async function recordTaskActivity(
   tx: Transaction,
   workspaceId: string,
   taskIds: string[],
-  actorId: string,
+  actorId: string | null,
   source: TaskActivitySource,
   details: TaskActivityDetails,
 ) {

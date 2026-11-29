@@ -46,7 +46,7 @@ export const retailInputSchema = z.discriminatedUnion("kind", [
 ]);
 export const retailApplySchema = z.object({
   input: retailInputSchema,
-  commandId: id,
+  commandId: id.toLowerCase(),
   review: z.string().regex(/^[a-f0-9]{64}$/),
 });
 export type RetailInput = z.infer<typeof retailInputSchema>;

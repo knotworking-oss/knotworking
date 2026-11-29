@@ -11,7 +11,7 @@ import { browserApi, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 
 type Option = MenuSource & { label: string };
-type Dish = { key: number; name: string; sources: Option[] };
+type Dish = { key: number; id?: string | undefined; name: string; sources: Option[] };
 const menuApi = () => browserApi().v1.workspaces[":slug"].menus;
 
 export function MenuEditLink({ href, children }: { href: string; children: ReactNode }) {
@@ -115,6 +115,7 @@ export function MenuEditor({ slug, data }: { slug: string; data?: Awaited<Return
     () =>
       menu?.dishes.map((dish, key) => ({
         key,
+        id: dish.id,
         name: dish.name,
         sources: dish.sources.map((source, index) => ({
           ...source,

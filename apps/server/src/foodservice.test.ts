@@ -1,5 +1,6 @@
 import { newId } from "@knotworking/core";
-import { workspaces, workspaceMembers } from "@knotworking/db";
+import { kitchenDays, workspaces, workspaceMembers } from "@knotworking/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
 
@@ -69,9 +70,25 @@ describe("optional kitchen diary and menus", () => {
     const open = await checklist("Open kitchen");
     const close = await checklist("Close kitchen");
     const checks = { openingId: open.check.id, closingId: close.check.id, evidence: emptyEvidence };
+    await body(
+      await req(`${path}/checks`, "PUT", { ...checks, closingId: open.check.id.toUpperCase() }, staff),
+      400,
+    );
     await body(await req(`${path}/checks`, "PUT", { ...checks, closingId: newId() }, staff), 404);
     await body(await other(`${path}/checks`, "PUT", checks), 404);
     await body(await req(`${path}/checks`, "PUT", checks, staff));
+    // A duplicate already stored before validation was tightened must also be ineligible for review.
+    await ctx.handle.db
+      .update(kitchenDays)
+      .set({ closingId: open.check.id })
+      .where(eq(kitchenDays.openingId, open.check.id));
+    const duplicated = await body(await req("/food-diary"));
+    expect(duplicated).toMatchObject({ ready: false, reviewed: false });
+    await body(
+      await req(`${path}/reviews`, "POST", { evidence: duplicated.evidence, note: "Duplicate evidence" }),
+      409,
+    );
+    await body(await req(`${path}/checks`, "PUT", { ...checks, evidence: duplicated.evidence }, staff));
 
     const probe = { subject: "Lunch service", celsius: 72.36 };
     await body(
@@ -232,8 +249,36 @@ describe("optional kitchen diary and menus", () => {
     expect(changed.matrix[0].provenance[0].issues).toEqual(
       expect.arrayContaining(["Recipe version superseded", "Declarations differ from approval"]),
     );
-    await body(await req(`/menus/${id}`, "PUT", { ...menuInput, archived: true, revision: 1 }));
+    await body(
+      await req(`/menus/${id}`, "PUT", {
+        ...menuInput,
+        revision: 1,
+        dishes: [...changed.menu.dishes, menuInput.dishes[0]],
+      }),
+      400,
+    );
+    await body(
+      await req(`/menus/${id}`, "PUT", {
+        ...menuInput,
+        revision: 1,
+        dishes: [...menuInput.dishes, menuInput.dishes[0]],
+      }),
+      400,
+    );
+    const [main, ...others] = changed.menu.dishes;
+    await body(
+      await req(`/menus/${id}`, "PUT", {
+        ...menuInput,
+        archived: true,
+        revision: 1,
+        dishes: [...others, { ...main, name: "Main course" }],
+      }),
+    );
     await body(await req(`/menus/${id}`, "PUT", { ...menuInput, revision: 1 }), 409);
-    expect((await read()).menu).toMatchObject({ archived: true, revision: 2 });
+    expect((await read()).menu).toMatchObject({
+      archived: true,
+      revision: 2,
+      dishes: [...others, { ...main, name: "Main course" }],
+    });
   });
 });

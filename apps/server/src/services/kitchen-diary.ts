@@ -62,7 +62,12 @@ async function evidenceFor(db: Executor, ws: string, day: string) {
   const evidence = createHash("sha256")
     .update(JSON.stringify([checkKey(opening), checkKey(closing), readings.map(({ id }) => id)]))
     .digest("hex");
-  const ready = !!opening && !!closing && !opening.correctedByCheckId && !closing.correctedByCheckId;
+  const ready =
+    !!opening &&
+    !!closing &&
+    opening.id !== closing.id &&
+    !opening.correctedByCheckId &&
+    !closing.correctedByCheckId;
   return { snapshot, evidence, ready };
 }
 
@@ -114,9 +119,12 @@ export async function setKitchenChecks(
     }
     const zone = await workspaceTimeZone(tx, ws);
     const now = new Date();
+    const linked = new Set<string>();
     for (const id of [links.openingId, links.closingId]) {
       if (!id) continue;
       const check = await getChecklistCheck(tx, ws, id, "general");
+      if (linked.has(check.id)) throw badRequest("Choose distinct opening and closing checks");
+      linked.add(check.id);
       if (
         check.correctedByCheckId ||
         check.performedAt > now ||

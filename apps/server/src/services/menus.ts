@@ -2,6 +2,7 @@ import {
   allergens,
   allergenCodes,
   allergenDrift,
+  newId,
   rollUpAllergens,
   type MenuDraft,
   type MenuSource,
@@ -23,7 +24,7 @@ import { foodItemJoin } from "./food-items";
 
 const activeItem = and(eq(items.status, "active"), isNull(items.deletedAt))!;
 const activeRecipe = and(eq(recipes.status, "active"), isNull(recipes.deletedAt))!;
-const sourceKey = (source: MenuSource) => `${source.kind}:${source.id}`;
+const sourceKey = (source: MenuSource) => `${source.kind}:${source.id.toLowerCase()}`;
 
 export async function listMenus(db: Database, ws: string, offset: number) {
   const rows = await db
@@ -270,10 +271,23 @@ export async function saveMenu(
     if (update && previous?.revision !== update.revision) {
       throw new ApiError(409, "menu_changed", "This menu changed. Reload it before saving.");
     }
-    const retained = new Set(previous?.dishes.flatMap((dish) => dish.sources.map(sourceKey)));
-    const added = input.dishes
-      .flatMap(({ sources }) => sources)
-      .filter((source) => !retained.has(sourceKey(source)));
+    const previousDishes = previous?.dishes ?? [];
+    const explicitIds = new Set(input.dishes.flatMap((dish) => (dish.id ? [dish.id] : [])));
+    const unmatched = previousDishes.filter((dish) => !dish.id || !explicitIds.has(dish.id));
+    const added: MenuSource[] = [];
+    const dishes = input.dishes.map((dish) => {
+      // Older clients did not send dish IDs. Match each by name at most once.
+      const index = dish.id ? -1 : unmatched.findIndex((entry) => entry.name === dish.name);
+      const existing = dish.id
+        ? previousDishes.find((entry) => entry.id === dish.id)
+        : index < 0
+          ? undefined
+          : unmatched.splice(index, 1)[0];
+      if (dish.id && !existing) throw badRequest("Choose a dish from the current menu");
+      const retained = new Set(existing?.sources.map(sourceKey));
+      added.push(...dish.sources.filter((source) => !retained.has(sourceKey(source))));
+      return { ...dish, id: existing?.id ?? newId() };
+    });
     const { productsById, versionsById } = await resolveSources(tx, ws, added);
     for (const source of added) {
       const product = productsById.get(source.id);
@@ -290,13 +304,13 @@ export async function saveMenu(
     if (previous) {
       await tx
         .update(foodMenus)
-        .set({ ...input, revision: previous.revision + 1, updatedAt: new Date() })
+        .set({ ...input, dishes, revision: previous.revision + 1, updatedAt: new Date() })
         .where(and(eq(foodMenus.workspaceId, ws), eq(foodMenus.id, previous.id)));
       return { id: previous.id };
     }
     const [created] = await tx
       .insert(foodMenus)
-      .values({ ...input, workspaceId: ws })
+      .values({ ...input, dishes, workspaceId: ws })
       .returning({ id: foodMenus.id });
     return created!;
   });

@@ -5,11 +5,12 @@ const name = z.string().trim().min(1).max(160);
 const note = z.string().trim().min(1).max(2000);
 export const kitchenDateSchema = z.iso.date().refine(isIsoDateInRange);
 const evidence = z.string().regex(/^[a-f0-9]{64}$/);
+const id = z.uuid().toLowerCase();
 export const kitchenChecksSchema = z
   .object({
     evidence,
-    openingId: z.uuid().nullable(),
-    closingId: z.uuid().nullable(),
+    openingId: id.nullable(),
+    closingId: id.nullable(),
   })
   .refine((input) => !input.openingId || input.openingId !== input.closingId, {
     message: "Choose distinct opening and closing checks",
@@ -25,8 +26,8 @@ export const kitchenReviewSchema = z.object({
   note,
 });
 export const menuSourceSchema = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("item"), id: z.uuid() }),
-  z.object({ kind: z.literal("recipe"), id: z.uuid() }),
+  z.object({ kind: z.literal("item"), id }),
+  z.object({ kind: z.literal("recipe"), id }),
 ]);
 export const menuDraftSchema = z.object({
   name,
@@ -34,6 +35,7 @@ export const menuDraftSchema = z.object({
   dishes: z
     .array(
       z.object({
+        id: id.optional(),
         name,
         sources: z
           .array(menuSourceSchema)
@@ -45,7 +47,11 @@ export const menuDraftSchema = z.object({
       }),
     )
     .min(1)
-    .max(100),
+    .max(100)
+    .refine((dishes) => {
+      const ids = dishes.flatMap((dish) => (dish.id ? [dish.id] : []));
+      return new Set(ids).size === ids.length;
+    }, "Each existing dish can only appear once"),
 });
 export const menuUpdateSchema = menuDraftSchema.extend({ revision: z.number().int().positive() });
 export type MenuSource = z.infer<typeof menuSourceSchema>;

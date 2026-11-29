@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { addDays, DEFAULT_TIME_ZONE, todayInZone } from "@knotworking/core";
+import { stockMovements } from "@knotworking/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
@@ -68,15 +70,26 @@ describe("reviewed retail records", () => {
   it("reviews and reverses costed waste, with retries, immutable cost, and linked stock", async () => {
     const input = { kind: "waste", itemId, locationId, lotId, quantity: 2, unit: "each", reason: "Damaged" };
     const apply = await command("/waste", input);
+    const uppercase = { ...apply, commandId: apply.commandId.toUpperCase() };
     expect(await balance()).toBe(10);
     const [record, replay] = await Promise.all([
-      response(call("/waste/apply", apply), 201),
+      response(call("/waste/apply", uppercase), 201),
       response(call("/waste/apply", apply), 201),
     ]);
     expect(record.movementIds).toEqual(replay.movementIds);
     expect(record.review.lines[0]).toMatchObject({ unitCost: 1.25, cost: 2.5 });
     expect(await balance()).toBe(8);
     await response(call(`/items/${itemId}`, { standardCost: 2 }, "PATCH"));
+    const [movement] = await ctx.handle.db
+      .select({ reference: stockMovements.reference })
+      .from(stockMovements)
+      .where(eq(stockMovements.id, record.movementIds[0]));
+    expect(movement?.reference).toBe(apply.commandId);
+    // Retain protection for movements written by clients before command IDs were normalized.
+    await ctx.handle.db
+      .update(stockMovements)
+      .set({ reference: uppercase.commandId })
+      .where(eq(stockMovements.id, record.movementIds[0]));
     await response(call(`/stock/movements/${record.movementIds[0]}/reverse`, { reason: "Wrong route" }), 409);
     const corrected = await response(call(`/waste/${record.id}/reverse`, { reason: "Counted twice" }));
     const repeated = await response(call(`/waste/${record.id}/reverse`, { reason: "Counted twice" }));

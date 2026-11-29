@@ -12,8 +12,8 @@ describe("Roadmap", () => {
   let boot: any;
   let teamId: string;
 
-  const call = (path: string, method = "GET", json?: unknown, cookie = owner, headers?: HeadersInit) =>
-    ctx.req(`/v1/workspaces/acme${path}`, { method, cookie, json, headers });
+  const call = (path: string, method = "GET", json?: unknown, cookie = owner) =>
+    ctx.req(`/v1/workspaces/acme${path}`, { method, cookie, json });
   async function ok(path: string, method = "GET", json?: unknown, status = 200) {
     const res = await call(path, method, json);
     expect(res.status, await res.clone().text()).toBe(status);

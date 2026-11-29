@@ -55,7 +55,15 @@ const totals = (lines: Invoice["LineItems"]) => {
 function mockXero() {
   const bills = new Map<
     string,
-    Invoice & { InvoiceID: string; SubTotal: number; TotalTax: number; Total: number; AmountDue: number }
+    Invoice & {
+      InvoiceID: string;
+      SubTotal: number;
+      TotalTax: number;
+      Total: number;
+      AmountDue: number;
+      AmountPaid: number;
+      Status?: string;
+    }
   >();
   const credits = new Map<string, Credit>();
   const keys = new Set<string>();
@@ -226,7 +234,7 @@ function mockXero() {
           const invoice: Invoice = JSON.parse(String(init.body)).Invoices[0];
           const InvoiceID = newId();
           const value = totals(invoice.LineItems);
-          bills.set(InvoiceID, { ...invoice, InvoiceID, ...value, AmountDue: value.Total });
+          bills.set(InvoiceID, { ...invoice, InvoiceID, ...value, AmountDue: value.Total, AmountPaid: 0 });
           if (state.loseReply) throw new Error("Simulated response lost after commit");
           return Response.json({ Invoices: [{ InvoiceID, HasErrors: false }] });
         }
@@ -552,7 +560,11 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
       }),
       201,
     );
-    return { invoiceId: invoice.id, path: `${connection()}/postings/${entry.id}`, id: entry.id };
+    return {
+      path: `${connection()}/postings/${entry.id}`,
+      id: entry.id,
+      sourceUrl: `${APP_URL}/acme/purchasing/invoices/${invoice.id}?accountingPosting=${entry.id}`,
+    };
   }
 
   it("posts a matched stock bill and a matched service bill with Stock disabled", async () => {
@@ -583,7 +595,13 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
       receipt: { net: "20.00", tax: "4.00", gross: "24.00", companyId: tenantId },
     });
     expect(xero.bills.get(stock.posting.externalId)).toMatchObject({
-      Url: `${APP_URL}/acme/purchasing/invoices/${purchase.invoiceId}?accountingPosting=${purchase.id}`,
+      InvoiceID: stock.posting.externalId,
+      InvoiceNumber: "STOCK-1",
+      Type: "ACCPAY",
+      Url: purchase.sourceUrl,
+      SubTotal: 20,
+      TotalTax: 4,
+      Total: 24,
       LineItems: [{ AccountCode: "7500", TaxType: "INPUT2", TaxAmount: 4 }],
       Contact: { ContactID: contactId },
     });
@@ -592,33 +610,62 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
     const result = await ok(send("POST", `${nonStock.path}/send`));
     expect(result.posting).toMatchObject({
       state: "posted",
-      receipt: { gross: "24.00", postingKey: nonStock.id },
+      receipt: { net: "20.00", tax: "4.00", gross: "24.00", postingKey: nonStock.id, companyId: tenantId },
     });
-    expect(xero.bills.get(result.posting.externalId)?.Url).toContain(nonStock.invoiceId);
+    expect(xero.bills.get(result.posting.externalId)).toMatchObject({
+      InvoiceID: result.posting.externalId,
+      InvoiceNumber: "SERVICE-1",
+      Type: "ACCPAY",
+      Url: nonStock.sourceUrl,
+      SubTotal: 20,
+      TotalTax: 4,
+      Total: 24,
+      LineItems: [{ AccountCode: "7500", TaxType: "INPUT2", TaxAmount: 4 }],
+      Contact: { ContactID: contactId },
+    });
   });
 
   it("recovers a lost create response by finding and verifying the original Xero bill", async () => {
     const prepared = await enqueue("SERVICE-LOST", false);
     xero.state.loseReply = true;
-    const originalCount = xero.bills.size;
+    const matchingBills = () => [...xero.bills.values()].filter((bill) => bill.Url === prepared.sourceUrl);
+    const originalCalls = xero.state.postCalls;
     const sent = await ok(send("POST", `${prepared.path}/send`));
     xero.state.loseReply = false;
     expect(sent.posting).toMatchObject({ state: "unknown", externalId: null });
     await dispatchQueuedPostings(ctx.handle.db, provider());
-    expect(xero.bills.size).toBe(originalCount + 1);
-    const recovered = await ok(
+    const [remote] = matchingBills();
+    expect(matchingBills()).toHaveLength(1);
+    const readBack = () =>
       send("POST", `${prepared.path}/read-back`, {
         attemptId: sent.posting.attemptId,
         reason: "Verified the original bill after the interrupted response",
-      }),
-    );
+      });
+    xero.bills.set(remote!.InvoiceID, { ...remote!, TotalTax: 5, Total: 25 });
+    try {
+      expect((await ok(readBack(), 409)).error.code).toBe("read_back_not_verified");
+      expect((await ok(send("GET", prepared.path))).posting).toMatchObject({
+        state: "unknown",
+        externalId: null,
+        attempts: 1,
+      });
+    } finally {
+      xero.bills.set(remote!.InvoiceID, remote!);
+    }
+    const recovered = await ok(readBack());
     expect(recovered.posting).toMatchObject({
       state: "posted",
       attempts: 1,
-      receipt: { postingKey: prepared.id, gross: "24.00" },
+      externalId: remote!.InvoiceID,
+      receipt: { postingKey: prepared.id, net: "20.00", tax: "4.00", gross: "24.00" },
+    });
+    expect(recovered.history.at(-1)).toMatchObject({
+      action: "reconciled",
+      evidence: expect.stringContaining(remote!.InvoiceID),
     });
     expect(xero.keys.has(prepared.id)).toBe(true);
-    expect(xero.bills.size).toBe(originalCount + 1);
+    expect(matchingBills()).toEqual([remote]);
+    expect(xero.state.postCalls).toBe(originalCalls + 1);
   });
 
   it("holds disabled postings and refuses a wrong organisation, inactive mappings and definitive Xero rejections", async () => {
@@ -957,6 +1004,10 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
     expect(await ok(draft("sales", order.id), 201)).toMatchObject({ net: "75.00" });
 
     await mapCustomer(customer.id);
+    const paymentPath = `/invoicing/${invoice.id}/xero-payment`;
+    const beforePaymentCalls = xero.state.apiCalls;
+    expect(await ok(send("GET", paymentPath))).toEqual({ payments: [] });
+    expect(xero.state.apiCalls).toBe(beforePaymentCalls);
     const posting = await prepareCustomer(invoice);
     xero.state.salesTaxRate = 5;
     const rejected = await ok(send("POST", `${posting.path}/send`));
@@ -977,12 +1028,52 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
       receipt: { net: "50.00", tax: "10.00", gross: "60.00" },
     });
     expect(xero.bills.get(posted.externalId)).toMatchObject({
+      InvoiceID: posted.externalId,
       InvoiceNumber: invoice.number,
       Type: "ACCREC",
       Contact: { ContactID: contactId },
       Url: `${APP_URL}/acme/invoicing/${invoice.id}?accountingPosting=${posting.id}`,
+      SubTotal: 50,
+      TotalTax: 10,
+      Total: 60,
       LineItems: [{ AccountCode: "200", TaxType: "OUTPUT2", TaxAmount: 10 }],
     });
+
+    const postCount = xero.state.postCalls;
+    const payment = await send("GET", paymentPath);
+    expect(payment.headers.get("Cache-Control")).toBe("private, no-store");
+    expect(await ok(Promise.resolve(payment))).toMatchObject({
+      payments: [
+        {
+          state: "checked",
+          status: "AUTHORISED",
+          currency: "GBP",
+          amountDue: "60.00",
+          amountPaid: "0.00",
+          checkedAt: expect.any(String),
+        },
+      ],
+    });
+    const xeroInvoice = xero.bills.get(posted.externalId)!;
+    xeroInvoice.AmountPaid = 18;
+    xeroInvoice.AmountDue = 42;
+    expect(await ok(send("GET", paymentPath))).toMatchObject({
+      payments: [{ state: "checked", amountDue: "42.00", amountPaid: "18.00" }],
+    });
+    xeroInvoice.AmountPaid = 0;
+    xeroInvoice.AmountDue = 60;
+    xero.state.rateLimited = 1;
+    const unavailable = await ok(send("GET", paymentPath));
+    expect(unavailable.payments[0]).toMatchObject({
+      state: "unavailable",
+      message: expect.stringContaining("limiting"),
+    });
+    expect(unavailable.payments[0]).not.toHaveProperty("amountDue");
+    expect(unavailable.payments[0]).not.toHaveProperty("checkedAt");
+    const apiCalls = xero.state.apiCalls;
+    await ok(send("GET", paymentPath, undefined, member), 403);
+    expect(xero.state.apiCalls).toBe(apiCalls);
+    expect(xero.state.postCalls).toBe(postCount);
 
     const correction = {
       kind: "credit",
@@ -1024,6 +1115,7 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
       SubTotal: 50,
       TotalTax: 10,
       Total: 60,
+      LineItems: [{ AccountCode: "200", TaxType: "OUTPUT2", TaxAmount: 10 }],
       Allocations: [{ Invoice: { InvoiceID: posted.externalId }, Amount: 60, Date: today }],
     });
     expect(xero.bills.get(posted.externalId)?.AmountDue).toBe(0);
@@ -1104,7 +1196,19 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
     const unknown = (await ok(send("POST", `${posting.path}/send`))).posting;
     xero.state.loseReply = false;
     expect(unknown).toMatchObject({ state: "unknown", attempts: 1 });
-    const remote = [...xero.bills.values()].find((entry) => entry.Url.includes(invoice.id))!;
+    const sourceUrl = `${APP_URL}/acme/invoicing/${invoice.id}?accountingPosting=${posting.id}`;
+    const matchingInvoices = () => [...xero.bills.values()].filter((entry) => entry.Url === sourceUrl);
+    const [remote] = matchingInvoices();
+    expect(matchingInvoices()).toHaveLength(1);
+    expect(remote).toMatchObject({
+      InvoiceNumber: invoice.number,
+      Type: "ACCREC",
+      Contact: { ContactID: contactId },
+      SubTotal: 151.67,
+      TotalTax: 30.33,
+      Total: 182,
+      LineItems: [{ AccountCode: "200", TaxType: "OUTPUT2", TaxAmount: 30.33 }],
+    });
     const count = xero.state.postCalls;
     const recovered = await ok(
       send("POST", `${posting.path}/read-back`, {
@@ -1114,10 +1218,10 @@ describe("connected Xero accounting against a fake HTTP provider", () => {
     );
     expect(recovered.posting).toMatchObject({
       state: "posted",
-      externalId: remote.InvoiceID,
+      externalId: remote!.InvoiceID,
       receipt: { net: "151.67", tax: "30.33", gross: "182.00" },
     });
-    expect(remote.Url).toBe(`${APP_URL}/acme/invoicing/${invoice.id}?accountingPosting=${posting.id}`);
+    expect(matchingInvoices()).toEqual([remote]);
     expect(xero.state.postCalls).toBe(count);
 
     const credit = await ok(

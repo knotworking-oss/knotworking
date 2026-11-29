@@ -296,6 +296,7 @@ async function liveReport(
       costComplete: c.cost.costComplete && c.cost.standard.complete,
       labour: c.conversion.labour,
       overhead: c.conversion.overhead,
+      operationCost: c.cost.operationCost,
       standardCost: c.cost.standard.producedCost,
       variance: c.cost.variance.total,
       periodStart: costingPeriodStart(c.completedOn, query.period),
@@ -790,6 +791,7 @@ export async function costingExport(
           materials: b.actualCost,
           labour: b.labour,
           overhead: b.overhead,
+          operationCost: b.operationCost ?? 0,
           standardCost: b.standardCost,
           variance: b.variance,
           costComplete: b.costComplete,
@@ -814,6 +816,7 @@ export async function costingExport(
           materials: r.actualCost,
           labour: r.conversion.labour,
           overhead: r.conversion.overhead,
+          operationCost: r.operationCost ?? 0,
         })),
         adjustments: {
           waste: p.adjustments.waste,

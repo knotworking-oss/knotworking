@@ -105,6 +105,7 @@ export function registerCostingTools({ define, slugOf, workspaceParam }: ToolCon
           produced: qty(b.cost.produced),
           yieldPercent: b.cost.yieldPercent,
           actualCost: b.cost.actualCost,
+          operationCost: b.cost.operationCost,
           estimatedPercent: b.cost.estimatedPercent,
           costComplete: b.cost.costComplete,
           provisional: b.cost.provisional,
@@ -147,6 +148,8 @@ export function registerCostingTools({ define, slugOf, workspaceParam }: ToolCon
         produced: qty(c.produced),
         yieldPercent: c.yield.percent,
         actualCost: c.actualCost,
+        operationCost: c.operationCost,
+        totalCost: c.totalCost,
         estimatedCost: c.estimatedCost,
         estimatedPercent: c.estimatedPercent,
         costComplete: c.costComplete,
@@ -226,6 +229,7 @@ export function registerCostingTools({ define, slugOf, workspaceParam }: ToolCon
         variance: t.variance,
         variancePercent: t.variancePercent,
         // Labour and overhead absorbed (rates per batch hour and per kg): apart from the materials in actualCost.
+        operationCost: t.operationCost ?? 0,
         ...(t.conversion ? { labourAndOverhead: t.conversion, totalCost: t.totalCost } : {}),
       });
       return {
@@ -263,7 +267,7 @@ export function registerCostingTools({ define, slugOf, workspaceParam }: ToolCon
     {
       module: "costing",
       title: "Stock valuation",
-      description: `Stock on hand valued at lot cost, per item and per lot, as of now: each lot at its invoice or purchase price, the batch that made it, or the item's standard cost (flagged as estimated); lots with no cost at all are counted but add nothing. Materials only. ${SIGN}`,
+      description: `Stock on hand valued at lot cost, per item and per lot, as of now: each lot at its invoice or purchase price, the batch that made it, or the item's standard cost (flagged as estimated); lots with no cost at all are counted but add nothing. Produced-lot costs include recorded work-centre time. ${SIGN}`,
       annotations: READ,
       input: {
         workspace: workspaceParam,

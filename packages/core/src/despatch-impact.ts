@@ -4,7 +4,13 @@ import type { UnitCode } from "./items";
 import type { ProductionBatchStatus } from "./production";
 import type { LotStatus, StockAmount } from "./stock";
 
-export const impactLimits = { lots: 2000, batches: 2000, links: 10000, exportLines: 10000 } as const;
+export const impactLimits = {
+  lots: 2000,
+  batches: 2000,
+  links: 10000,
+  locations: 5000,
+  exportLines: 10000,
+} as const;
 export const despatchImpactQuerySchema = z.object({
   depth: z.coerce.number().int().min(1).max(20).default(10),
   limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -20,6 +26,8 @@ export const impactReasonLabels = {
   link_limit: "The production-output limit was reached; further links were not included.",
   open_batches: "Affected production is still open; additional output may be recorded later.",
   missing_output: "Affected material was consumed in a batch with no net output recorded.",
+  location_limit:
+    "The stock location row limit was reached. Open individual lots for their location balances.",
   missing_lot: "Some recorded output lots could not be read in this workspace.",
 } as const;
 export type ImpactReason = keyof typeof impactReasonLabels;
@@ -33,6 +41,13 @@ export interface ImpactLot {
   expiresOn: string | null;
   onHand: StockAmount;
   despatched: StockAmount;
+  /** Absent from incident snapshots created before location balances were recorded. */
+  locations?: {
+    locationId: string;
+    locationName: string;
+    locationCode: string | null;
+    amount: StockAmount;
+  }[];
 }
 export interface ImpactBatch {
   id: string;
@@ -70,7 +85,7 @@ export interface DespatchImpactReport {
     status: "complete" | "partial";
     reasons: ImpactReason[];
     depth: number;
-    limits: { lots: number; batches: number; links: number };
+    limits: { lots: number; batches: number; links: number; locations?: number };
   };
   lots: ImpactLot[];
   batches: ImpactBatch[];

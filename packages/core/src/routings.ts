@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isIsoDateInRange } from "./sops";
 import { roundQuantity, unitCodes } from "./items";
 import { productionConsumptionSchema, productionOutputSchema } from "./production";
 
@@ -261,7 +262,12 @@ export const routingListQuerySchema = z.object({
 });
 export type RoutingListQuery = z.infer<typeof routingListQuerySchema>;
 
+const scheduleDay = z.iso.date().refine(isIsoDateInRange);
+export const jobCardScheduleSchema = z.object({ scheduledOn: scheduleDay.nullable() }).strict();
+export const workCentreScheduleQuerySchema = z.object({ day: scheduleDay });
+
 export const jobCardListQuerySchema = z.object({
+  scheduledOn: z.union([scheduleDay, z.literal("unscheduled")]).optional(),
   status: z.enum([...jobCardStatuses, "open", "all"]).default("open"),
   batchId: z.uuid().optional(),
   workCentreId: z.uuid().optional(),

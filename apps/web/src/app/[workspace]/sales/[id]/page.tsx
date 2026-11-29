@@ -56,11 +56,12 @@ export default async function Page({
             (order.status === "confirmed" || (order.status === "cancelled" && distribution)) &&
             (!boot.modules.some((module) => module.id === "despatch") || distribution) &&
             hasModuleLevel(boot.modules.find((module) => module.id === "invoicing")?.access, "write") &&
-            // With Dispatch, the invoice bills what was delivered: nothing to bill until something ships.
-            (fulfilments && !fulfilments.lines.some((line) => line.shipped > 0) ? (
+            (fulfilments &&
+            !fulfilments.lines.some((line) => line.shipped > line.returned) &&
+            !(order.status === "confirmed" && order.lines.some((line) => line.nonStock)) ? (
               <span
                 className="text-sm text-muted-foreground print:hidden"
-                title="With Dispatch, an order's invoice bills its deliveries"
+                title="Stock lines are billable after delivery"
               >
                 Draft customer invoice (nothing delivered yet)
               </span>
@@ -161,7 +162,7 @@ export default async function Page({
           </Link>
         )}
         <SalesActions key={order.revision} slug={slug} order={order} />
-        {fulfilments && (
+        {fulfilments && (fulfilments.lines.length > 0 || fulfilments.total > 0) && (
           <SalesDeliveryLinks
             key={`delivery-${order.revision}`}
             slug={slug}
@@ -169,7 +170,7 @@ export default async function Page({
             fulfilments={fulfilments}
           />
         )}
-        {fulfilments && (
+        {fulfilments && (fulfilments.lines.length > 0 || fulfilments.total > 0) && (
           <nav aria-label="Delivery link pages" className="flex gap-4 text-sm print:hidden">
             <span>{fulfilments.total} delivery assignments</span>
             {fulfilments.offset > 0 && (

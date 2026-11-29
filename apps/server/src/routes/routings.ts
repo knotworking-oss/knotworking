@@ -6,6 +6,8 @@ import {
   jobCardListQuerySchema,
   jobCardOutputSchema,
   jobCardQuantitySchema,
+  jobCardScheduleSchema,
+  workCentreScheduleQuerySchema,
   jobCardTimeEntrySchema,
   jobCardTimerStartSchema,
   jobCardVoidSchema,
@@ -37,6 +39,8 @@ import {
   getJobCard,
   getRouting,
   getWorkCentre,
+  getWorkCentreSchedule,
+  setJobCardSchedule,
   listBatchJobCards,
   listJobCards,
   listRoutings,
@@ -68,6 +72,24 @@ const exceptionParam = z.object({ id: z.uuid(), exceptionId: z.uuid() });
  * job card is batch recording, so it also needs `write` on Production.
  */
 export const routingRoutes = new Hono<WorkspaceEnv>()
+  .get("/routings/schedule", validate("query", workCentreScheduleQuerySchema), async (c) =>
+    c.json(await getWorkCentreSchedule(c.var.db, c.var.workspace.id, c.req.valid("query").day)),
+  )
+  .put(
+    "/routings/job-cards/:id/schedule",
+    validate("param", idParam),
+    validate("json", jobCardScheduleSchema),
+    async (c) =>
+      c.json(
+        await setJobCardSchedule(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("param").id,
+          c.req.valid("json").scheduledOn,
+        ),
+      ),
+  )
   // ── Work centres ──
   .get("/routings/work-centres", validate("query", workCentreListQuerySchema), async (c) =>
     c.json(await listWorkCentres(c.var.db, c.var.workspace.id, c.req.valid("query"))),

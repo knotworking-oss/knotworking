@@ -584,7 +584,7 @@ describe("costing: periods, history and valuation", () => {
       const batches = await (
         await as(ada).get(`/costing/export.csv?kind=batches&from=${lastMonth}&to=${lastMonth}`)
       ).text();
-      expect(batches).toMatch(/,10,kg,12.9,35,12,59.9,10.4,2.5,Yes,GBP/);
+      expect(batches).toMatch(/,10,kg,12.9,35,12,0,59.9,10.4,2.5,Yes,GBP/);
     });
 
     it("lists closes and reads one, without the snapshot in the list", async () => {

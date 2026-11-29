@@ -5,6 +5,7 @@ import {
   type DespatchImpactQuery,
   type DespatchImpactReport,
   type ImpactReason,
+  type ImpactLot,
 } from "@knotworking/core";
 import {
   despatches,
@@ -18,6 +19,7 @@ import {
 import { and, asc, count, countDistinct, eq, inArray, sql } from "drizzle-orm";
 import { ApiError } from "../errors";
 import { traceForwardProduction } from "./ports/production";
+import { listLotLocationBalances } from "./ports/stock";
 
 /** One repeatable-read snapshot for genealogy, stock and recipient history; never writes. */
 export async function despatchImpact(
@@ -25,8 +27,9 @@ export async function despatchImpact(
   workspaceId: string,
   lotId: string,
   query: DespatchImpactQuery,
+  includeLocations = false,
 ): Promise<DespatchImpactReport> {
-  return db.transaction((tx) => readDespatchImpact(tx, workspaceId, lotId, query), {
+  return db.transaction((tx) => readDespatchImpact(tx, workspaceId, lotId, query, includeLocations), {
     isolationLevel: "repeatable read",
     accessMode: "read only",
   });
@@ -37,6 +40,7 @@ export async function readDespatchImpact(
   workspaceId: string,
   lotId: string,
   query: DespatchImpactQuery,
+  includeLocations = false,
 ): Promise<DespatchImpactReport> {
   const graph = await traceForwardProduction(tx, workspaceId, lotId, query.depth);
   const ids = [...graph.lots.keys()];
@@ -56,7 +60,17 @@ export async function readDespatchImpact(
     .where(and(eq(stockMovements.workspaceId, workspaceId), inArray(stockMovements.lotId, ids)))
     .groupBy(stockMovements.lotId);
   const balanceOf = new Map(balances.map((b) => [b.lotId, b]));
-  const readableIds = lots.map((l) => l.lot.id);
+  const itemByLot = new Map(lots.map(({ lot, item }) => [lot.id, item]));
+  const readableIds = [...itemByLot.keys()];
+  const locations = includeLocations
+    ? await listLotLocationBalances(tx, workspaceId, readableIds, { limit: impactLimits.locations + 1 })
+    : [];
+  const locationsByLot = new Map<string, NonNullable<ImpactLot["locations"]>>();
+  for (const { lotId, total, ...location } of locations.slice(0, impactLimits.locations)) {
+    const entries = locationsByLot.get(lotId) ?? [];
+    entries.push({ ...location, amount: stockAmount(total, itemByLot.get(lotId)!) });
+    locationsByLot.set(lotId, entries);
+  }
   const where = and(
     eq(despatchLines.workspaceId, workspaceId),
     inArray(despatchLines.lotId, readableIds),
@@ -87,16 +101,22 @@ export async function readDespatchImpact(
     .where(where);
   const reasons: ImpactReason[] = [...graph.reasons];
   if (lots.length !== ids.length) reasons.push("missing_lot");
+  if (locations.length > impactLimits.locations) reasons.push("location_limit");
   return {
     rootLotId: lotId,
-    returnLinks: graph.returnLinks,
+    returnLinks: graph.returnLinks.filter((r) => itemByLot.has(r.originalLotId) && itemByLot.has(r.lotId)),
     generatedAt: new Date().toISOString(),
     scope: "forward_production_and_despatch",
     coverage: {
       status: reasons.length ? "partial" : "complete",
       reasons,
       depth: query.depth,
-      limits: { lots: graph.limits.lots, batches: graph.limits.batches, links: graph.limits.links },
+      limits: {
+        lots: graph.limits.lots,
+        batches: graph.limits.batches,
+        links: graph.limits.links,
+        ...(includeLocations ? { locations: impactLimits.locations } : {}),
+      },
     },
     lots: lots
       .map(({ lot, item }) => ({
@@ -107,6 +127,7 @@ export async function readDespatchImpact(
         status: lot.status,
         expiresOn: lot.expiresOn,
         onHand: stockAmount(Number(balanceOf.get(lot.id)?.onHand ?? 0), item),
+        ...(includeLocations ? { locations: locationsByLot.get(lot.id) ?? [] } : {}),
         despatched: stockAmount(Number(balanceOf.get(lot.id)?.despatched ?? 0), item),
       }))
       .sort((a, b) => a.depth - b.depth || a.id.localeCompare(b.id)),

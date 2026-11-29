@@ -1,6 +1,15 @@
 import { impactLimits, type ImpactBatch, type ImpactReason } from "@knotworking/core";
-import { productionBatches, productionRecords, despatchReturns, type Executor } from "@knotworking/db";
+import {
+  productionBatches,
+  productionRecords,
+  despatchReturns,
+  despatches,
+  stockLots,
+  items,
+  type Executor,
+} from "@knotworking/db";
 import { and, asc, eq, inArray, notInArray, isNull, sql } from "drizzle-orm";
+import { notFound } from "../errors";
 import { findLot } from "./ports/stock";
 
 export interface ForwardImpactLimits {
@@ -59,6 +68,14 @@ async function returnedLots(db: Executor, workspaceId: string, lotIds: string[],
       lotCode: despatchReturns.lotCode,
     })
     .from(despatchReturns)
+    .innerJoin(
+      despatches,
+      and(
+        eq(despatches.id, despatchReturns.despatchId),
+        eq(despatches.workspaceId, workspaceId),
+        eq(despatches.status, "confirmed"),
+      ),
+    )
     .where(
       and(
         eq(despatchReturns.workspaceId, workspaceId),
@@ -77,7 +94,8 @@ export async function traceForwardProduction(
   depth: number,
   limits: ForwardImpactLimits = impactLimits,
 ) {
-  await findLot(db, workspaceId, rootLotId);
+  const root = await findLot(db, workspaceId, rootLotId);
+  if (root.item.workspaceId !== workspaceId) throw notFound("Lot");
   const lots = new Map([[rootLotId, 0]]);
   const batches = new Map<string, ImpactBatch>();
   const reasons = new Set<ImpactReason>();
@@ -157,7 +175,24 @@ export async function traceForwardProduction(
         next.push(ret.lotId);
       }
     }
-    frontier = next;
+    // Keep invalid references out of both the report and subsequent traversal.
+    if (next.length) {
+      const readable = await db
+        .select({ id: stockLots.id })
+        .from(stockLots)
+        .innerJoin(items, and(eq(items.id, stockLots.itemId), eq(items.workspaceId, workspaceId)))
+        .where(and(eq(stockLots.workspaceId, workspaceId), inArray(stockLots.id, next)));
+      const known = new Set(readable.map(({ id }) => id));
+      for (const id of next) {
+        if (!known.has(id)) {
+          lots.delete(id);
+          reasons.add("missing_lot");
+        }
+      }
+      frontier = next.filter((id) => known.has(id));
+    } else {
+      frontier = [];
+    }
     if (bounded) break;
   }
   // Reaching the selected depth is only a limit if unexplored production really remains.

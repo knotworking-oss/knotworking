@@ -52,6 +52,7 @@ export interface JournalPeriod {
     materials: number;
     labour: number;
     overhead: number;
+    operationCost?: number;
   }[];
   adjustments: Record<AdjustmentCostType, number>;
 }
@@ -103,6 +104,7 @@ export function journalCsv(input: {
       line("Materials", r.materials, r);
       if (r.labour) line("Labour absorbed", r.labour, r);
       if (r.overhead) line("Overhead absorbed", r.overhead, r);
+      if (r.operationCost) line("Work-centre time", r.operationCost, r);
     }
     for (const type of ["waste", "adjustment", "stocktake"] as const) {
       if (p.adjustments[type]) line(adjustmentCostTypeLabels[type], p.adjustments[type]);
@@ -122,6 +124,7 @@ export interface BatchExportRow {
   materials: number;
   labour: number;
   overhead: number;
+  operationCost?: number;
   standardCost: number | null;
   variance: number | null;
   costComplete: boolean;
@@ -140,6 +143,7 @@ export function batchesCsv(input: { currency: string; batches: readonly BatchExp
       "Materials",
       "Labour absorbed",
       "Overhead absorbed",
+      "Work-centre time",
       "Total cost",
       "Standard cost",
       "Variance",
@@ -157,7 +161,8 @@ export function batchesCsv(input: { currency: string; batches: readonly BatchExp
       b.materials,
       b.labour,
       b.overhead,
-      Math.round((b.materials + b.labour + b.overhead) * 10_000) / 10_000,
+      b.operationCost ?? 0,
+      Math.round((b.materials + b.labour + b.overhead + (b.operationCost ?? 0)) * 10_000) / 10_000,
       b.standardCost,
       b.variance,
       b.costComplete ? "Yes" : "No",

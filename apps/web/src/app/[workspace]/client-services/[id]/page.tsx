@@ -94,7 +94,11 @@ export default async function ServiceQuotePage({
                     {quote.approvedMinutes !== null &&
                       ` for ${formatMinutes(quote.approvedMinutes)} approved`}
                   </p>
+                  {quote.hasActiveInvoice && (
+                    <p>This quote is already on an active invoice. Use the CSV for reference only.</p>
+                  )}
                   {quote.status === "delivered" &&
+                    !quote.hasActiveInvoice &&
                     hasModuleLevel(
                       boot.modules.find((module) => module.id === "invoicing")?.access,
                       "write",

@@ -19,6 +19,7 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import type { CustomerDocument } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { printDateTime } from "@/lib/print";
 import { SalesPicker } from "../sales/sales-picker";
 
 const api = () => browserApi().v1.workspaces[":slug"].invoicing;
@@ -467,5 +468,74 @@ export function CreditDraft({ doc, slug, today }: { doc: CustomerDocument; slug:
         </Button>
       </form>
     </details>
+  );
+}
+
+const checkXeroPayment = (slug: string, id: string) =>
+  unwrap(api()[":id"]["xero-payment"].$get({ param: { slug, id } }));
+
+const xeroInvoiceStatus = {
+  DRAFT: "Draft",
+  SUBMITTED: "Submitted",
+  AUTHORISED: "Authorised",
+  PAID: "Paid",
+  VOIDED: "Voided",
+  DELETED: "Deleted",
+};
+
+export function XeroPaymentStatus({ slug, id, timeZone }: { slug: string; id: string; timeZone: string }) {
+  const [result, setResult] = useState<Awaited<ReturnType<typeof checkXeroPayment>> | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+
+  async function check() {
+    setPending(true);
+    setError("");
+    setResult(null);
+    try {
+      setResult(await checkXeroPayment(slug, id));
+    } catch (error) {
+      setError(errorMessage(error));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <section className="space-y-3 rounded-lg border p-4 text-sm">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-medium">Xero payment status</h2>
+        <Button size="sm" variant="outline" disabled={pending} onClick={() => void check()}>
+          {pending ? "Checking Xero…" : "Check Xero"}
+        </Button>
+      </div>
+      <div aria-live="polite" className="space-y-2">
+        {error && <p>{error}</p>}
+        {result?.payments.length === 0 && <p>This invoice has yet to be posted to Xero.</p>}
+        {result?.payments.map((payment) => (
+          <div key={payment.connectionId} className="space-y-1">
+            <p className="font-medium">{payment.connection}</p>
+            {payment.state === "checked" ? (
+              <>
+                <p>
+                  {payment.status === "AUTHORISED" &&
+                  Number(payment.amountPaid) > 0 &&
+                  Number(payment.amountDue) > 0
+                    ? "Partially paid"
+                    : xeroInvoiceStatus[payment.status]}
+                  {" · "}Outstanding {payment.currency} {payment.amountDue}
+                  {" · "}Payments received {payment.currency} {payment.amountPaid}
+                </p>
+                <p className="text-muted-foreground">
+                  Checked in Xero {printDateTime(payment.checkedAt, timeZone)}
+                </p>
+              </>
+            ) : (
+              <p>{payment.message}</p>
+            )}
+          </div>
+        ))}
+      </div>
+    </section>
   );
 }

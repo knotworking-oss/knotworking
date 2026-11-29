@@ -221,14 +221,15 @@ export async function updateLocation(
 
 // ─── Reading: levels, lots, movements ────────────────────────────────────────
 
-/** Balances per lot and location for the given lots (non-zero only), with location names. */
-async function balancesFor(db: Executor, lotIds: string[], locationId?: string) {
-  const byLot = new Map<
-    string,
-    { locationId: string; locationName: string; locationCode: string | null; quantity: number }[]
-  >();
-  if (lotIds.length === 0) return byLot;
-  const rows = await db
+/** Non-zero balances for known lots, including stock at inactive locations. */
+export async function listLotLocationBalances(
+  db: Executor,
+  workspaceId: string,
+  lotIds: string[],
+  options: { locationId?: string; limit?: number } = {},
+) {
+  if (!lotIds.length) return [];
+  const query = db
     .select({
       lotId: stockBalances.lotId,
       locationId: stockBalances.locationId,
@@ -237,15 +238,28 @@ async function balancesFor(db: Executor, lotIds: string[], locationId?: string) 
       total: stockBalances.quantity,
     })
     .from(stockBalances)
-    .innerJoin(stockLocations, eq(stockLocations.id, stockBalances.locationId))
+    .innerJoin(
+      stockLocations,
+      and(eq(stockLocations.id, stockBalances.locationId), eq(stockLocations.workspaceId, workspaceId)),
+    )
     .where(
       and(
+        eq(stockBalances.workspaceId, workspaceId),
         inArray(stockBalances.lotId, lotIds),
-        locationId ? eq(stockBalances.locationId, locationId) : undefined,
+        options.locationId ? eq(stockBalances.locationId, options.locationId) : undefined,
         sql`${stockBalances.quantity} <> 0`,
       ),
     )
-    .orderBy(asc(stockLocations.name));
+    .orderBy(asc(stockLocations.name), asc(stockLocations.id), asc(stockBalances.lotId));
+  return options.limit === undefined ? query : query.limit(options.limit);
+}
+
+async function balancesFor(db: Executor, workspaceId: string, lotIds: string[], locationId?: string) {
+  const byLot = new Map<
+    string,
+    { locationId: string; locationName: string; locationCode: string | null; quantity: number }[]
+  >();
+  const rows = await listLotLocationBalances(db, workspaceId, lotIds, { locationId });
   for (const { lotId, total, ...rest } of rows) {
     const list = byLot.get(lotId) ?? [];
     list.push({ ...rest, quantity: num(total) });
@@ -469,6 +483,7 @@ export async function listLots(db: Database, workspaceId: string, query: StockLo
   }
   const balances = await balancesFor(
     db,
+    workspaceId,
     rows.map((r) => r.lot.id),
     query.locationId,
   );
@@ -575,7 +590,7 @@ export async function getLot(db: Executor, workspaceId: string, id: string) {
   const [statusChanger] = lot.statusChangedBy
     ? await db.select({ name: users.name }).from(users).where(eq(users.id, lot.statusChangedBy))
     : [];
-  const balances = (await balancesFor(db, [id])).get(id) ?? [];
+  const balances = (await balancesFor(db, workspaceId, [id])).get(id) ?? [];
   const movements = await movementQuery(db)
     .where(eq(stockMovements.lotId, id))
     .orderBy(asc(stockMovements.occurredAt), asc(stockMovements.id));

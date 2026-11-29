@@ -120,6 +120,7 @@ export default async function BatchCostsPage({
                     <TableHead>Date</TableHead>
                     <TableHead className="text-right">Produced</TableHead>
                     <TableHead className="text-right">Actual cost</TableHead>
+                    <TableHead className="text-right">Work-centre time</TableHead>
                     <TableHead className="text-right">Per unit</TableHead>
                     <TableHead className="text-right">Standard per unit</TableHead>
                     <TableHead className="pr-4 text-right">Variance</TableHead>
@@ -161,6 +162,9 @@ export default async function BatchCostsPage({
                           {formatCost(b.cost.actualCost, currency)}
                           <EstimatedBadge percent={b.cost.estimatedPercent} />
                         </span>
+                      </TableCell>
+                      <TableCell data-label="Work-centre time" className="text-right tabular-nums">
+                        {formatCost(b.cost.operationCost, currency)}
                       </TableCell>
                       <TableCell data-label="Per unit" className="text-right tabular-nums">
                         {formatUnitCost(b.cost.costPerUnit, b.outputItem.unit, currency)}

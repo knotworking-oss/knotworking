@@ -259,7 +259,7 @@ export function SalesDeliveryLinks({
           {link.voidedAt && <span>Corrected: {link.voidReason}</span>}
         </div>
       ))}
-      {can("sales", "manage") && order.status === "confirmed" && (
+      {can("sales", "manage") && order.status === "confirmed" && fulfilments.lines.length > 0 && (
         <form
           onSubmit={submit}
           onChange={() => setCommandId(newId())}
@@ -337,11 +337,13 @@ export function SalesDeliveryLinks({
           <label className="block space-y-1 text-sm">
             Order line
             <select name="orderLineId" required className="h-9 w-full rounded-md border bg-background px-3">
-              {order.lines.map((l, i) => (
-                <option key={l.id} value={l.id}>
-                  {i + 1}. {l.itemCode} · {l.quantity} {l.unit} · {l.dueOn}
-                </option>
-              ))}
+              {order.lines
+                .filter((line) => !line.nonStock)
+                .map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.position + 1}. {l.itemCode} · {l.quantity} {l.unit} · {l.dueOn}
+                  </option>
+                ))}
             </select>
           </label>
           <label className="block space-y-1 text-sm">

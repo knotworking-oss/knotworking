@@ -530,10 +530,21 @@ describe("Invoicing: customer invoices and credit notes", () => {
           }),
         )
       ).revision;
+    const csv = () => send("GET", `/client-services/${quote.id}/billing-draft.csv`);
+    const initialCsv = await csv();
+    expect(initialCsv.status).toBe(200);
+    expect(await initialCsv.text()).toContain("Billing draft");
     const serviceDraft = await ok(draft("service", quote.id), 201);
+    expect(await ok(send("GET", `/client-services/${quote.id}`))).toMatchObject({ hasActiveInvoice: true });
+    const claimedCsv = await csv();
+    expect(claimedCsv.status).toBe(200);
+    expect(await claimedCsv.text()).toContain("Already on an active invoice");
+
     expect(serviceDraft).toMatchObject({ net: "250.00", lines: [{ taxPending: true }] });
     await ok(draft("service", quote.id), 409);
     await ok(decide(serviceDraft, "discard"));
+    expect(await ok(send("GET", `/client-services/${quote.id}`))).toMatchObject({ hasActiveInvoice: false });
+    expect(await (await csv()).text()).toContain("Billing draft");
     await ok(draft("service", quote.id), 201);
   });
 
@@ -575,7 +586,7 @@ describe("Invoicing: customer invoices and credit notes", () => {
     await ok(draft("despatch", delivery.id), 409);
   });
 
-  it("sells, despatches and invoices a spare part from Sales and from Despatch", async () => {
+  it("bills services and delivered spare parts together while preserving standalone despatch billing", async () => {
     await setModules(["customers", "items", "stock", "sales", "despatch", "invoicing"]);
     const id = await customer("SPARES");
     if (!locationId)
@@ -600,6 +611,15 @@ describe("Invoicing: customer invoices and credit notes", () => {
       }),
       201,
     );
+    const service = await ok(
+      send("POST", "/items", {
+        code: `SRV-${newId().slice(-8)}`,
+        name: "Belt installation",
+        type: "service",
+        unit: "each",
+      }),
+      201,
+    );
     const placed = await ok(
       send("POST", "/sales/orders", {
         commandId: newId(),
@@ -607,7 +627,10 @@ describe("Invoicing: customer invoices and credit notes", () => {
         document: {
           customerId: id,
           currency: "GBP",
-          lines: [{ itemId: spare.id, quantity: 3, unit: "each", unitPrice: 4, dueOn: today }],
+          lines: [
+            { itemId: spare.id, quantity: 5, unit: "each", unitPrice: 4, dueOn: today },
+            { itemId: service.id, quantity: 2, unit: "each", unitPrice: 25, dueOn: today },
+          ],
         },
       }),
       201,
@@ -619,6 +642,17 @@ describe("Invoicing: customer invoices and credit notes", () => {
         reason: "Reviewed",
       }),
     );
+    const command = { ...terms(), kind: "sales", sourceId: order.id };
+    const servicesOnly = await ok(send("POST", "/invoicing", command), 201);
+    expect(await ok(send("POST", "/invoicing", command), 201)).toMatchObject({ id: servicesOnly.id });
+    expect(servicesOnly.lines).toHaveLength(1);
+    expect(servicesOnly).toMatchObject({
+      net: "50.00",
+      lines: [{ sourceLineId: order.lines[1].id, quantity: "2", priceLocked: true, taxPending: true }],
+    });
+    expect((await ok(decide(servicesOnly), 400)).error.message).toContain("Choose the tax rate");
+    await ok(draft("sales", order.id), 409);
+    await ok(decide(servicesOnly, "discard"));
     const despatchOf = async (quantity: number) => {
       const delivery = await ok(
         send("POST", "/despatch", {
@@ -650,8 +684,16 @@ describe("Invoicing: customer invoices and credit notes", () => {
       }),
     );
     const fromSales = await ok(draft("sales", order.id), 201);
-    expect(fromSales).toMatchObject({ net: "12.00", lines: [{ quantity: "3" }] });
-    expect(await ok(decide(await price(fromSales)))).toMatchObject({ status: "issued", gross: "14.40" });
+    expect(fromSales.lines).toHaveLength(2);
+    expect(fromSales).toMatchObject({
+      net: "62.00",
+      lines: [
+        { sourceLineId: shipped.lines[0].id, quantity: "3", taxPending: true },
+        { sourceLineId: order.lines[1].id, quantity: "2", taxPending: true },
+      ],
+    });
+    expect(await ok(decide(await price(fromSales)))).toMatchObject({ status: "issued", gross: "74.40" });
+    await ok(draft("sales", order.id), 409);
 
     const standalone = await despatchOf(2);
     const fromDespatch = await ok(draft("despatch", standalone.id), 201);

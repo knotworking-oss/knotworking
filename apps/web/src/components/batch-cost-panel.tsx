@@ -77,7 +77,7 @@ export function BatchCostPanel({
       <CardContent className="flex flex-col gap-4 px-4 pb-4">
         <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
           <Figure
-            label="Actual cost"
+            label="Consumed lots"
             note={
               cost.estimatedCost > 0
                 ? `${formatCost(cost.estimatedCost, currency)} at standard cost`
@@ -132,6 +132,20 @@ export function BatchCostPanel({
           ))}
         </dl>
 
+        <dl className="grid grid-cols-2 gap-3 border-t pt-3 text-sm md:grid-cols-4">
+          <div>
+            <dt>Work-centre time</dt>
+            <dd>{formatCost(cost.operationCost, currency)}</dd>
+          </div>
+          <div>
+            <dt>Absorbed labour and overhead</dt>
+            <dd>{formatCost(cost.conversion.total, currency)}</dd>
+          </div>
+          <div>
+            <dt>Total cost</dt>
+            <dd>{formatCost(cost.totalCost, currency)}</dd>
+          </div>
+        </dl>
         {cost.operations && (
           <div className="flex flex-col gap-2 border-t pt-3 text-sm">
             <p>
@@ -141,8 +155,7 @@ export function BatchCostPanel({
               </span>{" "}
               <span className="text-muted-foreground">
                 (expected {formatCost(cost.operations.expectedCost, currency)} for{" "}
-                {cost.operations.expectedMinutes} min) · total with conversion{" "}
-                {formatCost(cost.totalCost, currency)}
+                {cost.operations.expectedMinutes} min)
               </span>
             </p>
             {cost.conversion.total > 0 && cost.operations.actualCost > 0 && (

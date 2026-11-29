@@ -22,6 +22,7 @@ import { and, desc, eq, isNull, lt, sum } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { assertNoCrmLinkOnCustomerChange } from "./crm-quote-link";
 import { findCustomer } from "./customers";
+import { activeClaims } from "./invoice-sources";
 import { executeLedgerCommand } from "./ledger-command";
 import { createProject } from "./projects";
 
@@ -137,7 +138,9 @@ export async function getServiceQuote(db: Database, workspaceId: string, id: str
     quote.status === "accepted" && quote.projectId && quote.quotedMinutes !== null
       ? await loggedServiceMinutes(db, workspaceId, quote.projectId)
       : null;
-  return { ...quoteView(quote), history, loggedMinutes };
+  const hasActiveInvoice =
+    quote.status === "delivered" && (await activeClaims(db, workspaceId, "service", [id])).has(id);
+  return { ...quoteView(quote), history, loggedMinutes, hasActiveInvoice };
 }
 
 export async function createServiceQuote(
@@ -297,6 +300,7 @@ export async function decideServiceQuote(
 export async function serviceBillingDraft(db: Database, workspaceId: string, id: string) {
   const quote = quoteView(await loadQuote(db, workspaceId, id));
   if (quote.status !== "delivered") throw conflict("Record delivery before exporting a billing draft");
+  const hasActiveInvoice = (await activeClaims(db, workspaceId, "service", [id])).has(id);
   return {
     filename: `${quote.reference}-billing-draft.csv`,
     csv: toCsv([
@@ -315,7 +319,7 @@ export async function serviceBillingDraft(db: Database, workspaceId: string, id:
         "Total before tax",
       ],
       [
-        "Billing draft",
+        hasActiveInvoice ? "Already on an active invoice — reference only" : "Billing draft",
         quote.reference,
         quote.revision,
         quote.recipient.code,

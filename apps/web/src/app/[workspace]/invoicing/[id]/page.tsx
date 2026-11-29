@@ -6,7 +6,7 @@ import { PageHeader } from "@/components/page-header";
 import { getBootstrap, getCustomerDocument, getInvoicingSettings, getMe, getWorkspaceToday } from "@/lib/api";
 import { formatLongDate } from "@/lib/format";
 import { printDateTime } from "@/lib/print";
-import { CreditDraft, InvoiceApproval, InvoiceEditor } from "../invoice-controls";
+import { CreditDraft, InvoiceApproval, InvoiceEditor, XeroPaymentStatus } from "../invoice-controls";
 
 const sourcePaths = { sales: "sales", despatch: "despatch", service: "client-services" } as const;
 
@@ -20,6 +20,10 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
     getMe(),
   ]);
   const access = boot.modules.find((module) => module.id === "invoicing")?.access;
+  const role = me.workspaces.find((workspace) => workspace.slug === slug)?.role;
+  const canCheckPayment =
+    (role === "owner" || role === "admin") &&
+    hasModuleLevel(boot.modules.find((module) => module.id === "accounting")?.access, "manage");
   const canWrite = hasModuleLevel(access, "write");
   const canApprove = hasModuleLevel(access, "manage");
   // Mirrors the server's four-eyes check: the first drafter and the latest drafter or editor.
@@ -163,6 +167,9 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
             doc.lines.some((line) => !doc.creditedLineIds.includes(line.id)) && (
               <CreditDraft doc={doc} slug={slug} today={today} />
             )}
+          {doc.status === "issued" && doc.kind === "invoice" && canCheckPayment && (
+            <XeroPaymentStatus key={id} slug={slug} id={id} timeZone={boot.workspace.timeZone} />
+          )}
           {doc.credits.length > 0 && (
             <section className="space-y-2">
               <h2 className="font-medium">Credit notes</h2>

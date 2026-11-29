@@ -17,15 +17,18 @@ export function DistributionImpact({
   slug,
   report,
   timeZone,
+  pathname,
 }: {
   slug: string;
   report: DespatchImpactReport;
   timeZone: string;
+  pathname?: string;
 }) {
   const root = report.lots.find((l) => l.id === report.rootLotId);
   const partial = report.coverage.status === "partial";
+  const showLocations = report.lots.some((lot) => lot.locations !== undefined);
   const pageHref = (offset: number) =>
-    `/${slug}/despatch/impact?${new URLSearchParams({ lot: report.rootLotId, depth: String(report.coverage.depth), offset: String(offset) })}`;
+    `${pathname ?? `/${slug}/despatch/impact`}?${new URLSearchParams({ lot: report.rootLotId, depth: String(report.coverage.depth), offset: String(offset) })}${pathname ? "#customer-deliveries" : ""}`;
   return (
     <div className="flex flex-col gap-6">
       <div>
@@ -91,7 +94,17 @@ export function DistributionImpact({
           </div>
         ))}
       </dl>
-      <section className="space-y-3">
+      {showLocations && pathname && (
+        <nav aria-label="Impact report sections" className="flex flex-wrap gap-4 text-sm">
+          <a href="#affected-stock" className="underline">
+            Find affected stock
+          </a>
+          <a href="#customer-deliveries" className="underline">
+            Find affected deliveries
+          </a>
+        </nav>
+      )}
+      <section className="scroll-mt-3 space-y-3" id={pathname ? "customer-deliveries" : undefined}>
         <h3 className="font-medium">Affected customer deliveries</h3>
         <p className="text-sm text-muted-foreground">
           Original recipient details are preserved. Draft and voided despatches are excluded. A despatch with
@@ -143,12 +156,17 @@ export function DistributionImpact({
             {report.deliveries.total
               ? "No delivery lines on this page. Go back to the first page."
               : partial
-                ? "No confirmed deliveries found within the trace so far. This does not establish that no customers are affected."
+                ? "No confirmed deliveries found within the trace so far. Untraced lots may have deliveries."
                 : "No confirmed customer deliveries recorded for these affected lots at the time of this report."}
           </p>
         )}
         <nav aria-label="Impact delivery pages" className="flex gap-4 text-sm">
           <span>{report.deliveries.total} known delivery lines</span>
+          {report.deliveries.offset >= report.deliveries.total && report.deliveries.offset > 0 && (
+            <Link prefetch={false} href={pageHref(0)}>
+              First page
+            </Link>
+          )}
           {report.deliveries.offset > 0 && (
             <Link
               prefetch={false}
@@ -164,19 +182,19 @@ export function DistributionImpact({
           )}
         </nav>
       </section>
-      <section className="space-y-3">
+      <section className="scroll-mt-3 space-y-3" id={pathname ? "affected-stock" : undefined}>
         <h3 className="font-medium">Affected lots and stock still on site</h3>
         <p className="text-sm text-muted-foreground">
-          Quantities stay in each product's own unit. They are not added across ingredients and finished
-          products.
+          Quantities are shown in each product's own unit. Open a lot to review its stock movements.
         </p>
         <Table>
           <TableHeader>
             <TableRow>
               <TableHead>Product</TableHead>
               <TableHead>Lot</TableHead>
-              <TableHead>Production stage</TableHead>
+              <TableHead>Trace stage</TableHead>
               <TableHead>QA status</TableHead>
+              {showLocations && <TableHead>Stock by location</TableHead>}
               <TableHead className="text-right">On hand</TableHead>
               <TableHead className="text-right">Net despatched</TableHead>
             </TableRow>
@@ -201,6 +219,22 @@ export function DistributionImpact({
                 <TableCell>
                   <LotStatusBadge status={l.status} />
                 </TableCell>
+                {showLocations && (
+                  <TableCell>
+                    {l.locations?.length ? (
+                      <ul className="space-y-1">
+                        {l.locations.map((location) => (
+                          <li key={location.locationId} className="text-xs">
+                            {location.locationCode ? `${location.locationCode} · ` : ""}
+                            {location.locationName} · {formatAmount(location.amount)}
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      "—"
+                    )}
+                  </TableCell>
+                )}
                 <TableCell className="text-right whitespace-nowrap">{formatAmount(l.onHand)}</TableCell>
                 <TableCell className="text-right whitespace-nowrap">{formatAmount(l.despatched)}</TableCell>
               </TableRow>

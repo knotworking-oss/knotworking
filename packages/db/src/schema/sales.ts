@@ -1,6 +1,17 @@
 import type { SalesRecipientSnapshot, UnitCode } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { date, index, integer, jsonb, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  date,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { customers, customerDeliverySites } from "./customers";
 import { despatchLines } from "./despatch";
@@ -87,6 +98,8 @@ export const salesOrderLines = pgTable(
       .references(() => items.id),
     itemCode: text("item_code").notNull(),
     itemName: text("item_name").notNull(),
+    /** Billing basis captured from the catalogue when the line is agreed. */
+    nonStock: boolean("non_stock").notNull().default(false),
     unit: text("unit").$type<UnitCode>().notNull(),
     baseUnit: text("base_unit").$type<"g" | "ml" | "each">().notNull(),
     quantity: numeric("quantity", { precision: 18, scale: 4, mode: "number" }).notNull(),

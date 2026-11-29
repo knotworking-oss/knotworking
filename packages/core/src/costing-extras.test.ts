@@ -375,6 +375,13 @@ describe("closing a period", () => {
       },
     };
 
+  it("reads legacy frozen totals and detects an operation-only change", () => {
+    const { operationCost: _oldField, ...legacy } = totals(100, 5);
+    const live = { ...legacy, operationCost: 12, totalCost: 112 };
+    expect(costingDrift(legacy, live)).toEqual({ batches: 0, actualCost: 0, changed: true });
+    expect(combineTotals([legacy, live])).toMatchObject({ operationCost: 12, totalCost: 212 });
+  });
+
   it("swaps frozen figures in, rebuilds the total and measures the drift", () => {
     const frozenTotals = totals(100, 5);
     const snapshot = {
@@ -463,13 +470,14 @@ describe("exports", () => {
             materials: 10,
             labour: 2,
             overhead: 1,
+            operationCost: 4,
             standardCost: 12,
             variance: 1,
             costComplete: true,
           },
         ],
       }),
-    ).toContain("B1,2026-10-02,D,Dough,10,9,kg,10,2,1,13,12,1,Yes,GBP");
+    ).toContain("B1,2026-10-02,D,Dough,10,9,kg,10,2,1,4,17,12,1,Yes,GBP");
     expect(
       valuationCsv({
         currency: "EUR",

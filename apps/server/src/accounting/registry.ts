@@ -22,6 +22,12 @@ export type InstalledAccountingAdapter = AccountingAdapter & {
     revenueAccounts: Set<string>;
     taxRates: Map<string, number>;
   } | null>;
+  customerInvoicePayment?(input: { externalId: string; number: string; currency: string }): Promise<{
+    status: "DRAFT" | "SUBMITTED" | "AUTHORISED" | "PAID" | "VOIDED" | "DELETED";
+    currency: string;
+    amountDue: string;
+    amountPaid: string;
+  }>;
   /** Search for a committed write when the destination ID was lost with the response. */
   findExisting?(input: {
     postingKey: string;

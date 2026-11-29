@@ -862,6 +862,20 @@
       "when": 1795888929430,
       "tag": "0139_automation_pipelines",
       "breakpoints": true
+    },
+    {
+      "idx": 123,
+      "version": "7",
+      "when": 1795895900000,
+      "tag": "0140_job_card_schedule",
+      "breakpoints": true
+    },
+    {
+      "idx": 124,
+      "version": "7",
+      "when": 1795895951675,
+      "tag": "0141_sales_non_stock",
+      "breakpoints": true
     }
   ]
 }

@@ -196,6 +196,16 @@ const invoiceFields = z.object({
   DueDate: z.string().optional(),
   DueDateString: z.string().optional(),
 });
+const invoicePaymentFields = z.object({
+  InvoiceID: z.uuid(),
+  InvoiceNumber: z.string(),
+  Type: z.literal("ACCREC"),
+  Status: z.enum(["DRAFT", "SUBMITTED", "AUTHORISED", "PAID", "VOIDED", "DELETED"]),
+  CurrencyCode: xeroCurrency,
+  AmountDue: money,
+  AmountPaid: money,
+  HasErrors: z.literal(false).optional(),
+});
 const allocationSchema = z.object({
   Invoice: z.object({ InvoiceID: z.uuid() }),
   Amount: money,
@@ -689,6 +699,24 @@ export function createXeroAdapter(options: {
     }
   }
   return {
+    async customerInvoicePayment(input) {
+      const request = session();
+      if (!(await verifyOrganisation(request))) throw new Error("Xero organisation does not match the setup");
+      const externalId = z.uuid().parse(input.externalId);
+      const invoice = single(await request(`/Invoices/${externalId}`), "Invoices", invoicePaymentFields);
+      if (
+        invoice.InvoiceID.toLowerCase() !== externalId.toLowerCase() ||
+        invoice.InvoiceNumber !== input.number ||
+        invoice.CurrencyCode !== input.currency
+      )
+        throw new Error("Xero invoice does not match the posted invoice");
+      return {
+        status: invoice.Status,
+        currency: invoice.CurrencyCode,
+        amountDue: exactMoney(invoice.AmountDue),
+        amountPaid: exactMoney(invoice.AmountPaid),
+      };
+    },
     async customerCoding() {
       const request = session();
       if (!(await verifyOrganisation(request))) return null;

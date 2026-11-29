@@ -123,6 +123,8 @@ export interface CostingBatch {
    * the items' current standard costs.
    */
   costingDate?: string | null;
+  /** Time priced at the cards' frozen rates, including recorded work on cancelled cards. */
+  recordedOperations?: { cost: number; running: boolean } | undefined;
 }
 
 /** A standard cost taking effect on a date (`cost: null` = the item has none from then on). */
@@ -262,6 +264,7 @@ interface BatchValue extends Reach {
   batch: CostingBatch;
   lines: { flow: CostingFlow; lot: LotValue; cost: number | null }[];
   materialCost: number;
+  operationCost: number;
   estimatedCost: number;
   complete: boolean;
   missingItemCodes: string[];
@@ -506,7 +509,9 @@ export function createCostingEngine(graph: CostingGraph) {
         itemId,
         source: "batch",
         unitCost: weighted((v) => v.costPerUnit!),
-        estimatedShare: weighted((v) => (v.materialCost > 0 ? v.estimatedCost / v.materialCost : 0)),
+        estimatedShare: weighted((v) =>
+          v.materialCost + v.operationCost > 0 ? v.estimatedCost / (v.materialCost + v.operationCost) : 0,
+        ),
         provisional: made.some((m) => m.value.provisional),
         complete: made.every((m) => m.value.complete),
         missingItemCodes: [...new Set(made.flatMap((m) => m.value.missingItemCodes))],
@@ -554,18 +559,21 @@ export function createCostingEngine(graph: CostingGraph) {
     const produced = roundQuantity(
       flows.filter((f) => f.kind === "output").reduce((t, f) => t + f.quantity, 0),
     );
+    const operationCost = batch.recordedOperations?.cost ?? 0;
     const value: BatchValue = {
       batch,
       lines,
       materialCost,
+      operationCost,
       estimatedCost: lines.reduce((t, l) => t + (l.cost ?? 0) * l.lot.estimatedShare, 0),
       complete: lines.every((l) => l.cost !== null && l.lot.complete),
       missingItemCodes: [...new Set(lines.flatMap((l) => l.lot.missingItemCodes))],
       provisional:
         (openBatchStatuses as readonly ProductionBatchStatus[]).includes(batch.status) ||
+        Boolean(batch.recordedOperations?.running) ||
         lines.some((l) => l.lot.provisional),
       produced,
-      costPerUnit: produced > 0 ? materialCost / produced : null,
+      costPerUnit: produced > 0 ? (materialCost + operationCost) / produced : null,
       need: deepest(lines.map((l) => l.lot)),
       depthCut: lines.some((l) => l.lot.depthCut),
     };
@@ -693,6 +701,7 @@ export interface BatchCost {
   materials: BatchCostMaterial[];
   /** What the consumed lots cost (the lines that have a cost). */
   actualCost: number;
+  operationCost: number;
   /** The part of `actualCost` that rests on standard costs (estimates). */
   estimatedCost: number;
   estimatedPercent: number | null;
@@ -883,6 +892,7 @@ function presentBatch(value: BatchValue, graph: CostingGraph): BatchCost {
     }),
     materials,
     actualCost: money(value.materialCost),
+    operationCost: value.operationCost,
     estimatedCost: money(value.estimatedCost),
     estimatedPercent: percent(value.estimatedCost, value.materialCost),
     costComplete: value.complete,
@@ -1046,7 +1056,9 @@ export interface CostingTotals {
   variancePercent: number | null;
   /** Labour and overhead absorbed (the rates in force on each batch's completion date). */
   conversion: ConversionTotals;
-  /** Materials (`actualCost`) plus conversion: what the batches cost to make. */
+  /** Recorded work-centre time. Absent from older frozen snapshots. */
+  operationCost?: number;
+  /** Materials, recorded work-centre time and absorbed labour and overhead. */
   totalCost: number;
 }
 
@@ -1087,6 +1099,7 @@ function totalsOf(batches: readonly CostingReportBatch[]): CostingTotals {
   const standardCost = sum(complete, (c) => c.standard.producedCost);
   const labour = money(batches.reduce((t, b) => t + (b.conversion?.labour ?? 0), 0));
   const overhead = money(batches.reduce((t, b) => t + (b.conversion?.overhead ?? 0), 0));
+  const operationCost = money(batches.reduce((t, b) => t + b.cost.operationCost, 0));
   return {
     batches: batches.length,
     incompleteBatches: batches.length - complete.length,
@@ -1103,7 +1116,8 @@ function totalsOf(batches: readonly CostingReportBatch[]): CostingTotals {
       total: money(labour + overhead),
       incompleteBatches: batches.filter((b) => b.conversion && !b.conversion.complete).length,
     },
-    totalCost: money(actualCost + labour + overhead),
+    operationCost,
+    totalCost: money(actualCost + labour + overhead + operationCost),
   };
 }
 
@@ -1131,6 +1145,7 @@ export function combineTotals(parts: readonly CostingTotals[]): CostingTotals {
   const standardCost = sum((t) => t.standardCost);
   const labour = total((t) => t.conversion.labour);
   const overhead = total((t) => t.conversion.overhead);
+  const operationCost = total((t) => t.operationCost ?? 0);
   return {
     batches: parts.reduce((n, t) => n + t.batches, 0),
     incompleteBatches: parts.reduce((n, t) => n + t.incompleteBatches, 0),
@@ -1147,7 +1162,8 @@ export function combineTotals(parts: readonly CostingTotals[]): CostingTotals {
       total: money(labour + overhead),
       incompleteBatches: parts.reduce((n, t) => n + t.conversion.incompleteBatches, 0),
     },
-    totalCost: money(actualCost + labour + overhead),
+    operationCost,
+    totalCost: money(actualCost + labour + overhead + operationCost),
   };
 }
 
@@ -1205,7 +1221,7 @@ export function costingReport(input: {
         period: costingPeriodLabel(periodStart, period),
         planned,
         produced,
-        costPerUnit: perUnit(totals.actualCost, produced),
+        costPerUnit: perUnit(totals.actualCost + (totals.operationCost ?? 0), produced),
         standardCostPerUnit:
           totals.standardCost === null ? null : perUnit(totals.standardCost, producedComplete),
         yieldPercent: planned > 0 ? percent(produced, planned) : null,

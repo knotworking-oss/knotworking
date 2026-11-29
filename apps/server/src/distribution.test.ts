@@ -485,6 +485,13 @@ describe("distribution operations and physical customer returns", () => {
     const impact = await ok(await call("GET", `/despatch/lots/${lot.id}/impact`));
     expect(impact.lots.map((l: any) => l.id)).toContain(r.lotId);
     expect(impact.returnLinks[0].lotId).toBe(r.lotId);
+    const recall = await ok(await call("GET", `/quality/recall-impact/${lot.id}`));
+    expect(recall.lots.find((l: { id: string }) => l.id === r.lotId)).toMatchObject({
+      status: "quarantine",
+      locations: [{ locationId: store, amount: { display: 0.25, displayUnit: "kg" } }],
+    });
+    expect(recall.deliveries.total).toBe(1);
+    expect(recall.deliveries.lines[0].amount.display).toBe(2);
   });
   it("prevents concurrent excess returns and corrects a receipt with an appended opposite movement", async () => {
     const lot = await stock();
@@ -503,6 +510,9 @@ describe("distribution operations and physical customer returns", () => {
     ).toBe(corrected.returns[0].voidedAt);
     const impact = await ok(await call("GET", `/despatch/lots/${lot.id}/impact`));
     expect(impact.returnLinks).toHaveLength(0);
+    const recall = await ok(await call("GET", `/quality/recall-impact/${lot.id}`));
+    expect(recall.lots.map((l: { id: string }) => l.id)).toEqual([lot.id]);
+    expect(recall.deliveries.total).toBe(1);
   });
   it("keeps return links and holds through an ingredient-to-customer recall exercise with split deliveries and a corrected entry", async () => {
     const raw = (

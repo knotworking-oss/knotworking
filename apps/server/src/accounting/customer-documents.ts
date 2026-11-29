@@ -1,5 +1,6 @@
 import type { AccountingCustomerPrepareInput, AccountingPosting } from "@knotworking/core";
 import {
+  accountingConnections as connections,
   accountingPostings as postings,
   customerDocuments as documents,
   workspaces,
@@ -18,6 +19,7 @@ import { executeLedgerCommand } from "../services/ledger-command";
 import { enqueueAccountingPostingTx } from "./outbox";
 import type { AccountingAdapterRegistry } from "./registry";
 import { providerDocumentIssues } from "./provider-rules";
+import { XeroHttpError } from "./xero-http";
 
 type Document = typeof documents.$inferSelect;
 const postingKind = (document: Document) =>
@@ -74,6 +76,85 @@ async function originalContext(
       posting.payload.kind === "customer_invoice"
         ? { externalId: posting.externalId, payload: posting.payload }
         : null,
+  };
+}
+
+export async function readCustomerInvoicePayments(
+  db: Executor,
+  workspace: { id: string; slug: string; currency: string },
+  id: string,
+  adapters: AccountingAdapterRegistry,
+) {
+  const document = await findCustomerDocument(db, workspace.id, id);
+  if (document.kind !== "invoice" || document.status !== "issued" || !document.number)
+    throw conflict("Payment status is available for issued customer invoices");
+  const number = document.number;
+  const rows = await db
+    .select({
+      connection: connections.name,
+      connectionId: connections.id,
+      disabled: connections.disabled,
+      configuredCompanyId: connections.companyId,
+      postedCompanyId: postings.companyId,
+      externalId: postings.externalId,
+    })
+    .from(postings)
+    .innerJoin(
+      connections,
+      and(eq(connections.workspaceId, postings.workspaceId), eq(connections.id, postings.connectionId)),
+    )
+    .where(
+      and(
+        eq(postings.workspaceId, workspace.id),
+        eq(postings.sourceId, id),
+        eq(postings.kind, "customer_invoice"),
+        eq(postings.provider, "xero"),
+        eq(postings.state, "posted"),
+        eq(connections.provider, "xero"),
+      ),
+    )
+    .orderBy(desc(postings.createdAt), desc(postings.id));
+  return {
+    payments: await Promise.all(
+      rows.map(async (row) => {
+        const destination = { connection: row.connection, connectionId: row.connectionId };
+        const unavailable = (message: string) => ({ ...destination, state: "unavailable" as const, message });
+        if (row.disabled) return unavailable("This Xero connection is disabled.");
+        if (!row.externalId || row.configuredCompanyId !== row.postedCompanyId)
+          return unavailable("The posted invoice could not be identified on this connection.");
+        try {
+          const adapter = await adapters.resolve({
+            workspaceId: workspace.id,
+            workspaceSlug: workspace.slug,
+            currency: workspace.currency,
+            connectionId: row.connectionId,
+            provider: "xero",
+            companyId: row.postedCompanyId,
+          });
+          if (!adapter?.customerInvoicePayment)
+            return unavailable("Payment status requires a connected Xero organisation.");
+          const payment = await adapter.customerInvoicePayment({
+            externalId: row.externalId,
+            number,
+            currency: document.currency,
+          });
+          return {
+            ...destination,
+            state: "checked" as const,
+            checkedAt: new Date().toISOString(),
+            ...payment,
+          };
+        } catch (error) {
+          if (error instanceof ApiError && error.code === "xero_reconnect_required")
+            return unavailable("Reconnect Xero to check payment status.");
+          if (error instanceof XeroHttpError && error.status === 429)
+            return unavailable("Xero is limiting requests. Try again shortly.");
+          return unavailable(
+            "Could not verify payment status in Xero. Try again or check the invoice in Xero.",
+          );
+        }
+      }),
+    ),
   };
 }
 

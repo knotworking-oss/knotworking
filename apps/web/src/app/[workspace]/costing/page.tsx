@@ -125,6 +125,8 @@ export default async function CostingReportPage({
                       <TableHead className="text-right">Standard</TableHead>
                       <TableHead className="text-right">Variance</TableHead>
                       <TableHead className="text-right">Labour and overhead</TableHead>
+                      <TableHead className="text-right">Work-centre time</TableHead>
+                      <TableHead className="text-right">Total cost</TableHead>
                       <TableHead className="text-right">Waste and adjustments</TableHead>
                       <TableHead className="pr-4 text-right">Status</TableHead>
                     </TableRow>
@@ -167,6 +169,14 @@ export default async function CostingReportPage({
                           </TableCell>
                           <TableCell data-label="Labour and overhead" className="text-right tabular-nums">
                             {p.totals.batches ? formatCost(p.totals.conversion.total, currency) : "—"}
+                          </TableCell>
+                          <TableCell data-label="Work-centre time" className="text-right tabular-nums">
+                            {p.totals.operationCost === undefined
+                              ? "—"
+                              : formatCost(p.totals.operationCost, currency)}
+                          </TableCell>
+                          <TableCell data-label="Total cost" className="text-right tabular-nums">
+                            {p.totals.batches ? formatCost(p.totals.totalCost, currency) : "—"}
                           </TableCell>
                           <TableCell data-label="Waste and adjustments" className="text-right tabular-nums">
                             {"adjustments" in p
@@ -212,6 +222,7 @@ export default async function CostingReportPage({
                       <TableHead className="text-right">Produced</TableHead>
                       <TableHead className="text-right">Yield</TableHead>
                       <TableHead className="text-right">Actual cost</TableHead>
+                      <TableHead className="text-right">Work-centre time</TableHead>
                       <TableHead className="text-right">Per unit</TableHead>
                       <TableHead className="text-right">Standard per unit</TableHead>
                       <TableHead className="text-right">Price</TableHead>
@@ -263,6 +274,9 @@ export default async function CostingReportPage({
                             {formatCost(row.actualCost, currency)}
                             <EstimatedBadge percent={row.estimatedPercent} />
                           </span>
+                        </TableCell>
+                        <TableCell data-label="Work-centre time" className="text-right tabular-nums">
+                          {row.operationCost === undefined ? "—" : formatCost(row.operationCost, currency)}
                         </TableCell>
                         <TableCell data-label="Per unit" className="text-right tabular-nums">
                           {formatUnitCost(row.costPerUnit, row.item.unit, currency)}

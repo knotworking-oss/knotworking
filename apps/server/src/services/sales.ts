@@ -100,7 +100,7 @@ async function recipient(
 async function saleItem(db: Executor, ws: string, id: string) {
   const item = await findItem(db, ws, id);
   if (item.status !== "active" || !isSellableItem(item.type))
-    throw conflict("Choose an active finished, WIP, merchandise or spare part item");
+    throw conflict("Choose an active finished, WIP, merchandise, spare part or service item");
   return item;
 }
 /**
@@ -178,6 +178,7 @@ async function resolveLines(
       itemId: item.id,
       itemCode: item.code,
       itemName: item.name,
+      nonStock: saving.amend && old?.itemId === item.id ? old.nonStock : item.type === "service",
       unit: line.unit,
       baseUnit: itemBaseUnit(item) as "g" | "ml" | "each",
       quantity,
@@ -481,6 +482,7 @@ export async function actOnSalesOrder(
         if (
           item.code !== line.itemCode ||
           item.name !== line.itemName ||
+          (item.type === "service") !== line.nonStock ||
           itemBaseUnit(item) !== line.baseUnit ||
           toBase(line.quantity, line.unit, item, { max: 1_000_000_000 }) !== line.baseQuantity
         )
@@ -684,17 +686,19 @@ export async function getSalesFulfilments(
         .offset(q.offset);
       const [total] = await tx.select({ n: count() }).from(fulfilments).where(where);
       return {
-        lines: row.lines.map((l) => ({
-          id: l.id,
-          baseUnit: l.baseUnit,
-          ordered: l.baseQuantity,
-          shipped: totals.get(l.id)?.shipped ?? 0,
-          returned: totals.get(l.id)?.returned ?? 0,
-          outstanding:
-            row.status === "cancelled"
-              ? 0
-              : roundQuantity(Math.max(0, l.baseQuantity - (totals.get(l.id)?.shipped ?? 0))),
-        })),
+        lines: row.lines
+          .filter((line) => !line.nonStock)
+          .map((l) => ({
+            id: l.id,
+            baseUnit: l.baseUnit,
+            ordered: l.baseQuantity,
+            shipped: totals.get(l.id)?.shipped ?? 0,
+            returned: totals.get(l.id)?.returned ?? 0,
+            outstanding:
+              row.status === "cancelled"
+                ? 0
+                : roundQuantity(Math.max(0, l.baseQuantity - (totals.get(l.id)?.shipped ?? 0))),
+          })),
         total: total!.n,
         ...q,
         links: rows.map((r) => ({
@@ -724,6 +728,7 @@ export async function linkSalesFulfilment(
       throw conflict("Confirm an order before linking deliveries");
     const line = (await orderLines(tx, ws, id)).find((l) => l.id === input.orderLineId);
     if (!line) throw notFound("Order line");
+    if (line.nonStock) throw conflict("Service lines do not take despatch deliveries");
     const [delivery] = await tx
       .select({ line: despatchLines, header: despatches })
       .from(despatchLines)
@@ -822,6 +827,7 @@ export async function salesCommitments(db: Database, ws: string, q: SalesCommitm
     eq(orders.kind, "order"),
     eq(orders.status, "confirmed"),
     isNull(lines.removedAt),
+    eq(lines.nonStock, false),
     gte(lines.dueOn, q.from),
     lte(lines.dueOn, q.to),
   );

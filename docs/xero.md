@@ -37,6 +37,8 @@ The consent flow expires after ten minutes and the callback state is single-use.
 3. Issue a local credit against eligible lines of the original invoice. Verify that the original invoice posted to this same Xero connection. Review the inherited contact, line coding and original Xero invoice ID, then choose whether to allocate the full credit. Leave the allocation box clear to post a credit on account, for example when the original invoice is already paid. If Xero rejects a prepared invoice or credit, for example because the original was paid before an allocated credit was sent, prepare it again with the corrected coding or without allocation. Knotworking replaces the rejected snapshot and keeps it in the posting history.
 4. Xero receives an authorised `ACCRECCREDIT` at `PUT /CreditNotes`, with the local `CreditNoteNumber` and a `Reference` containing the posting UUID and original invoice number. The credit contract has no source URL field. If allocation is selected, the adapter checks the original invoice's outstanding balance and makes a separate `PUT /CreditNotes/{CreditNoteID}/Allocations` with the original Xero invoice ID, exact amount, date and a distinct stable idempotency key. It verifies the issued credit and requested allocation by reading `GET /CreditNotes/{CreditNoteID}`. The credit and its allocation are verified separately. Once the credit is verified it is **Posted**, even if the allocation then fails (for example, the invoice was paid between the balance check and the allocation, a rate limit, or a lost response). The queue shows the allocation as pending. Choose **Allocate to original invoice** to read the credit back and allocate it only if the allocation is not already there; a new allocation uses a new idempotency key. If the invoice was paid or settled another way, finish the credit in Xero and choose **Record as settled** with a note. The queue contains the verified Xero ID and links to the Knotworking credit. See the [Xero Accounting OpenAPI contract](https://github.com/XeroAPI/Xero-OpenAPI/blob/master/xero_accounting.yaml).
 
+On an issued invoice, choose **Check Xero** to see the current invoice status, outstanding amount and payments received for each verified Xero posting. Workspace owners and admins need Invoicing read and Accounting manage access. The check uses the posted invoice ID and verifies the linked organisation. Each successful result shows when it was checked. Disabled connections, reconnection, rate limits and unverified responses show an unavailable message in place of a balance. Payment recording and reconciliation take place in Xero. The check reads the invoice through the existing Xero connection and does not store a second payment ledger. [Xero invoice API](https://developer.xero.com/documentation/api/accounting/invoices)
+
 For **Needs checking**, customer invoices use the contact, date and source URL. Credit notes use the credit number to find a candidate and read it by ID to verify the `Reference`, original invoice, amounts and any requested allocation. Read-back confirms a credit without its allocation; an allocation that was requested is then pending and is settled from the posted credit as above. The recovery action reads only. An ambiguous result or rate limit after a successful write remains **Needs checking**.
 
 ## Reconnect, disconnect and recover an interrupted posting
@@ -63,6 +65,18 @@ TEST_POSTGRES_URL=postgres://… pnpm --filter @knotworking/server exec vitest r
 ```
 
 The same fake transport covers partial shipments, signed-off billable hours, sales and credit read-back, credit allocation (including a failed or lost allocation that is allocated again or recorded as settled), duplicate preparation, revenue account and tax rate checks at preparation, re-preparing a rejected invoice or credit, rejected tax rates, deferred and interrupted sends, and local PDF output with the Xero connection disabled.
+
+The synthetic acceptance scenarios check these GBP amounts in the posting receipts and fake ledger:
+
+| Scenario                                  |    Net |   Tax |  Gross | Reviewed codes    |
+| ----------------------------------------- | -----: | ----: | -----: | ----------------- |
+| Stocked ingredient purchase               |  20.00 |  4.00 |  24.00 | `7500` / `INPUT2` |
+| Non-stock equipment service purchase      |  20.00 |  4.00 |  24.00 | `7500` / `INPUT2` |
+| Partial shipment invoice                  |  50.00 | 10.00 |  60.00 | `200` / `OUTPUT2` |
+| Credit for the partial shipment           |  50.00 | 10.00 |  60.00 | `200` / `OUTPUT2` |
+| Invoice for 91 signed-off service minutes | 151.67 | 30.33 | 182.00 | `200` / `OUTPUT2` |
+
+The scenarios check the mapped contact, provider document IDs and invoice source URLs. After a simulated lost bill response, a mismatched total leaves the posting uncertain. Correct read-back reconciles the original bill and records its ID in the posting history. The service invoice and the partial shipment credit allocation also recover after a lost response without a second write. The credit carries the posting reference and its allocation identifies the original Xero invoice.
 
 ## Demo Company acceptance evidence
 

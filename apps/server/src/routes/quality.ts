@@ -4,6 +4,8 @@ import {
   auditProgrammeUpdateSchema,
   complaintTrendsQuerySchema,
   hasModuleLevel,
+  despatchImpactQuerySchema,
+  despatchLotParamSchema,
   recallPrefillQuerySchema,
   salesVolumeListQuerySchema,
   salesVolumeSchema,
@@ -69,6 +71,7 @@ import {
   supplierQualityStanding,
   updateAuditProgramme,
 } from "../services/quality-extras";
+import { despatchImpact } from "../services/ports/despatch";
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
@@ -121,6 +124,24 @@ export const qualityRoutes = new Hono<WorkspaceEnv>()
   .use("/quality/trends", requireModuleLevel("items", "read"))
   .use("/quality/sales-volumes", requireModuleLevel("items", "read"))
   .use("/quality/suppliers/*", requireModuleLevel("items", "read"))
+  .get(
+    "/quality/recall-impact/:lotId",
+    requireModuleLevel("stock", "read"),
+    requireModuleLevel("production", "read"),
+    requireModuleLevel("despatch", "read"),
+    validate("param", despatchLotParamSchema),
+    validate("query", despatchImpactQuerySchema),
+    async (c) =>
+      c.json(
+        await despatchImpact(
+          c.var.db,
+          c.var.workspace.id,
+          c.req.valid("param").lotId,
+          c.req.valid("query"),
+          true,
+        ),
+      ),
+  )
   .get("/quality/summary", async (c) => {
     const summary = await qualitySummary(c.var.db, c.var.workspace.id);
     return c.json({ ...summary, recallTest: canRead(c, "stock") ? summary.recallTest : null });

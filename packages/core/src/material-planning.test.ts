@@ -36,7 +36,7 @@ describe("sales-driven material planning", () => {
     lines: [{ itemId: component, quantity }],
   });
 
-  it("consumes outstanding sales once by linked customer, item and ISO week", () => {
+  it("consumes committed sales once by linked customer, item and ISO week", () => {
     const customerId = "01234567-89ab-cdef-0123-456789abcdef";
     const link = `sales-customer:${customerId}`;
     const forecast = (id: string, externalRef: string, itemId = "cake", periodStart = today) => ({
@@ -48,8 +48,8 @@ describe("sales-driven material planning", () => {
     });
     const result = consumeMaterialForecasts(
       [
-        { ...need("cake", "2026-12-02", 10), customerId },
-        { ...need("cake", "2026-12-09", 4), customerId: "other" },
+        { ...need("cake", "2026-12-02", 0), forecastQuantity: 10, customerId },
+        { ...need("cake", "2026-12-09", 4), forecastQuantity: 4, customerId: "other" },
       ],
       [
         forecast("a", link),
@@ -66,6 +66,20 @@ describe("sales-driven material planning", () => {
       [0, 8, "no_matching_commitment"],
       [0, 8, "no_matching_commitment"],
     ]);
+  });
+
+  it("reserves in-date stock for sales and keeps expired best-before stock available to production", () => {
+    const date = "2026-12-02";
+    const expired = { quantity: 2, lastUsableOn: null, lastDespatchableOn: today };
+    const inDate = { quantity: 1, lastUsableOn: null, lastDespatchableOn: date };
+    const [row] = buildMaterialPlan({
+      today,
+      items: [{ ...item("cake", 3), freeLots: [expired, inDate] }],
+      needs: [{ ...need("cake", date, 1), source: "batch" }, need("cake", date, 2)],
+      recipes: [],
+      supply: [],
+    });
+    expect(row?.periods[0]).toMatchObject({ fromStock: 2, shortage: 1 });
   });
 
   it("nets shared components in date order and cascades lead days", () => {

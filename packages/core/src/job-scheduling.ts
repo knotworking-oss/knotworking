@@ -204,7 +204,13 @@ export function planJobSchedule(
       const tooEarly =
         dependency &&
         (date <= dependency.day || (windows(card, date)[0]?.start ?? -Infinity) < dependency.end);
-      if (date >= range.from && date <= range.to && (blocked || tooEarly)) {
+      if (date < card.plannedOn) {
+        issues.push({
+          ...assignment(card, date),
+          existing: true,
+          reason: "Existing assignment is before the batch's planned date.",
+        });
+      } else if (date >= range.from && date <= range.to && (blocked || tooEarly)) {
         issues.push({
           ...assignment(card, date),
           existing: true,

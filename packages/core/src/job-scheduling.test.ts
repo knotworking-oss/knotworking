@@ -27,6 +27,24 @@ const card = (id: string, fields: Partial<Card> = {}): Card => ({
 const days = (plan: ReturnType<typeof planJobSchedule>) => plan.proposals.map((p) => [p.id, p.day]);
 
 describe("job schedule", () => {
+  it("flags an existing date before the batch plan and keeps successors blocked", () => {
+    const plan = planJobSchedule(
+      range,
+      [
+        card("cut", { batchId: "batch", plannedOn: tuesday, scheduledOn: monday }),
+        card("weld", { batchId: "batch", plannedOn: tuesday, position: 2 }),
+      ],
+      [centre],
+      [],
+      workingCalendar([]),
+    );
+    expect(plan.proposals).toEqual([]);
+    expect(plan.issues).toMatchObject([
+      { id: "cut", existing: true, reason: expect.stringContaining("before the batch") },
+      { id: "weld", existing: false, reason: expect.stringContaining("Waiting for cut") },
+    ]);
+  });
+
   it("keeps assignments, checks individual stations, and sequences a batch across days off", () => {
     const plan = planJobSchedule(
       range,

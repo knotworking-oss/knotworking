@@ -69,8 +69,9 @@ export async function getMaterialPlan(db: Database, workspaceId: string, query: 
         getPlanningProduction(tx, workspaceId, today, to),
         getPlanningRecipes(tx, workspaceId),
       ]);
+      const forecastItems = new Set(forecasts.map((line) => line.itemId));
       const relevantItems = new Set([
-        ...forecasts.map((line) => line.itemId),
+        ...forecastItems,
         ...commitments.flatMap((line) => (line.itemId && line.outstanding > 0 ? [line.itemId] : [])),
         ...production.requirements.map((row) => row.itemId),
       ]);
@@ -103,7 +104,11 @@ export async function getMaterialPlan(db: Database, workspaceId: string, query: 
       const warnings: string[] = [];
       const sales: PlanningSale[] = [];
       for (const line of commitments) {
-        if (line.outstanding <= 0) continue;
+        if (
+          line.outstanding <= 0 &&
+          (!line.itemId || !forecastItems.has(line.itemId) || line.forecastQuantity <= 0)
+        )
+          continue;
         const item = line.itemId ? itemById.get(line.itemId) : undefined;
         if (!item || !line.dueOn || line.baseUnit !== itemBaseUnit(item)) {
           warnings.push(`Sales line ${line.reference} / ${line.itemCode} needs a valid item, date and unit.`);
@@ -113,6 +118,7 @@ export async function getMaterialPlan(db: Database, workspaceId: string, query: 
           itemId: item.id,
           date: line.dueOn,
           quantity: line.outstanding,
+          forecastQuantity: line.forecastQuantity,
           customerId: line.customerId,
           reference: line.reference,
         });
@@ -208,6 +214,7 @@ export async function getMaterialPlan(db: Database, workspaceId: string, query: 
           freeLots: (freeByItem.get(item.id) ?? []).map((lot) => ({
             quantity: lot.quantity,
             lastUsableOn: lot.expiryType === "use_by" ? lot.expiresOn : null,
+            lastDespatchableOn: lot.expiresOn,
           })),
         })),
         needs,

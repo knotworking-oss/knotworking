@@ -819,12 +819,14 @@ export async function unlinkSalesFulfilment(
   );
 }
 
-function commitmentFilter(ws: string, to: string, from?: string) {
+function commitmentFilter(ws: string, to: string, from?: string, includeCancelled = false) {
   return and(
     eq(lines.workspaceId, ws),
     eq(orders.workspaceId, ws),
     eq(orders.kind, "order"),
-    eq(orders.status, "confirmed"),
+    includeCancelled
+      ? or(eq(orders.status, "confirmed"), and(eq(orders.status, "cancelled"), isNotNull(orders.confirmedAt)))
+      : eq(orders.status, "confirmed"),
     isNull(lines.removedAt),
     eq(lines.nonStock, false),
     from ? gte(lines.dueOn, from) : undefined,
@@ -843,25 +845,30 @@ const commitmentRows = (db: Executor, where: ReturnType<typeof commitmentFilter>
 async function projectCommitments(db: Executor, ws: string, rows: { line: Line; order: Order }[]) {
   if (!rows.length) return [];
   const { totals } = await fulfilmentTotals(db, ws, [...new Set(rows.map((r) => r.order.id))]);
-  return rows.map(({ line, order }) => ({
-    orderId: order.id,
-    reference: order.reference,
-    lineId: line.id,
-    customerId: order.customerId,
-    customerName: order.recipient.name,
-    itemId: line.itemId,
-    itemCode: line.itemCode,
-    itemName: line.itemName,
-    dueOn: line.dueOn,
-    baseUnit: line.baseUnit,
-    ordered: line.baseQuantity,
-    outstanding: roundQuantity(Math.max(0, line.baseQuantity - (totals.get(line.id)?.shipped ?? 0))),
-  }));
+  return rows.map(({ line, order }) => {
+    const shipped = totals.get(line.id)?.shipped ?? 0;
+    const cancelled = order.status === "cancelled";
+    return {
+      orderId: order.id,
+      reference: order.reference,
+      lineId: line.id,
+      customerId: order.customerId,
+      customerName: order.recipient.name,
+      itemId: line.itemId,
+      itemCode: line.itemCode,
+      itemName: line.itemName,
+      dueOn: line.dueOn,
+      baseUnit: line.baseUnit,
+      ordered: line.baseQuantity,
+      outstanding: cancelled ? 0 : roundQuantity(Math.max(0, line.baseQuantity - shipped)),
+      forecastQuantity: cancelled ? shipped : line.baseQuantity,
+    };
+  });
 }
 
 /** Includes overdue quantities and shares the public Sales commitment calculation. */
 export async function planningSalesCommitments(db: Executor, ws: string, through: string) {
-  return projectCommitments(db, ws, await commitmentRows(db, commitmentFilter(ws, through)));
+  return projectCommitments(db, ws, await commitmentRows(db, commitmentFilter(ws, through, undefined, true)));
 }
 
 /** The Sales endpoint returns commitments without forecast adjustments. */
@@ -878,7 +885,7 @@ export async function salesCommitments(db: Database, ws: string, q: SalesCommitm
       return {
         basis: "confirmed_sales_orders_only" as const,
         forecastIncluded: false as const,
-        lines: await projectCommitments(tx, ws, rows),
+        lines: (await projectCommitments(tx, ws, rows)).map(({ forecastQuantity: _, ...line }) => line),
         total: total!.n,
         ...q,
       };

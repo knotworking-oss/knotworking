@@ -32,17 +32,17 @@ export interface PlanningForecast {
   externalRef: string | null;
 }
 
-export type PlanningSale = Omit<MaterialNeed, "source"> & { customerId: string };
+export type PlanningSale = Omit<MaterialNeed, "source"> & { customerId: string; forecastQuantity: number };
 
 export function consumeMaterialForecasts(
   sales: readonly PlanningSale[],
   forecasts: readonly PlanningForecast[],
 ) {
   const key = (itemId: string, customerId: string, week: string) => `${itemId}/${customerId}/${week}`;
-  const outstanding = new Map<string, number>();
+  const commitments = new Map<string, number>();
   for (const sale of sales) {
     const k = key(sale.itemId, sale.customerId, weekStart(sale.date));
-    outstanding.set(k, roundQuantity((outstanding.get(k) ?? 0) + sale.quantity));
+    commitments.set(k, roundQuantity((commitments.get(k) ?? 0) + sale.forecastQuantity));
   }
 
   return [...forecasts]
@@ -52,9 +52,9 @@ export function consumeMaterialForecasts(
         .exec(forecast.externalRef ?? "")?.[1]
         ?.toLowerCase();
       const k = customerId ? key(forecast.itemId, customerId, forecast.periodStart) : null;
-      const available = k ? (outstanding.get(k) ?? 0) : 0;
+      const available = k ? (commitments.get(k) ?? 0) : 0;
       const consumed = Math.min(available, forecast.quantity);
-      if (k) outstanding.set(k, roundQuantity(available - consumed));
+      if (k) commitments.set(k, roundQuantity(available - consumed));
       return {
         id: forecast.id,
         itemId: forecast.itemId,
@@ -93,8 +93,10 @@ interface PlanningItem {
   active: boolean;
   conventionallyMade: boolean;
   onHand: number;
-  freeLots: { quantity: number; lastUsableOn: string | null }[];
+  freeLots: { quantity: number; lastUsableOn: string | null; lastDespatchableOn?: string | null }[];
 }
+
+const needsDespatchableStock = (need: MaterialNeed) => need.source === "sales" || need.source === "forecast";
 
 interface Proposal {
   action: "buy" | "make" | "review";
@@ -191,7 +193,11 @@ export function buildMaterialPlan(input: {
     const itemNeeds = needs.get(id);
     if (!itemNeeds?.length) continue;
     const lots = [...item.freeLots]
-      .sort((a, b) => (a.lastUsableOn ?? "9999").localeCompare(b.lastUsableOn ?? "9999"))
+      .sort((a, b) =>
+        (a.lastDespatchableOn ?? a.lastUsableOn ?? "9999").localeCompare(
+          b.lastDespatchableOn ?? b.lastUsableOn ?? "9999",
+        ),
+      )
       .map((lot) => ({ ...lot }));
     const free = roundQuantity(lots.reduce((sum, lot) => sum + lot.quantity, 0));
     const held = roundQuantity(Math.max(0, item.onHand - free));
@@ -213,18 +219,43 @@ export function buildMaterialPlan(input: {
     for (const date of [...byDate.keys()].sort()) {
       const sources = byDate.get(date)!;
       const required = roundQuantity(sources.reduce((sum, need) => sum + need.quantity, 0));
-      let quantity = required;
       while (nextReceipt < incoming.length && incoming[nextReceipt]!.date! <= date) {
         const receipt = incoming[nextReceipt++]!;
         receiptsRemaining = roundQuantity(receiptsRemaining + receipt.quantity);
       }
-      for (const lot of lots) {
-        if (quantity <= 0) break;
-        if (lot.lastUsableOn && lot.lastUsableOn < date) continue;
-        const used = Math.min(quantity, lot.quantity);
-        quantity = roundQuantity(quantity - used);
-        lot.quantity = roundQuantity(lot.quantity - used);
-      }
+      // Give demand that must despatch stock first claim on lots it can still ship.
+      let nextLot = 0;
+      let despatch = true;
+      const unmet = [...sources]
+        .sort(
+          (a, b) =>
+            Number(needsDespatchableStock(b)) - Number(needsDespatchableStock(a)) ||
+            a.date.localeCompare(b.date),
+        )
+        .map((source) => {
+          const requiresDespatch = needsDespatchableStock(source);
+          if (despatch !== requiresDespatch) {
+            despatch = requiresDespatch;
+            nextLot = 0;
+          }
+          let quantity = source.quantity;
+          while (quantity > 0 && nextLot < lots.length) {
+            const lot = lots[nextLot]!;
+            if (
+              !lot.quantity ||
+              (lot.lastUsableOn && lot.lastUsableOn < date) ||
+              (despatch && lot.lastDespatchableOn && lot.lastDespatchableOn < date)
+            ) {
+              nextLot++;
+              continue;
+            }
+            const used = Math.min(quantity, lot.quantity);
+            quantity = roundQuantity(quantity - used);
+            lot.quantity = roundQuantity(lot.quantity - used);
+          }
+          return { date: source.date, quantity };
+        });
+      const quantity = roundQuantity(unmet.reduce((sum, source) => sum + source.quantity, 0));
       const fromStock = roundQuantity(required - quantity);
       const fromSupply = Math.min(quantity, receiptsRemaining);
       receiptsRemaining = roundQuantity(receiptsRemaining - fromSupply);
@@ -234,9 +265,9 @@ export function buildMaterialPlan(input: {
       let proposal: Proposal | null = null;
       if (shortage > 0) {
         // Today's bucket includes backlog. Give its oldest requirements first claim on cover.
-        let covered = roundQuantity(required - shortage);
+        let covered = roundQuantity(fromSupply + fromProposedSurplus);
         let needBy = date;
-        for (const source of [...sources].sort((a, b) => a.date.localeCompare(b.date))) {
+        for (const source of unmet.sort((a, b) => a.date.localeCompare(b.date))) {
           covered = roundQuantity(covered - source.quantity);
           if (covered < 0) {
             needBy = source.date;

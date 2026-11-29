@@ -1,5 +1,6 @@
 import { addWeeks, DEFAULT_TIME_ZONE, newId, todayInZone, weekStart } from "@knotworking/core";
 import { expect, it } from "vitest";
+import { prepareDespatch } from "./despatch-test-helpers";
 import { makeApp, signIn } from "./test-utils";
 
 it("projects outstanding sales, forecast consumption and time-phased net materials without writing orders or batches", async () => {
@@ -41,7 +42,7 @@ it("projects outstanding sales, forecast consumption and time-phased net materia
         201,
       );
     const sale = await order(15);
-    await call("POST", `/sales/orders/${sale.id}/confirm`, {
+    let confirmed = await call("POST", `/sales/orders/${sale.id}/confirm`, {
       commandId: newId(),
       expectedRevision: sale.revision,
       reason: "Confirmed by sales",
@@ -154,6 +155,88 @@ it("projects outstanding sales, forecast consumption and time-phased net materia
     expect(await call("GET", path)).toEqual(plan);
     expect(await call("GET", "/production/batches")).toEqual(batchesBefore);
     expect(await call("GET", "/purchasing/orders")).toEqual(ordersBefore);
+
+    const shippedLot = await call(
+      "POST",
+      "/stock/receipts",
+      {
+        itemId: cake,
+        locationId: location.id,
+        lotCode: "MRP-CAKE-LOT",
+        quantity: 17,
+        unit: "each",
+        receivedOn: today,
+        expiresOn: today,
+        expiryType: "best_before",
+        reason: "Forecast regression fixture",
+      },
+      201,
+    );
+    const cakeFrom = (snapshot: typeof plan) =>
+      snapshot.rows.find((entry: { itemId: string }) => entry.itemId === cake);
+    expect(cakeFrom(await call("GET", path)).periods[0]).toMatchObject({ fromStock: 0, shortage: 8 });
+    const ship = async (salesOrder: typeof sale, quantity: number) => {
+      const despatch = await call(
+        "POST",
+        "/despatch",
+        {
+          customerId: customer.id,
+          despatchedOn: today,
+          lines: [{ lotId: shippedLot.id, locationId: location.id, quantity, unit: "each" }],
+        },
+        201,
+      );
+      const ready = await prepareDespatch(
+        (method, path, json) => ctx.req(`/v1/workspaces/acme${path}`, { method, json, cookie: ada }),
+        despatch.id,
+      );
+      expect(ready.error).toBeUndefined();
+      await call("POST", `/despatch/${despatch.id}/confirm`, {
+        commandId: newId(),
+        expectedUpdatedAt: ready.stamp,
+      });
+      return call("POST", `/sales/orders/${salesOrder.id}/fulfilments`, {
+        commandId: newId(),
+        expectedRevision: salesOrder.revision,
+        orderLineId: salesOrder.lines[0].id,
+        despatchLineId: despatch.lines[0].id,
+        reason: "Matched against the forecast order",
+      });
+    };
+    confirmed = await ship({ ...sale, revision: confirmed.revision }, 4);
+    const partial = await call("GET", path);
+    expect(partial.forecasts).toEqual(expect.arrayContaining([expect.objectContaining({ consumed: 15 })]));
+    expect(cakeFrom(partial).periods[0]).toMatchObject({
+      shortage: 4,
+      sources: expect.arrayContaining([expect.objectContaining({ source: "sales", quantity: 11 })]),
+    });
+    await ship({ ...sale, revision: confirmed.revision }, 11);
+    const full = await call("GET", path);
+    expect(full.forecasts).toEqual(expect.arrayContaining([expect.objectContaining({ consumed: 15 })]));
+    expect(cakeFrom(full).periods[0].sources.map((source: { source: string }) => source.source)).toEqual([
+      "forecast",
+      "forecast",
+    ]);
+
+    const cancelled = await order(6);
+    const beforeCancellation = await call("POST", `/sales/orders/${cancelled.id}/confirm`, {
+      commandId: newId(),
+      expectedRevision: cancelled.revision,
+      reason: "Confirmed by sales",
+    });
+    const shippedBeforeCancel = await ship({ ...cancelled, revision: beforeCancellation.revision }, 2);
+    await call("POST", `/sales/orders/${cancelled.id}/cancel`, {
+      commandId: newId(),
+      expectedRevision: shippedBeforeCancel.revision,
+      reason: "Cancel unshipped balance",
+    });
+    const afterCancellation = await call("GET", path);
+    expect(afterCancellation.forecasts).toEqual(
+      expect.arrayContaining([expect.objectContaining({ consumed: 17, remaining: 1 })]),
+    );
+    expect(
+      cakeFrom(afterCancellation).periods[0].sources.map((source: { source: string }) => source.source),
+    ).toEqual(["forecast", "forecast"]);
 
     const { members } = await call("GET", "/members");
     const member = members.find((entry: { email: string }) => entry.email === "marcus@knotworking.dev");

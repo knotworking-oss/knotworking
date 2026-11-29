@@ -300,8 +300,7 @@ export default async function MaterialsPage({
                         {formatAmount(stockAmount(line.consumed, line.item))} consumed,{" "}
                         {formatAmount(stockAmount(line.remaining, line.item))} remaining
                         {line.reason === "no_stable_customer_reference" && " · no sales customer ID"}
-                        {line.reason === "no_matching_commitment" &&
-                          " · no matching outstanding sales quantity"}
+                        {line.reason === "no_matching_commitment" && " · no matching sales quantity"}
                       </li>
                     ))}
                   </ul>

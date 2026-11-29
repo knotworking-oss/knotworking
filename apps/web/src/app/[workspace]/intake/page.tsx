@@ -1,5 +1,5 @@
 import { getBootstrap, getIntakeForms, getIntakeTriage, getTaskCustomFields, requireModule } from "@/lib/api";
-import { z } from "zod";
+import { intakeQueueSchema } from "@knotworking/core";
 import { IntakeView } from "./intake-view";
 
 export default async function IntakePage({
@@ -23,7 +23,7 @@ export default async function IntakePage({
     teamId
       ? getIntakeTriage(workspace, {
           teamId,
-          before: z.uuid().safeParse(before).data,
+          before: intakeQueueSchema.shape.before.safeParse(before).data,
           snoozed: snoozed === "true" ? "true" : undefined,
         })
       : { items: [], nextCursor: null },

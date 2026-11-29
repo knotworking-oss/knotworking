@@ -191,7 +191,7 @@ async function resolveLines(
   }
   return resolved;
 }
-async function snapshot(db: Executor, ws: string, id: string) {
+export async function salesSnapshot(db: Executor, ws: string, id: string) {
   const row = await findSalesOrder(db, ws, id);
   const digits = currencyDigits(row.currency);
   const [converted] =
@@ -229,7 +229,7 @@ async function record(
   action: string,
   reason: string,
 ) {
-  const result = await snapshot(tx, ws, id);
+  const result = await salesSnapshot(tx, ws, id);
   await tx.insert(events).values({
     workspaceId: ws,
     orderId: id,
@@ -268,7 +268,7 @@ export async function createSalesOrder(db: Database, ws: string, actor: string, 
 }
 
 /** All amounts in the original base unit. A real return does not silently create a replacement order. */
-async function fulfilmentTotals(db: Executor, ws: string, orderIds: string[]) {
+export async function fulfilmentTotals(db: Executor, ws: string, orderIds: string[]) {
   const rows = await db
     .select({
       lineId: fulfilments.orderLineId,
@@ -469,7 +469,7 @@ export async function actOnSalesOrder(
     } else if (row.status !== "draft" || row.kind !== (action === "issue" ? "quote" : "order"))
       throw conflict("The document is not in a valid state for this action");
     if (action !== "cancel" && action !== "convert") {
-      const doc = await snapshot(tx, ws, id);
+      const doc = await salesSnapshot(tx, ws, id);
       const dest = await recipient(tx, ws, { ...doc, lines: [] });
       if (
         Object.entries(dest).some(
@@ -566,7 +566,7 @@ export async function listSalesOrders(db: Database, ws: string, q: SalesListQuer
   return { orders: rows.map(publicRow), total: total!.n, limit: q.limit, offset: q.offset };
 }
 export async function getSalesOrder(db: Database, ws: string, id: string) {
-  return db.transaction(async (tx) => snapshot(tx, ws, id), {
+  return db.transaction(async (tx) => salesSnapshot(tx, ws, id), {
     isolationLevel: "repeatable read",
     accessMode: "read only",
   });
@@ -672,7 +672,7 @@ export async function getSalesFulfilments(
 ) {
   return db.transaction(
     async (tx) => {
-      const row = await snapshot(tx, ws, id);
+      const row = await salesSnapshot(tx, ws, id);
       const { totals } = await fulfilmentTotals(tx, ws, [id]);
       const where = and(eq(fulfilments.workspaceId, ws), eq(fulfilments.orderId, id));
       const rows = await tx

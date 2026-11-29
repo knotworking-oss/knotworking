@@ -47,6 +47,7 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/sops(\/|$)/, "sops"],
   // Stock: locations, lots and the movement ledger.
   [/^\/stock(\/|$)/, "stock"],
+  [/^\/customer-links(\/|$)/, "platform"], // Checks the target module per link kind.
   [/^\/customers(\/|$)/, "customers"],
   [/^\/invoicing(\/|$)/, "invoicing"],
   [/^\/despatch(\/|$)/, "despatch"],

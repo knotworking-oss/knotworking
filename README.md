@@ -115,6 +115,7 @@ docs/           Architecture, data model and design system guides
 - [Workforce delivery](docs/workforce.md) — leave/absence, rotas and agency workers, competence-based staffing checks and privacy boundaries
 - [Xero adapter](docs/xero.md) — purchase-invoice HTTP implementation, tests and live-acceptance limits
 - [Accounting integrations](docs/accounting.md) — shared posting foundation, optional provider adapters and contribution guide
+- [Customer self-service links](docs/customer-access.md) — share issued quotes and invoices or provide customer-visible delivery status
 - [Modules](docs/modules.md) — switching modules on per environment, per-member access, and the contract for new modules
 - [Data model](docs/data-model.md) — entities and the conventions that make them sync-friendly
 - [Self-hosting](docs/self-hosting.md) — Docker Compose on a local server or cloud VM, HTTPS, backups, managing access

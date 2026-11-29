@@ -71,6 +71,7 @@ import { npdRoutes } from "./routes/npd";
 import { defenceRoutes } from "./routes/defence";
 import { concernRoutes, governanceRoutes } from "./routes/governance";
 import { purchaseRequestRoutes } from "./routes/purchase-requests";
+import { publicCustomerLinkRoutes, staffCustomerLinkRoutes } from "./routes/customer-links";
 import { clientServicesRoutes } from "./routes/client-services";
 import { crmRoutes } from "./routes/crm";
 import { assetRoutes } from "./routes/assets";
@@ -322,6 +323,7 @@ export function createApp({
     .route("/v1/public", publicRoutes)
     .route("/v1/public", kioskPairRoutes)
     .route("/v1/public", attachmentLinkRoutes)
+    .route("/v1/public", publicCustomerLinkRoutes)
     .route("/v1/kiosk", kioskRoutes)
     .get("/v1/me", async (c) =>
       c.json({ user: c.var.user, workspaces: await listMyWorkspaces(c.var.db, c.var.user.id) }),
@@ -382,6 +384,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", concernRoutes)
     .route("/v1/workspaces/:slug", purchaseRequestRoutes)
     .route("/v1/workspaces/:slug", clientServicesRoutes)
+    .route("/v1/workspaces/:slug", staffCustomerLinkRoutes)
     .route("/v1/workspaces/:slug", crmRoutes)
     .route("/v1/workspaces/:slug", assistantRoutes)
     .route("/v1/workspaces/:slug", biRoutes)

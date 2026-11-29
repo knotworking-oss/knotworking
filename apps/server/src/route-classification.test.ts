@@ -265,6 +265,12 @@ const ROUTES: Record<string, Classification> = {
   "POST /v1/public/kiosk/pair": "public",
   // A signed attachment download link: the signature is the credential (re-checked against the person's access).
   "GET /v1/public/attachment-links/:token": "public",
+  "GET /v1/public/customer-links/view": "public",
+  "GET /v1/public/customer-links/pdf": "public",
+  "POST /v1/public/customer-links/accept": "public",
+  "GET /v1/workspaces/:slug/customer-links/:kind/:recordId": "token-forbidden",
+  "POST /v1/workspaces/:slug/customer-links/:kind/:recordId": "token-forbidden",
+  "DELETE /v1/workspaces/:slug/customer-links/:kind/:recordId/:linkId": "token-forbidden",
 
   // The attendance kiosk (routes/kiosk.ts).
   "GET /v1/kiosk/session": "device",

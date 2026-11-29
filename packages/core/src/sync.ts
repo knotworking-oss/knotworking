@@ -60,6 +60,8 @@ export const syncEntityTypes = [
   "custom_field_definition",
   "custom_field_value",
   "task_view",
+  "cycle",
+  "cycle_settings",
   "task_follower",
   "document",
   "comment",

@@ -596,3 +596,7 @@ Read `intake_forms` and `intake_triage` through `find_records` when the credenti
 `list_initiatives` lists initiatives with their parent and linked project IDs. In catalogue mode,
 use `find_records` with the `initiatives` resource. The token must be able to read both Roadmap and
 its Tasks dependency.
+
+### Cycles
+
+With Tasks and Cycles read access, `list_cycle_reports` returns paginated planned and completed estimates, daily burndown and comparable velocity for a team's cycles.

@@ -179,6 +179,7 @@ describe("member module access", () => {
       invoicing: "manage",
       automation: "manage",
       intake: "manage",
+      cycles: "manage",
       roadmap: "manage",
     });
     // New modules are opt-in: members have nothing until an admin grants it.
@@ -243,6 +244,7 @@ describe("member module access", () => {
       "automation",
       "intake",
       "roadmap",
+      "cycles",
     ]);
     const row = list.members.find((m: { userId: string }) => m.userId === member.userId);
     expect(row.access.docs).toEqual({ grant: null, effective: "write" });
@@ -461,6 +463,7 @@ describe("member module access", () => {
       automation: "none",
       intake: "none",
       roadmap: "none",
+      cycles: "none",
     });
     const headers = { authorization: `Bearer ${docsOnly}`, origin: "" };
     expect((await ctx.req("/v1/workspaces/acme/documents", { headers })).status).toBe(200);

@@ -23,6 +23,7 @@ import {
   type Database,
   type Transaction,
 } from "@knotworking/db";
+import { cycleTeamChanges, cycleTeamEnabled } from "./cycles";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { relationChangesForTeamVisibility } from "./task-relations";
@@ -214,6 +215,9 @@ export async function updateTeam(
         ? { entity: "team", entityId: teamId, action: "delete" }
         : { entity: "team", entityId: teamId, action: "upsert", data: team },
     ];
+    if (cycleTeamEnabled(current) !== cycleTeamEnabled(team!)) {
+      changes.push(...(await cycleTeamChanges(tx, workspaceId, teamId, cycleTeamEnabled(team!))));
+    }
     // Task lists hide tasks of archived teams, so the log must follow: archiving
     // deletes the team's live tasks for clients, restoring re-sends them (also for
     // clients that loaded while the team was archived and never saw them).

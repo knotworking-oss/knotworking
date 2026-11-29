@@ -46,6 +46,9 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/public/intake/:slug/:formId": "public",
   "POST /v1/public/intake/:slug/:formId": "public",
   "POST /v1/public/intake/:slug/:formId/email": "relay",
+  "GET /v1/workspaces/:slug/cycles/:teamId/reports": "token-ok",
+  "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "token-forbidden",
+  "PATCH /v1/workspaces/:slug/cycles/:teamId/tasks/:taskId": "token-forbidden",
   "GET /v1/workspaces/:slug/automation/pipelines": "token-ok",
   "GET /v1/workspaces/:slug/automation/pipeline-options": "token-ok",
   "GET /v1/workspaces/:slug/automation/runs/:id": "token-ok",
@@ -1190,6 +1193,8 @@ const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
  * `forbidTokens` route fails the accounting test until it is listed here or made a token action.
  */
 const PERSON_ONLY_ROUTES: Record<string, string> = {
+  "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "Configure team cycle cadence and estimates",
+  "PATCH /v1/workspaces/:slug/cycles/:teamId/tasks/:taskId": "Plan tasks into cycles",
   "POST /v1/workspaces/:slug/automation/pipelines": "Manage and run automation pipelines",
   "PUT /v1/workspaces/:slug/automation/pipelines/:id": "Manage and run automation pipelines",
   "DELETE /v1/workspaces/:slug/automation/pipelines/:id": "Manage and run automation pipelines",

@@ -13,6 +13,7 @@ import type { ModuleId } from "@knotworking/core";
 const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/intake(\/|$)/, "intake"],
   [/^\/roadmap(\/|$)/, "roadmap"],
+  [/^\/cycles(\/|$)/, "cycles"],
   [/^\/automation(\/|$)/, "automation"],
   [/^\/accounting(\/|$)/, "accounting"],
   // Dashboards: the catalogue and queries. Each query also checks the modules its dataset reads.

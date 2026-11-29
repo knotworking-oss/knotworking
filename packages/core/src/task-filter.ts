@@ -13,7 +13,15 @@ const instant = z.iso.datetime({ offset: true }).refine((date) => {
 const leafSchema = z.union([
   z.strictObject({ field: z.enum(["teamId", "stateId", "labelId"]), op: equality, value: id }),
   z.strictObject({
-    field: z.enum(["assigneeId", "creatorId", "projectId", "parentId", "milestoneId", "sectionId"]),
+    field: z.enum([
+      "assigneeId",
+      "creatorId",
+      "projectId",
+      "parentId",
+      "milestoneId",
+      "sectionId",
+      "cycleId",
+    ]),
     op: equality,
     value: id.nullable(),
   }),
@@ -106,6 +114,17 @@ export function evaluateTaskFilter<T>(
   return evaluate.condition(expression);
 }
 
+export function usesCycleFilter(filter?: TaskFilter | null) {
+  return (
+    !!filter &&
+    evaluateTaskFilter(filter.expression, {
+      and: (parts: boolean[]) => parts.some(Boolean),
+      or: (parts: boolean[]) => parts.some(Boolean),
+      condition: ({ field }) => field === "cycleId",
+    })
+  );
+}
+
 type Scalar = string | number | boolean | null;
 
 function matchesTaskFilter(
@@ -151,6 +170,7 @@ export interface TaskFilterRow {
   projectId: string | null;
   milestoneId?: string | null;
   sectionId?: string | null;
+  cycleId?: string | null;
   parentId: string | null;
   priority: number;
   labelIds: readonly string[];

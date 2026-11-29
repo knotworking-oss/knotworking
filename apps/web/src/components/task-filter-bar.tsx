@@ -22,6 +22,7 @@ const fieldNames = {
   labelId: "Label",
   milestoneId: "Milestone",
   sectionId: "Section",
+  cycleId: "Cycle",
   dueDate: "Due on or before",
 } as const;
 type Field = keyof typeof fieldNames;
@@ -67,23 +68,29 @@ export function TaskFilterControls({
   actions?: ReactNode;
   embedded?: boolean;
 }) {
-  const { idx } = useWorkspace();
+  const { idx, can } = useWorkspace();
+  const cycleOptions = (idx.boot.cycles ?? []).map((cycle) => ({
+    id: cycle.id,
+    name: `${idx.teams.get(cycle.teamId)?.name ?? "Team"} · ${cycle.name}`,
+  }));
   const [field, setField] = useState<Field>("stateType");
   const [value, setValue] = useState("");
   const [error, setError] = useState<string>();
   const conditions = filter ? ("and" in filter.expression ? filter.expression.and : [filter.expression]) : [];
   const options =
-    field === "stateType"
-      ? workflowStateTypes.map((type) => ({ id: type, name: stateNames[type] }))
-      : field === "assigneeId"
-        ? [{ id: "unassigned", name: "Unassigned" }, ...idx.boot.users]
-        : field === "priority"
-          ? priorities.map((priority) => ({ id: String(priority), name: priorityLabels[priority] }))
-          : field === "milestoneId"
-            ? [{ id: "unassigned", name: "No milestone" }, ...idx.milestones.values()]
-            : field === "sectionId"
-              ? [{ id: "unassigned", name: "No section" }, ...idx.sections.values()]
-              : idx.boot.labels;
+    field === "cycleId"
+      ? [{ id: "unassigned", name: "No cycle" }, ...cycleOptions]
+      : field === "stateType"
+        ? workflowStateTypes.map((type) => ({ id: type, name: stateNames[type] }))
+        : field === "assigneeId"
+          ? [{ id: "unassigned", name: "Unassigned" }, ...idx.boot.users]
+          : field === "priority"
+            ? priorities.map((priority) => ({ id: String(priority), name: priorityLabels[priority] }))
+            : field === "milestoneId"
+              ? [{ id: "unassigned", name: "No milestone" }, ...idx.milestones.values()]
+              : field === "sectionId"
+                ? [{ id: "unassigned", name: "No section" }, ...idx.sections.values()]
+                : idx.boot.labels;
 
   function write(next: TaskFilterExpression[]) {
     if (next.length === 0) {
@@ -135,6 +142,8 @@ export function TaskFilterControls({
         return `${label} ${op === "ne" ? "≠" : ""} ${condition.value ? (idx.milestones.get(condition.value)?.name ?? condition.value) : "No milestone"}`;
       case "sectionId":
         return `${label} ${op === "ne" ? "≠" : ""} ${condition.value ? (idx.sections.get(condition.value)?.name ?? condition.value) : "No section"}`;
+      case "cycleId":
+        return `Cycle ${op === "ne" ? "≠ " : ""}${value ? (cycleOptions.find((cycle) => cycle.id === value)?.name ?? "Unavailable") : "No cycle"}`;
       case "dueDate":
         return `Due date ${op} ${value ?? "unset"}`;
       default:
@@ -153,11 +162,13 @@ export function TaskFilterControls({
           setValue("");
         }}
       >
-        {Object.entries(fieldNames).map(([id, name]) => (
-          <option key={id} value={id}>
-            {name}
-          </option>
-        ))}
+        {Object.entries(fieldNames)
+          .filter(([id]) => id !== "cycleId" || (can("cycles") && cycleOptions.length > 0 && !embedded))
+          .map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
       </select>
       {field === "dueDate" ? (
         <Input

@@ -31,6 +31,8 @@ const collections = {
   projectSections: "project_section",
   tasks: "task",
   taskViews: "task_view",
+  cycles: "cycle",
+  cycleSettings: "cycle_settings",
   taskLabels: "task_label",
   taskRelations: "task_relation",
   documents: "document",

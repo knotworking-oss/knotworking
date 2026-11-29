@@ -1223,6 +1223,10 @@ Code: `packages/core/src/hse-incidents.ts`, `packages/db/src/schema/hse-incident
 
 All commands require a durable `commandId`; revisions and the shared workspace lock reject stale decisions and serialize concurrent work. Private incident writes/audit events intentionally omit `recordChanges`, like other confidential platform records. Operating owners must populate/approve their own scopes, methods, schedules, reporting criteria, contractor evidence and environmental obligations. This milestone does not establish a complete legal/compliance register or replace Finance/HR (3.4.2/3.4.4).
 
+## Cycles
+
+`cycles` depends on `tasks`, is off by default, and follows role-based access. A team enables cycle planning and sets its own cadence. Cycle headers and settings sync under `cycle` and `cycle_settings`. See [Cycles](cycles.md) for planning, date boundaries, estimate scales, and access by route.
+
 ## Invoicing module
 
 Enable `invoicing` alongside `customers` in the installation and workspace. Invoicing is opt-in and defaults to no member access. Grant **read** to view and download issued documents, **write** to draft and edit, and **manage** to approve, issue or discard a draft. Approval and discard require a person's session.

@@ -1211,6 +1211,12 @@ export function createFakeApi() {
   const purchaseInvoicesModule = mountFakePurchaseInvoices(app, ws, purchasingModule);
   const costingModule = mountFakeCosting(app, ws);
   const maintenanceModule = mountFakeMaintenance(app, ws, assetsModule);
+  app.get(`${ws}/cycles/:teamId/reports`, (c) => {
+    if (!moduleAccess.cycles || moduleAccess.cycles === "none" || moduleAccess.tasks === "none")
+      return c.json(err("module_forbidden", "Cycles access required"), 403);
+    if (c.req.param("teamId") !== ids.eng) return c.json(err("not_found", "Team not found"), 404);
+    return c.json({ reports: [{ number: 1, planned: 8, completed: 5 }], velocity: {}, nextCursor: null });
+  });
   mountFakeAutomation(app, ws);
   app.get(`${ws}/intake/forms`, (c) =>
     c.json({

@@ -47,13 +47,15 @@ export const taskQueryLabelIds = sql<string[]>`to_jsonb(array(
   order by ${taskLabels.labelId}
 ))`;
 
-export function taskFilterSql(filter: TaskFilter) {
+export function taskFilterSql(filter: TaskFilter, includeCycles = false) {
   return evaluateTaskFilter<SQL>(filter.expression, {
     and: (parts) => and(...parts)!,
     or: (parts) => or(...parts)!,
     condition: ({ field, op, value }) => {
       const compare = (left: SQLWrapper, right: unknown) => sql`${left} ${operators[op]} ${right}`;
       switch (field) {
+        case "cycleId":
+          return includeCycles ? compare(tasks.cycleId, value) : sql`false`;
         case "labelId":
           return compare(
             sql`exists (

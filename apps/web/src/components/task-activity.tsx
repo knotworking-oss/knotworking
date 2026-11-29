@@ -42,6 +42,12 @@ function activityText(details: TaskActivityDetails) {
         .map((field) => fieldLabels[field]);
       return `changed the ${new Intl.ListFormat("en", { type: "conjunction" }).format(fields)}`;
     }
+    case "cycle_changed":
+      return details.rollover
+        ? "rolled the task into the current cycle"
+        : details.to
+          ? "changed the task's cycle"
+          : "returned the task to backlog";
     case "dependency_added":
       return "added a dependency";
     case "dependency_removed":
@@ -128,7 +134,9 @@ export function TaskActivity({ taskId }: { taskId: string }) {
                           ? "Intake form"
                           : event.source === "email"
                             ? "Inbound email"
-                            : "Unknown member")}
+                            : event.source === "internal"
+                              ? "System"
+                              : "Unknown member")}
                   </span>{" "}
                   {activityText(event.details)}
                 </span>

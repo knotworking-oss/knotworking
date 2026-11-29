@@ -70,7 +70,8 @@ describe("parseActiveModules", () => {
         id !== "invoicing" &&
         id !== "automation" &&
         id !== "intake" &&
-        id !== "roadmap",
+        id !== "roadmap" &&
+        id !== "cycles",
     );
     expect(parseActiveModules(undefined)).toEqual(standard);
     expect(parseActiveModules("  ")).toEqual(standard);
@@ -269,6 +270,7 @@ describe("resolveModuleAccess", () => {
       automation: "none",
       intake: "none",
       roadmap: "none",
+      cycles: "none",
     });
   });
 

@@ -81,6 +81,7 @@ import { notificationRoutes } from "./routes/notifications";
 import { registerNotificationDelivery } from "./services/notifications";
 import { structureRoutes } from "./routes/structure";
 import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
+import { cycleRoutes } from "./routes/cycles";
 import { taskRoutes } from "./routes/tasks";
 import { automationPipelineRoutes } from "./routes/automation-pipelines";
 import { roadmapRoutes } from "./routes/roadmap";
@@ -340,6 +341,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", taskRoutes)
     .route("/v1/workspaces/:slug", intakeRoutes)
     .route("/v1/workspaces/:slug", roadmapRoutes)
+    .route("/v1/workspaces/:slug", cycleRoutes)
     .route("/v1/workspaces/:slug", automationPipelineRoutes)
     .route("/v1/workspaces/:slug", taskAutomationRoutes)
     .route("/v1/workspaces/:slug", docRoutes)

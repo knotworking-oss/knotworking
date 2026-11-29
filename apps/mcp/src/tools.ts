@@ -52,6 +52,7 @@ import { registerSopTools } from "./tools/sops";
 import { registerStockTools } from "./tools/stock";
 import { registerIntakeTools } from "./tools/intake";
 import { registerTaskTools } from "./tools/tasks";
+import { registerCycleTools } from "./tools/cycles";
 import { registerTimeTools } from "./tools/time";
 import { registerTrainingTools } from "./tools/training";
 
@@ -409,6 +410,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   const workspaceTools = { define, slugOf, workspaceParam, load, modelFor, meId };
   registerTaskTools(workspaceTools);
   registerIntakeTools(workspaceTools);
+  registerCycleTools(workspaceTools);
   registerAutomationTools(workspaceTools);
   registerRoadmapTools(workspaceTools);
   registerDocTools(workspaceTools);

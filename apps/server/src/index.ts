@@ -8,6 +8,7 @@ import { deriveAutomationKey, startTaskAutomation } from "./services/task-automa
 import { createAuth, enabledProviders } from "./auth";
 import { createCalendarDeps } from "./calendar";
 import { startCalendarScheduler } from "./calendar/scheduler";
+import { startCycleSweep } from "./services/cycles";
 import { startNotificationSweep } from "./services/notification-sweep";
 import { startAccountingDispatcher } from "./accounting/dispatcher";
 import { createXeroConnectionService, startXeroAttemptSweep } from "./accounting/xero-connection";
@@ -70,6 +71,9 @@ const stopSweep = config.notificationSweepIntervalMs
     })
   : () => {};
 
+const stopCycles = config.activeModules.includes("cycles")
+  ? startCycleSweep(handle.db, config.activeModules)
+  : async () => {};
 const stopEmails = startNotificationEmailWorker(handle.db);
 const stopAutomation = config.activeModules.includes("automation")
   ? startTaskAutomation(handle.db, config.activeModules, deriveAutomationKey(config.secret))
@@ -119,6 +123,7 @@ const shutdown = async () => {
   stopSweep();
   stopAccounting();
   stopXeroSweep();
+  await stopCycles();
   await stopAutomation();
   await stopEmails();
   server.close();

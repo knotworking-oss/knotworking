@@ -127,6 +127,12 @@ export const pinnedItems: readonly NavItem[] = [
   },
   { label: "Views", path: "my-tasks/views", icon: Funnel, show: needs("tasks") },
   { label: "Projects", path: "projects", icon: FolderKanban, show: needs("tasks") },
+  {
+    label: "Cycles",
+    path: "cycles",
+    icon: CalendarDays,
+    show: (access) => access.can("cycles") && access.can("tasks"),
+  },
   { label: "Calendar", path: "calendar", icon: CalendarDays, show: needs("calendar") },
 ];
 

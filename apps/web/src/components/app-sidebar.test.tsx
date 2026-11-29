@@ -53,7 +53,8 @@ vi.stubGlobal("matchMedia", (query: string) => ({
   dispatchEvent: () => false,
 }));
 
-const modules = (ids: [string, "read" | "write" | "manage" | "none"][]) =>
+type Module = Bootstrap["modules"][number];
+const modules = (ids: [Module["id"], Module["access"]][]) =>
   ids.map(([id, access]) => ({ id, name: id, description: "", dependsOn: [], enhancedBy: [], access }));
 
 const docs = Array.from({ length: 7 }, (_, i) =>
@@ -184,6 +185,43 @@ describe("AppSidebar", () => {
     ]) {
       expect(links()).not.toContain(href);
     }
+  });
+
+  it("shows Cycles only when the workspace has an enabled team and the viewer can read Cycles", () => {
+    const off = mount({
+      boot: {
+        modules: modules([
+          ["tasks", "write"],
+          ["cycles", "read"],
+        ]),
+      },
+    });
+    expect(links()).not.toContain("/acme/cycles");
+    off.unmount();
+
+    const teams = makeBootstrap().teams.map((team) => ({ ...team, features: ["cycles" as const] }));
+    const hidden = mount({
+      boot: {
+        teams,
+        modules: modules([
+          ["tasks", "write"],
+          ["cycles", "none"],
+        ]),
+      },
+    });
+    expect(links()).not.toContain("/acme/cycles");
+    hidden.unmount();
+
+    mount({
+      boot: {
+        teams,
+        modules: modules([
+          ["tasks", "write"],
+          ["cycles", "read"],
+        ]),
+      },
+    });
+    expect(links()).toContain("/acme/cycles");
   });
 
   it("shows only the sections of the module the page belongs to", () => {

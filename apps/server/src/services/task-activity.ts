@@ -7,7 +7,7 @@ import {
   type TaskActivitySource,
 } from "@knotworking/core";
 import { taskEvents, tasks, teams, type Database, type Transaction } from "@knotworking/db";
-import { and, desc, eq, isNull, lt } from "drizzle-orm";
+import { and, desc, eq, isNull, lt, sql } from "drizzle-orm";
 import { notFound } from "../errors";
 import { activityTriggers, queueAutomationEvent } from "./automation-events";
 
@@ -45,7 +45,7 @@ export async function recordTaskActivity(
     .insert(taskEvents)
     .values(taskIds.map((taskId) => ({ workspaceId, taskId, actorId, source, details })))
     .returning({ id: taskEvents.id, taskId: taskEvents.taskId });
-  if (source === "automation") return;
+  if (source === "automation" || details.kind === "cycle_changed") return;
   const triggers = activityTriggers(details);
   for (const event of events) {
     await queueAutomationEvent(tx, workspaceId, event.taskId, event.id, triggers);
@@ -57,6 +57,7 @@ export async function listTaskActivity(
   workspaceId: string,
   taskId: string,
   { before, limit }: { before?: string; limit: number },
+  includeCycles = false,
 ) {
   // Check visibility and read the page in the same snapshot, including for tasks with no events.
   const visible = db
@@ -74,6 +75,7 @@ export async function listTaskActivity(
         eq(taskEvents.workspaceId, workspaceId),
         eq(taskEvents.taskId, visible.taskId),
         before ? lt(taskEvents.id, before) : undefined,
+        includeCycles ? undefined : sql`${taskEvents.details}->>'kind' <> 'cycle_changed'`,
       ),
     )
     .orderBy(desc(taskEvents.id))

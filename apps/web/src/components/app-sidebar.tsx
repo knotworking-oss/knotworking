@@ -1,5 +1,6 @@
 "use client";
 
+import { hasTeamFeature } from "@knotworking/core";
 import {
   Sidebar,
   SidebarContent,
@@ -95,7 +96,11 @@ export function AppSidebar({
   const [lastAreaId, setLastArea] = useLastArea(slug, initialLastArea);
   const area = resolveArea({ pathname, slug, stored: lastAreaId, preferred: defaultAreaId, access });
   const sections = useMemo(() => visibleSections(area, access), [area, access]);
-  const pinned = useMemo(() => visiblePinned(access), [access]);
+  const hasCycles = idx.boot.teams.some((team) => hasTeamFeature(team, "cycles"));
+  const pinned = useMemo(
+    () => visiblePinned(access).filter((item) => item.path !== "cycles" || hasCycles),
+    [access, hasCycles],
+  );
   const [teamsCollapsed, setTeamsCollapsed] = useTeamsCollapsed(slug, initialTeamsCollapsed);
   // Folded, the team whose page is open stays listed, so the viewer can see where they are.
   const visibleTeams = teamsCollapsed

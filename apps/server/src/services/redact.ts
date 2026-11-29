@@ -1,5 +1,7 @@
 import {
   attachmentTargetScope,
+  usesCycleFilter,
+  type TaskViewSpec,
   biCanManagePacks,
   biCanReadDashboardHistory,
   biCanViewPack,
@@ -76,7 +78,9 @@ export function redactChanges(viewer: Viewer, changes: SyncChange[]): SyncChange
     if (change.entity === "task_view") {
       const view = change.data;
       if (!view || (view.scope === "personal" && view.ownerId !== viewer.userId)) return [];
-      return view.deletedAt ? [{ ...change, action: "delete", data: null }] : [change];
+      const spec = view.spec as TaskViewSpec | undefined;
+      const hidden = !hasModuleLevel(viewer.modules?.cycles, "read") && usesCycleFilter(spec?.filter);
+      return view.deletedAt || hidden ? [{ ...change, action: "delete", data: null }] : [change];
     }
     // Dashboard versions (the spec history) go only to those who may change the dashboard.
     if (change.entity === "bi_dashboard_version") {
@@ -90,6 +94,8 @@ export function redactChanges(viewer: Viewer, changes: SyncChange[]): SyncChange
         : [change];
     }
     if (change.action !== "upsert" || !change.data) return [change];
+    if (change.entity === "task" && !hasModuleLevel(viewer.modules?.cycles, "read"))
+      return [{ ...change, data: { ...change.data, cycleId: null, estimatePoints: null } }];
     // Legacy item events and approval snapshots may carry Food items data.
     if (!hasModuleLevel(viewer.modules?.food_items, "read")) {
       if (change.entity === "item" || change.entity === "recipe_version") {

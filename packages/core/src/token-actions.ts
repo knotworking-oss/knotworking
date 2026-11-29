@@ -190,6 +190,8 @@ const personOnly = (module: ModuleId, label: string, kind: PersonOnlyKind): Pers
  * {@link tokenActions} entry.
  */
 export const personOnlyActions: readonly PersonOnlyAction[] = [
+  personOnly("cycles", "Configure team cycle cadence and estimates", "safety"),
+  personOnly("cycles", "Plan tasks into cycles", "safety"),
   personOnly("automation", "Manage and preview task automation rules", "safety"),
   personOnly("automation", "Manage and run automation pipelines", "safety"),
   personOnly("workforce", "Manage personal leave and sickness requests", "attestation"),

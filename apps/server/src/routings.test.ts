@@ -233,6 +233,46 @@ describe("routings and job cards", () => {
     await ok("PUT", schedulePath, { scheduledOn: today });
     expect((await ok("GET", `/routings/job-cards?scheduledOn=${today}`)).total).toBe(1);
 
+    const planPath = "/routings/schedule/plan";
+    const range = { from: today, to: addDays(today, 3) };
+    const previewPath = `${planPath}?from=${range.from}&to=${range.to}`;
+    await ok("PUT", `/members/${marcus.userId}/module-access/routings`, { level: "read" });
+    const preview = await expectStatus(await as(marcus.cookie).send("GET", previewPath), 200);
+    expect(preview.proposals.map((row: { id: string; day: string }) => [row.id, row.day])).toEqual([
+      [cards[1]!.id, tomorrow],
+      [cards[2]!.id, addDays(today, 2)],
+    ]);
+    expect((await ok("GET", weldCard)).scheduledOn).toBeNull();
+    const apply = { ...range, revision: preview.revision };
+    await expectStatus(await as(marcus.cookie).send("POST", planPath, apply), 403);
+
+    await ok("POST", "/production/calendar", { from: tomorrow, reason: "Maintenance" }, 201);
+    const calendar = await ok("GET", `/production/calendar?from=${tomorrow}&to=${tomorrow}`);
+    expect(centreLoad(await board(tomorrow))).toMatchObject({ capacityMinutes: 0 });
+    expect((await ok("GET", previewPath)).proposals.map((row: { day: string }) => row.day)).toEqual([
+      addDays(today, 2),
+      addDays(today, 3),
+    ]);
+    await refused("POST", planPath, apply, 409, "job_schedule_stale");
+    await ok("DELETE", `/production/calendar/${calendar.days[0].id}`, undefined, 204);
+
+    await ok("PUT", schedulePath, { scheduledOn: tomorrow });
+    await refused("POST", planPath, apply, 409, "job_schedule_stale");
+    expect((await ok("GET", weldCard)).scheduledOn).toBeNull();
+
+    const refreshed = await ok("GET", previewPath);
+    const input = { ...range, revision: refreshed.revision };
+    const concurrent = await Promise.all([
+      as(ada).send("POST", planPath, input),
+      as(ada).send("POST", planPath, input),
+    ]);
+    expect(concurrent.map((r) => r.status).sort()).toEqual([200, 409]);
+    expect(await concurrent.find((r) => r.ok)!.json()).toEqual({ applied: 2 });
+    expect((await ok("GET", cutCard)).scheduledOn).toBe(tomorrow);
+    expect((await ok("GET", weldCard)).scheduledOn).toBe(addDays(today, 2));
+    expect((await ok("GET", asmCard)).scheduledOn).toBe(addDays(today, 3));
+    expect((await ok("GET", previewPath)).proposals).toEqual([]);
+
     // Nothing is recorded on a batch that hasn't started.
     await refused("POST", `${cutCard}/time`, { minutes: 5 }, 409, "invalid_batch_status");
     await ok("POST", `/production/batches/${batch.id}/start`);
@@ -357,7 +397,7 @@ describe("routings and job cards", () => {
     const csv = await as(ada).send("GET", `/costing/export.csv?from=${today}&to=${today}`);
     expect(await csv.text()).toContain("Work-centre time,RT-FRAME,RT-FRAME,4,each,1,110.5");
     await refused("PUT", schedulePath, { scheduledOn: null }, 409, "job_card_closed");
-    expect(centreLoad(await board())).toMatchObject({ scheduled: 1, plannedMinutes: 65 });
+    expect(centreLoad(await board(tomorrow))).toMatchObject({ scheduled: 1, plannedMinutes: 65 });
     await ok("PUT", `/members/${marcus.userId}/module-access/purchasing`, { level: "read" });
     await ok("PUT", `/members/${marcus.userId}/module-access/costing`, { level: "read" });
     await ok("PUT", `/members/${marcus.userId}/module-access/routings`, { level: "none" });

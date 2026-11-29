@@ -340,6 +340,8 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/workspaces/:slug/routings/job-cards": "token-ok",
   "GET /v1/workspaces/:slug/routings/job-cards/:id": "token-ok",
   "GET /v1/workspaces/:slug/routings/schedule": "token-ok",
+  "GET /v1/workspaces/:slug/routings/schedule/plan": "token-ok",
+  "POST /v1/workspaces/:slug/routings/schedule/plan": "token-ok",
   "PUT /v1/workspaces/:slug/routings/job-cards/:id/schedule": "token-ok",
   "POST /v1/workspaces/:slug/routings/job-cards/:id/timer/start": "token-ok",
   "POST /v1/workspaces/:slug/routings/job-cards/:id/timer/stop": "token-ok",

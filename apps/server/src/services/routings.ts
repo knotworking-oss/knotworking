@@ -1,6 +1,12 @@
+import { createHash } from "node:crypto";
 import {
   JOB_CARD_MAX_LOG_MINUTES,
   batchFactor,
+  addDays,
+  planJobSchedule,
+  workingCalendar,
+  workCentreStationMinutes,
+  type JobScheduleRange,
   openBatchStatuses,
   blockingPrevious,
   expectedOperationMinutes,
@@ -39,6 +45,7 @@ import {
   jobCardTimeLogs,
   lockWorkspaceLog,
   productionBatches,
+  productionLines,
   productionRecords,
   recipes,
   recipeVersions,
@@ -53,9 +60,11 @@ import {
   type Executor,
   type Transaction,
 } from "@knotworking/db";
-import { and, asc, count, desc, eq, inArray, isNull, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNull, gte, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { executeLedgerCommand } from "./ledger-command";
+import { listNonWorkingDays, loadCalendar } from "./production-calendar";
+import { shiftsOf } from "./production-lines";
 import { findBatch, recordConsumption, recordOutput, userNames } from "./ports/production";
 import { findItem, toBase } from "./ports/stock";
 
@@ -1020,7 +1029,7 @@ const unscheduledFilter = and(
 
 export async function getWorkCentreSchedule(db: Executor, workspaceId: string, day: string) {
   const duration = sql`${jobCards.expectedSetupMinutes} + ${jobCards.expectedRunMinutes}`;
-  const [centres, loads] = await Promise.all([
+  const [centres, loads, calendar] = await Promise.all([
     db
       .select()
       .from(workCentres)
@@ -1047,17 +1056,22 @@ export async function getWorkCentreSchedule(db: Executor, workspaceId: string, d
         ),
       )
       .groupBy(jobCards.workCentreId, jobCards.scheduledOn),
+    loadCalendar(db, workspaceId, day, day),
   ]);
   const scheduled = new Map(loads.filter((r) => r.day !== null).map((r) => [r.centreId, r]));
   const backlog = new Map(loads.filter((r) => r.day === null).map((r) => [r.centreId, r]));
   return {
     day,
+    dayOff: calendar.dayOff(day),
     centres: centres.flatMap((centre) => {
       const load = scheduled.get(centre.id);
       const unscheduled = backlog.get(centre.id);
       if (centre.status === "archived" && !load && !unscheduled) return [];
-      const capacityMinutes =
-        centre.status === "active" ? round2(centre.hoursPerDay * centre.stations * 60) : 0;
+      const capacityMinutes = calendar.dayOff(day)
+        ? 0
+        : round2(
+            workCentreStationMinutes({ ...centre, active: centre.status === "active" }) * centre.stations,
+          );
       const plannedMinutes = num(load?.plannedMinutes);
       return [
         {
@@ -1079,6 +1093,172 @@ export async function getWorkCentreSchedule(db: Executor, workspaceId: string, d
       ];
     }),
   };
+}
+
+const MAX_PLANNING_CARDS = 5000;
+
+async function buildJobSchedule(tx: Transaction, workspaceId: string, range: JobScheduleRange) {
+  const previousDay = addDays(range.from, -1);
+  const nextDay = addDays(range.to, 1);
+  const rows = await tx
+    .select({
+      id: jobCards.id,
+      name: jobCards.name,
+      batchId: jobCards.batchId,
+      batchCode: productionBatches.batchCode,
+      batchStatus: productionBatches.status,
+      position: jobCards.position,
+      plannedOn: productionBatches.plannedOn,
+      centreId: jobCards.workCentreId,
+      lineId: productionBatches.lineId,
+      status: jobCards.status,
+      scheduledOn: jobCards.scheduledOn,
+      setup: jobCards.expectedSetupMinutes,
+      run: jobCards.expectedRunMinutes,
+    })
+    .from(jobCards)
+    .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
+    .where(
+      and(
+        eq(jobCards.workspaceId, workspaceId),
+        isNull(jobCards.deletedAt),
+        ne(jobCards.status, "cancelled"),
+        scheduleBatchFilter(workspaceId),
+        or(
+          and(gte(jobCards.scheduledOn, previousDay), lte(jobCards.scheduledOn, nextDay)),
+          and(
+            inArray(productionBatches.status, [...openBatchStatuses]),
+            or(lte(productionBatches.plannedOn, range.to), eq(jobCards.status, "in_progress")),
+          ),
+        ),
+      ),
+    )
+    .orderBy(
+      asc(productionBatches.plannedOn),
+      asc(productionBatches.batchCode),
+      asc(jobCards.position),
+      asc(jobCards.id),
+    )
+    .limit(MAX_PLANNING_CARDS + 1);
+  if (rows.length > MAX_PLANNING_CARDS) {
+    throw new ApiError(
+      409,
+      "schedule_too_large",
+      "This plan exceeds 5,000 job cards. Close finished batches or shorten the date range.",
+    );
+  }
+  const cards = rows.map(({ setup, run, batchStatus, ...card }) => ({
+    ...card,
+    batchOpen: openBatchStatuses.some((status) => status === batchStatus),
+    minutes: round2(setup + run),
+  }));
+  const centreIds = [...new Set(cards.map((c) => c.centreId))];
+  const lineIds = [...new Set(cards.flatMap((c) => (c.lineId ? [c.lineId] : [])))];
+  const [centres, lineRows, days] = await Promise.all([
+    tx
+      .select({
+        id: workCentres.id,
+        code: workCentres.code,
+        hoursPerDay: workCentres.hoursPerDay,
+        stations: workCentres.stations,
+        active: sql<boolean>`${workCentres.status} = 'active'`,
+      })
+      .from(workCentres)
+      .where(
+        and(
+          eq(workCentres.workspaceId, workspaceId),
+          isNull(workCentres.deletedAt),
+          inArray(workCentres.id, centreIds),
+        ),
+      )
+      .orderBy(asc(workCentres.id)),
+    tx
+      .select({
+        id: productionLines.id,
+        active: productionLines.active,
+        hoursPerDay: productionLines.hoursPerDay,
+      })
+      .from(productionLines)
+      .where(
+        and(
+          eq(productionLines.workspaceId, workspaceId),
+          isNull(productionLines.deletedAt),
+          inArray(productionLines.id, lineIds),
+        ),
+      )
+      .orderBy(asc(productionLines.id)),
+    listNonWorkingDays(tx, workspaceId, { from: previousDay, to: nextDay }),
+  ]);
+  const shifts = await shiftsOf(
+    tx,
+    lineRows.map((line) => line.id),
+  );
+  const lines = lineRows.map((line) => ({ ...line, shifts: shifts.get(line.id) ?? [] }));
+  const relevantDays = days.days.filter((d) => !d.lineId || lineIds.includes(d.lineId));
+  const plan = planJobSchedule(range, cards, centres, lines, workingCalendar(relevantDays));
+  const revision = createHash("sha256")
+    .update(JSON.stringify([workspaceId, range.from, range.to, rows, centres, lines, relevantDays, plan]))
+    .digest("hex");
+  return { ...plan, revision };
+}
+
+export async function previewJobSchedule(db: Database, workspaceId: string, range: JobScheduleRange) {
+  return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
+    return buildJobSchedule(tx, workspaceId, range);
+  });
+}
+
+export async function applyJobSchedule(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  input: JobScheduleRange & { revision: string },
+) {
+  return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
+    const plan = await buildJobSchedule(tx, workspaceId, input);
+    if (input.revision !== plan.revision) {
+      throw new ApiError(
+        409,
+        "job_schedule_stale",
+        "The schedule changed. Preview it again before applying.",
+      );
+    }
+    const changes: ChangeInput[] = [];
+    const byDate = new Map<string, string[]>();
+    for (const { id, day } of plan.proposals) {
+      const ids = byDate.get(day) ?? [];
+      ids.push(id);
+      byDate.set(day, ids);
+    }
+    const now = new Date();
+    for (const [day, ids] of byDate) {
+      const updated = await tx
+        .update(jobCards)
+        .set({ scheduledOn: day, updatedAt: now })
+        .where(
+          and(
+            eq(jobCards.workspaceId, workspaceId),
+            inArray(jobCards.id, ids),
+            isNull(jobCards.deletedAt),
+            eq(jobCards.status, "pending"),
+            isNull(jobCards.scheduledOn),
+          ),
+        )
+        .returning();
+      if (updated.length !== ids.length) {
+        throw new ApiError(
+          409,
+          "job_schedule_stale",
+          "The schedule changed. Preview it again before applying.",
+        );
+      }
+      changes.push(...updated.map(cardChange));
+    }
+    await recordChanges(tx, workspaceId, actorId, changes);
+    return { applied: changes.length };
+  });
 }
 
 export async function setJobCardSchedule(

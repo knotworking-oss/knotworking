@@ -787,9 +787,13 @@ export const getDemandSummary = (slug: string, query: { from?: string; to?: stri
 export const getDemandPackUnits = (slug: string) =>
   load((api) => unwrap(ws(api).demand["pack-units"].$get({ param: { slug }, query: {} })));
 
-/** Demand against stock and planned batches (see `demandCoverageQuerySchema`). */
 export const getMaterialPlan = (slug: string, query: { to?: string; buyDays?: string; makeDays?: string }) =>
   load((api) => unwrap(ws(api).demand["material-plan"].$get({ param: { slug }, query })));
+
+export const getMaterialConversions = (slug: string, offset?: string) =>
+  load((api) => unwrap(ws(api).demand["material-conversions"].$get({ param: { slug }, query: { offset } })));
+
+/** Demand against stock and planned batches (see `demandCoverageQuerySchema`). */
 export const getDemandCoverage = (slug: string, query: { from?: string; to?: string; shortOnly?: "true" }) =>
   load((api) => unwrap(ws(api).demand.coverage.$get({ param: { slug }, query })));
 

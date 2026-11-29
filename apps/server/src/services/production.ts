@@ -653,7 +653,7 @@ export async function createBatch(
  * recipe and its approved version, sizes the batch, checks or generates the code, inserts the row
  * and records the change.
  */
-async function insertBatch(
+export async function insertBatch(
   tx: Transaction,
   workspaceId: string,
   actorId: string,
@@ -1564,7 +1564,13 @@ export async function suggestBatchPick(db: Database, workspaceId: string, id: st
 
 // ─── Material requirements ───────────────────────────────────────────────────
 
-async function loadOpenRequirements(db: Executor, workspaceId: string, to: string, from?: string) {
+async function loadOpenRequirements(
+  db: Executor,
+  workspaceId: string,
+  to: string,
+  from?: string,
+  linkedBatchIds: string[] = [],
+) {
   const rows = await batchQuery(db)
     .where(
       and(
@@ -1572,7 +1578,10 @@ async function loadOpenRequirements(db: Executor, workspaceId: string, to: strin
         isNull(productionBatches.deletedAt),
         inArray(productionBatches.status, [...openBatchStatuses]),
         from ? gte(productionBatches.plannedOn, from) : undefined,
-        lte(productionBatches.plannedOn, to),
+        or(
+          lte(productionBatches.plannedOn, to),
+          linkedBatchIds.length ? inArray(productionBatches.id, linkedBatchIds) : undefined,
+        ),
       ),
     )
     .orderBy(asc(productionBatches.plannedOn), asc(productionBatches.batchCode), asc(productionBatches.id));
@@ -1601,8 +1610,20 @@ async function loadOpenRequirements(db: Executor, workspaceId: string, to: strin
   return { rows, batches, requirementBatches };
 }
 
-export async function getPlanningProduction(db: Executor, workspaceId: string, today: string, to: string) {
-  const { batches, requirementBatches } = await loadOpenRequirements(db, workspaceId, to);
+export async function getPlanningProduction(
+  db: Executor,
+  workspaceId: string,
+  today: string,
+  to: string,
+  linkedBatchIds: string[] = [],
+) {
+  const { batches, requirementBatches } = await loadOpenRequirements(
+    db,
+    workspaceId,
+    to,
+    undefined,
+    linkedBatchIds,
+  );
   const batchIds = batches.map((batch) => batch.id);
   const reservations = batchIds.length
     ? await db
@@ -1619,7 +1640,10 @@ export async function getPlanningProduction(db: Executor, workspaceId: string, t
     : [];
   return {
     batches,
-    requirements: materialRequirements(requirementBatches, {}),
+    requirements: materialRequirements(
+      requirementBatches.filter((batch) => batch.plannedOn <= to),
+      {},
+    ),
     reservations,
   };
 }

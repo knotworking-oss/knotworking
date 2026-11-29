@@ -1,4 +1,12 @@
-import { addDays, materialPlanQuerySchema, modules, stockAmount } from "@knotworking/core";
+import {
+  addDays,
+  canOrderFromSupplier,
+  hasModuleLevel,
+  materialPlanQuerySchema,
+  modules,
+  stockAmount,
+  type ModuleId,
+} from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
 import { Field, FieldLabel } from "@knotworking/ui/components/field";
@@ -15,7 +23,16 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { PageHeader } from "@/components/page-header";
 import { formatAmount } from "@/components/stock-badges";
-import { getMaterialPlan, getWorkspaceToday } from "@/lib/api";
+import {
+  getBootstrap,
+  getMaterialConversions,
+  getMaterialPlan,
+  getProductionLines,
+  getStockLocations,
+  getSuppliers,
+  getWorkspaceToday,
+} from "@/lib/api";
+import { ConversionReview, type ProposalChoice } from "./conversion-review";
 import { DemandNav } from "../demand-nav";
 
 export const metadata: Metadata = { title: "Sales and material planning" };
@@ -40,7 +57,7 @@ export default async function MaterialsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ to?: string; buyDays?: string; makeDays?: string }>;
+  searchParams: Promise<{ to?: string; buyDays?: string; makeDays?: string; conversionOffset?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
   const today = await getWorkspaceToday(slug);
@@ -62,6 +79,53 @@ export default async function MaterialsPage({
           ...(parsed.data.makeDays !== undefined && { makeDays: String(parsed.data.makeDays) }),
         },
   );
+
+  const boot = await getBootstrap(slug);
+  const access = (id: ModuleId) => boot.modules.find((module) => module.id === id)?.access;
+  const canConvert = plan.available && hasModuleLevel(access("demand"), "write");
+  const canBuy =
+    canConvert && hasModuleLevel(access("purchasing"), "write") && hasModuleLevel(access("items"), "read");
+  const canMake = canConvert && hasModuleLevel(access("production"), "write");
+  const conversionOffset = /^\d{1,6}$/.test(search.conversionOffset ?? "")
+    ? search.conversionOffset
+    : undefined;
+  const [suppliers, lines, locations, history] = await Promise.all([
+    canBuy
+      ? getSuppliers(slug).then(({ suppliers }) =>
+          suppliers.filter((supplier) => canOrderFromSupplier(supplier.approvalStatus)),
+        )
+      : [],
+    canMake ? getProductionLines(slug).then(({ lines }) => lines.filter((line) => line.active)) : [],
+    canBuy || canMake ? getStockLocations(slug).then(({ locations }) => locations) : [],
+    plan.available ? getMaterialConversions(slug, conversionOffset) : null,
+  ]);
+  const proposals: ProposalChoice[] = plan.available
+    ? plan.rows.flatMap(({ item, periods }) =>
+        periods.flatMap(({ date, proposal }) => {
+          if (!proposal || proposal.action === "review") return [];
+          if (proposal.action === "buy" ? !suppliers.length : !canMake) return [];
+          const suggested = proposal.action === "make" ? (proposal.releaseOn ?? date) : date;
+          return [
+            {
+              itemId: item.id,
+              dueOn: date,
+              action: proposal.action,
+              title: `${item.name} (${item.code})${proposal.recipe ? ` · ${proposal.recipe.code}` : ""}`,
+              amount: formatAmount(stockAmount(proposal.quantity, item)),
+              recommendedOn: suggested < today ? today : suggested,
+            },
+          ];
+        }),
+      )
+    : [];
+  const selectable = new Set(proposals.map(({ itemId, dueOn }) => `${itemId}/${dueOn}`));
+  const conversionPage = (offset: number) => ({
+    pathname: `/${slug}/demand/materials`,
+    query: { ...search, conversionOffset: offset ? String(offset) : undefined },
+    hash: "conversions",
+  });
+  const destination = (action: "buy" | "make", id: string) =>
+    action === "buy" ? `/${slug}/purchasing/orders/${id}` : `/${slug}/production/batches/${id}`;
 
   return (
     <>
@@ -127,9 +191,9 @@ export default async function MaterialsPage({
               )}
               <p className="text-sm text-muted-foreground">
                 Released stock is reduced by active reservations and allocations. Sent purchases and open
-                batch output count from their due date. Check overdue or undated receipts before ordering.
-                Lead times use calendar days. Check component proposals and capacity before committing
-                batches.
+                batch output normally count from their due date. Linked drafts and batches count toward their
+                original requirement. Check late or undated supply before relying on it. Lead times use
+                calendar days. Check component proposals and capacity before committing batches.
               </p>
               {plan.warnings.length > 0 && (
                 <ul className="list-disc px-5 text-sm">
@@ -143,148 +207,241 @@ export default async function MaterialsPage({
                   No outstanding material demand through {plan.to}.
                 </p>
               ) : (
-                <Card className="overflow-x-auto py-0">
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>Item</TableHead>
-                        <TableHead>Stock today</TableHead>
-                        <TableHead>Due</TableHead>
-                        <TableHead>Demand and cover</TableHead>
-                        <TableHead>Proposal</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {plan.rows.flatMap((row) => {
-                        const amount = (quantity: number) => formatAmount(stockAmount(quantity, row.item));
-                        return row.periods.map((period, index) => {
-                          const proposal = period.proposal;
-                          return (
-                            <TableRow key={`${row.item.id}/${period.date}`} className="align-top">
-                              {index === 0 && (
-                                <>
-                                  <TableCell rowSpan={row.periods.length} className="whitespace-normal">
-                                    <div className="font-medium">{row.item.name}</div>
-                                    <div className="font-mono text-xs text-muted-foreground">
-                                      {row.item.code}
-                                    </div>
-                                  </TableCell>
-                                  <TableCell rowSpan={row.periods.length}>
-                                    {amount(row.free)} free
-                                    <div className="text-xs text-muted-foreground">
-                                      {amount(row.held)} held of {amount(row.onHand)}
-                                    </div>
-                                    {row.supply.length > 0 && (
-                                      <details className="mt-2 text-xs whitespace-normal">
-                                        <summary>Incoming supply</summary>
-                                        <ul>
-                                          {row.supply.map((supply, i) => (
-                                            <li key={i}>
-                                              {supply.reference} · {amount(supply.quantity)} ·{" "}
-                                              {supply.date ?? "Undated"}
-                                              {(!supply.date || supply.date < plan.today) && " · excluded"}
-                                            </li>
-                                          ))}
-                                        </ul>
-                                      </details>
-                                    )}
-                                  </TableCell>
-                                </>
-                              )}
-                              <TableCell>{period.date}</TableCell>
-                              <TableCell className="whitespace-normal">
-                                <details>
-                                  <summary>
-                                    {amount(
-                                      period.sources.reduce(
-                                        (sum, source) => sum + source.quantity + (source.reserved ?? 0),
-                                        0,
-                                      ),
-                                    )}{" "}
-                                    required
-                                  </summary>
-                                  <ul className="text-xs text-muted-foreground">
-                                    {period.sources.map((source, i) => (
-                                      <li key={i}>
-                                        {sourceLabels[source.source]}
-                                        {source.source !== "forecast" && ` ${source.reference}`} ·{" "}
-                                        {amount(source.quantity + (source.reserved ?? 0))}
-                                        {!!source.reserved &&
-                                          ` (${amount(source.reserved)} held for this batch)`}
-                                        {source.date < plan.today && ` · due ${source.date}`}
-                                      </li>
-                                    ))}
-                                  </ul>
-                                </details>
-                                <div className="text-xs text-muted-foreground">
-                                  {amount(period.fromStock)} from free stock · {amount(period.fromSupply)}{" "}
-                                  from expected supply
-                                  {period.fromProposedSurplus > 0 &&
-                                    ` · ${amount(period.fromProposedSurplus)} from proposed batches`}
-                                </div>
-                              </TableCell>
-                              <TableCell className="whitespace-normal">
-                                {!proposal ? (
-                                  period.fromProposedSurplus > 0 ? (
-                                    "Depends on proposals"
-                                  ) : (
-                                    "Covered"
-                                  )
-                                ) : proposal.action === "review" ? (
+                <ConversionReview
+                  key={plan.snapshot}
+                  slug={slug}
+                  today={today}
+                  snapshot={plan.snapshot}
+                  query={{
+                    to: plan.to,
+                    ...(plan.buyDays !== null && { buyDays: String(plan.buyDays) }),
+                    ...(plan.makeDays !== null && { makeDays: String(plan.makeDays) }),
+                  }}
+                  proposals={proposals}
+                  suppliers={suppliers.map(({ id, name }) => ({ id, name }))}
+                  lines={lines.map(({ id, name }) => ({ id, name }))}
+                  locations={locations.map(({ id, name }) => ({ id, name }))}
+                >
+                  <Card className="overflow-x-auto py-0">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>Item</TableHead>
+                          <TableHead>Stock today</TableHead>
+                          <TableHead>Due</TableHead>
+                          <TableHead>Demand and cover</TableHead>
+                          <TableHead>Proposal</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {plan.rows.flatMap((row) => {
+                          const amount = (quantity: number) => formatAmount(stockAmount(quantity, row.item));
+                          return row.periods.map((period, index) => {
+                            const proposal = period.proposal;
+                            return (
+                              <TableRow key={`${row.item.id}/${period.date}`} className="align-top">
+                                {index === 0 && (
                                   <>
-                                    <div className="font-medium">
-                                      Review · {amount(proposal.quantity)} short
-                                    </div>
-                                    {proposal.reason && (
-                                      <div className="text-xs">{issueLabels[proposal.reason]}</div>
-                                    )}
-                                  </>
-                                ) : (
-                                  <>
-                                    <Link
-                                      className="font-medium underline-offset-4 hover:underline"
-                                      href={
-                                        proposal.action === "buy"
-                                          ? `/${slug}/purchasing`
-                                          : `/${slug}/production?week=${period.date}`
-                                      }
-                                    >
-                                      {proposal.action === "buy" ? "Buy" : "Make"} {amount(proposal.quantity)}
-                                    </Link>
-                                    {proposal.recipe && (
-                                      <div className="text-xs">
-                                        <Link
-                                          className="hover:underline"
-                                          href={`/${slug}/recipes/${proposal.recipe.id}`}
-                                        >
-                                          {proposal.recipe.code}
-                                        </Link>
-                                        {" · "}
-                                        {proposal.recipe.batches}{" "}
-                                        {proposal.recipe.batches === 1 ? "batch" : "batches"}
+                                    <TableCell rowSpan={row.periods.length} className="whitespace-normal">
+                                      <div className="font-medium">{row.item.name}</div>
+                                      <div className="font-mono text-xs text-muted-foreground">
+                                        {row.item.code}
                                       </div>
-                                    )}
-                                    <div
-                                      className={
-                                        proposal.late
-                                          ? "text-xs text-destructive"
-                                          : "text-xs text-muted-foreground"
-                                      }
-                                    >
-                                      {proposal.releaseOn
-                                        ? `${proposal.action === "buy" ? "Order by" : "Start by"} ${proposal.releaseOn}${proposal.late ? " · late" : ""}`
-                                        : "Lead time unknown"}
-                                    </div>
+                                    </TableCell>
+                                    <TableCell rowSpan={row.periods.length}>
+                                      {amount(row.free)} free
+                                      <div className="text-xs text-muted-foreground">
+                                        {amount(row.held)} held of {amount(row.onHand)}
+                                      </div>
+                                      {row.supply.some(
+                                        (supply) =>
+                                          supply.coverageOn &&
+                                          (!supply.date ||
+                                            supply.date < plan.today ||
+                                            supply.date > supply.coverageOn),
+                                      ) && (
+                                        <p className="text-xs text-destructive">Check linked supply timing</p>
+                                      )}
+                                      {row.supply.length > 0 && (
+                                        <details className="mt-2 text-xs whitespace-normal">
+                                          <summary>Incoming supply</summary>
+                                          <ul>
+                                            {row.supply.map((supply, i) => (
+                                              <li key={i}>
+                                                {supply.referenceId ? (
+                                                  <Link
+                                                    className="underline"
+                                                    href={destination(
+                                                      supply.source === "purchase" ? "buy" : "make",
+                                                      supply.referenceId,
+                                                    )}
+                                                  >
+                                                    {supply.reference}
+                                                  </Link>
+                                                ) : (
+                                                  supply.reference
+                                                )}
+                                                {" · "}
+                                                {amount(supply.quantity)} · {supply.date ?? "Undated"}
+                                                {supply.draft && " · draft"}
+                                                {supply.coverageOn &&
+                                                  supply.coverageOn !== supply.date &&
+                                                  ` · assigned to ${supply.coverageOn}; check timing`}
+                                                {!supply.coverageOn &&
+                                                  (!supply.date || supply.date < plan.today) &&
+                                                  " · excluded"}
+                                              </li>
+                                            ))}
+                                          </ul>
+                                        </details>
+                                      )}
+                                    </TableCell>
                                   </>
                                 )}
-                              </TableCell>
-                            </TableRow>
-                          );
-                        });
-                      })}
-                    </TableBody>
-                  </Table>
-                </Card>
+                                <TableCell>{period.date}</TableCell>
+                                <TableCell className="whitespace-normal">
+                                  <details>
+                                    <summary>
+                                      {amount(
+                                        period.sources.reduce(
+                                          (sum, source) => sum + source.quantity + (source.reserved ?? 0),
+                                          0,
+                                        ),
+                                      )}{" "}
+                                      required
+                                    </summary>
+                                    <ul className="text-xs text-muted-foreground">
+                                      {period.sources.map((source, i) => (
+                                        <li key={i}>
+                                          {sourceLabels[source.source]}
+                                          {source.source !== "forecast" && ` ${source.reference}`} ·{" "}
+                                          {amount(source.quantity + (source.reserved ?? 0))}
+                                          {!!source.reserved &&
+                                            ` (${amount(source.reserved)} held for this batch)`}
+                                          {source.date < plan.today && ` · due ${source.date}`}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </details>
+                                  <div className="text-xs text-muted-foreground">
+                                    {amount(period.fromStock)} from free stock · {amount(period.fromSupply)}{" "}
+                                    from expected supply
+                                    {period.fromProposedSurplus > 0 &&
+                                      ` · ${amount(period.fromProposedSurplus)} from proposed batches`}
+                                  </div>
+                                </TableCell>
+                                <TableCell className="whitespace-normal">
+                                  {!proposal ? (
+                                    period.fromProposedSurplus > 0 ? (
+                                      "Depends on proposals"
+                                    ) : (
+                                      "Covered"
+                                    )
+                                  ) : proposal.action === "review" ? (
+                                    <>
+                                      <div className="font-medium">
+                                        Review · {amount(proposal.quantity)} short
+                                      </div>
+                                      {proposal.reason && (
+                                        <div className="text-xs">{issueLabels[proposal.reason]}</div>
+                                      )}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <label className="flex items-center gap-2 font-medium">
+                                        {selectable.has(`${row.item.id}/${period.date}`) && (
+                                          <input
+                                            type="checkbox"
+                                            name="proposal"
+                                            value={`${row.item.id}/${period.date}`}
+                                            aria-label={`Select ${row.item.name} due ${period.date}`}
+                                          />
+                                        )}
+                                        {proposal.action === "buy" ? "Buy" : "Make"}{" "}
+                                        {amount(proposal.quantity)}
+                                      </label>
+                                      {proposal.recipe && (
+                                        <div className="text-xs">
+                                          <Link
+                                            className="hover:underline"
+                                            href={`/${slug}/recipes/${proposal.recipe.id}`}
+                                          >
+                                            {proposal.recipe.code}
+                                          </Link>
+                                          {" · "}
+                                          {proposal.recipe.batches}{" "}
+                                          {proposal.recipe.batches === 1 ? "batch" : "batches"}
+                                        </div>
+                                      )}
+                                      <div
+                                        className={
+                                          proposal.late
+                                            ? "text-xs text-destructive"
+                                            : "text-xs text-muted-foreground"
+                                        }
+                                      >
+                                        {proposal.releaseOn
+                                          ? `${proposal.action === "buy" ? "Order by" : "Start by"} ${proposal.releaseOn}${proposal.late ? " · late" : ""}`
+                                          : "Lead time unknown"}
+                                      </div>
+                                    </>
+                                  )}
+                                </TableCell>
+                              </TableRow>
+                            );
+                          });
+                        })}
+                      </TableBody>
+                    </Table>
+                  </Card>
+                </ConversionReview>
+              )}
+              {history && (history.conversions.length > 0 || history.offset > 0) && (
+                <section id="conversions" className="space-y-2 text-sm">
+                  <h3 className="font-semibold">Conversion history</h3>
+                  {history.conversions.map((entry) => (
+                    <div key={entry.id} className="rounded-md border p-3">
+                      <Link
+                        className="font-medium underline"
+                        href={destination(entry.selection.action, entry.destinationId)}
+                      >
+                        {entry.destinationReference}
+                      </Link>
+                      {" · "}
+                      {entry.lineage[0]?.itemCode} · due {entry.selection.dueOn}
+                      <details className="mt-1">
+                        <summary>Reviewed requirements</summary>
+                        {entry.lineage.map((origin) => (
+                          <div key={`${origin.itemId}/${origin.dueOn}`} className="mt-2">
+                            <p>
+                              {origin.itemCode} · {origin.quantity} {origin.unit} · {origin.dueOn}
+                            </p>
+                            <ul className="list-disc pl-5 text-muted-foreground">
+                              {origin.sources.map((source, index) => (
+                                <li key={index}>
+                                  {sourceLabels[source.source]} {source.reference} · {source.quantity}{" "}
+                                  {origin.unit} · {source.date}
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ))}
+                      </details>
+                    </div>
+                  ))}
+                  <div className="flex gap-4">
+                    {history.offset > 0 && (
+                      <Link className="underline" href={conversionPage(Math.max(0, history.offset - 50))}>
+                        Newer conversions
+                      </Link>
+                    )}
+                    {history.hasMore && (
+                      <Link className="underline" href={conversionPage(history.offset + 50)}>
+                        Older conversions
+                      </Link>
+                    )}
+                  </div>
+                </section>
               )}
               {plan.forecasts.length > 0 && (
                 <details className="text-sm">

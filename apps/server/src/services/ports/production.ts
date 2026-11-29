@@ -5,6 +5,7 @@ export {
   getBatch,
   getMaterialRequirements,
   getPlanningProduction,
+  insertBatch,
   getPlanningRecipes,
   recordConsumption,
   recordOutput,

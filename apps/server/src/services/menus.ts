@@ -274,15 +274,28 @@ export async function saveMenu(
     const previousDishes = previous?.dishes ?? [];
     const explicitIds = new Set(input.dishes.flatMap((dish) => (dish.id ? [dish.id] : [])));
     const unmatched = previousDishes.filter((dish) => !dish.id || !explicitIds.has(dish.id));
+    const legacyMatches = new Map<(typeof input.dishes)[number], (typeof previousDishes)[number]>();
+    const legacyDishes = input.dishes.filter((dish) => dish.id === undefined);
+    // Reserve unchanged legacy associations before matching edited dishes with the same name.
+    for (const exact of [true, false]) {
+      for (const dish of legacyDishes) {
+        if (legacyMatches.has(dish)) continue;
+        const keys = new Set(dish.sources.map(sourceKey));
+        const index = unmatched.findIndex(
+          (entry) =>
+            entry.name === dish.name &&
+            (!exact ||
+              (entry.sources.length === keys.size &&
+                entry.sources.every((source) => keys.has(sourceKey(source))))),
+        );
+        if (index >= 0) legacyMatches.set(dish, unmatched.splice(index, 1)[0]!);
+      }
+    }
     const added: MenuSource[] = [];
     const dishes = input.dishes.map((dish) => {
-      // Older clients did not send dish IDs. Match each by name at most once.
-      const index = dish.id ? -1 : unmatched.findIndex((entry) => entry.name === dish.name);
       const existing = dish.id
         ? previousDishes.find((entry) => entry.id === dish.id)
-        : index < 0
-          ? undefined
-          : unmatched.splice(index, 1)[0];
+        : legacyMatches.get(dish);
       if (dish.id && !existing) throw badRequest("Choose a dish from the current menu");
       const retained = new Set(existing?.sources.map(sourceKey));
       added.push(...dish.sources.filter((source) => !retained.has(sourceKey(source))));

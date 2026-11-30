@@ -11,7 +11,7 @@ import { browserApi, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 
 type Option = MenuSource & { label: string };
-type Dish = { key: number; id?: string | undefined; name: string; sources: Option[] };
+type Dish = { key: number; id?: string | null | undefined; name: string; sources: Option[] };
 const menuApi = () => browserApi().v1.workspaces[":slug"].menus;
 
 export function MenuEditLink({ href, children }: { href: string; children: ReactNode }) {
@@ -121,7 +121,7 @@ export function MenuEditor({ slug, data }: { slug: string; data?: Awaited<Return
           ...source,
           label: data?.matrix[key]?.provenance[index]?.label ?? "Unavailable source",
         })),
-      })) ?? [{ key: 0, name: "", sources: [] }],
+      })) ?? [{ key: 0, id: null, name: "", sources: [] }],
   );
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -248,7 +248,7 @@ export function MenuEditor({ slug, data }: { slug: string; data?: Awaited<Return
             disabled={dishes.length >= 100}
             onClick={() => {
               const key = nextKey.current++;
-              setDishes((rows) => [...rows, { key, name: "", sources: [] }]);
+              setDishes((rows) => [...rows, { key, id: null, name: "", sources: [] }]);
             }}
           >
             Add dish

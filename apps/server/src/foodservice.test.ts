@@ -1,5 +1,5 @@
 import { newId } from "@knotworking/core";
-import { kitchenDays, workspaces, workspaceMembers } from "@knotworking/db";
+import { foodMenus, kitchenDays, workspaces, workspaceMembers } from "@knotworking/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
@@ -217,6 +217,12 @@ describe("optional kitchen diary and menus", () => {
     const available = await body(await req("/menus/sources?q=Recipe%20for%20menus"));
     expect(available.options).toEqual([expect.objectContaining({ id: version.id })]);
     const { id } = await body(await req("/menus", "POST", menuInput), 201);
+    const legacyDishes = [
+      { name: "Special", sources: [] },
+      { name: "Special", sources: [{ kind: "recipe" as const, id: version.id as string }] },
+    ];
+    const legacy = await body(await req("/menus", "POST", { name: "Legacy", dishes: legacyDishes }), 201);
+    await ctx.handle.db.update(foodMenus).set({ dishes: legacyDishes }).where(eq(foodMenus.id, legacy.id));
     await body(await other(`/menus/${id}`), 404);
     await body(await other("/menus", "POST", menuInput), 400);
     const read = () => req(`/menus/${id}`, "GET", undefined, staff).then((res) => body(res));
@@ -249,6 +255,22 @@ describe("optional kitchen diary and menus", () => {
     expect(changed.matrix[0].provenance[0].issues).toEqual(
       expect.arrayContaining(["Recipe version superseded", "Declarations differ from approval"]),
     );
+    await body(
+      await req(`/menus/${legacy.id}`, "PUT", {
+        name: "Legacy",
+        revision: 1,
+        dishes: [{ ...legacyDishes[1], id: null }],
+      }),
+      400,
+    );
+    await body(
+      await req(`/menus/${legacy.id}`, "PUT", {
+        name: "Legacy",
+        revision: 1,
+        dishes: [legacyDishes[1]],
+      }),
+    );
+    expect((await body(await req(`/menus/${legacy.id}`))).menu.dishes).toMatchObject([legacyDishes[1]]);
     await body(
       await req(`/menus/${id}`, "PUT", {
         ...menuInput,

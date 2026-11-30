@@ -35,7 +35,7 @@ export const menuDraftSchema = z.object({
   dishes: z
     .array(
       z.object({
-        id: id.optional(),
+        id: id.nullish(),
         name,
         sources: z
           .array(menuSourceSchema)

@@ -32,6 +32,7 @@ export const tokenActionIds = [
   "bi.publish",
   "bi.board_packs",
   "tasks.custom_fields",
+  "intake.manage_forms",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -47,6 +48,13 @@ export interface TokenActionDefinition {
 }
 
 export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinition & { id: K } } = {
+  "intake.manage_forms": {
+    id: "intake.manage_forms",
+    module: "intake",
+    label: "Manage intake forms",
+    description: "Tokens may configure, publish and disable intake forms and email routes.",
+    level: "manage",
+  },
   "purchasing.send": {
     id: "purchasing.send",
     module: "purchasing",
@@ -182,11 +190,16 @@ const personOnly = (module: ModuleId, label: string, kind: PersonOnlyKind): Pers
  * {@link tokenActions} entry.
  */
 export const personOnlyActions: readonly PersonOnlyAction[] = [
+  personOnly("cycles", "Configure team cycle cadence and estimates", "safety"),
+  personOnly("cycles", "Plan tasks into cycles", "safety"),
   personOnly("automation", "Manage and preview task automation rules", "safety"),
   personOnly("automation", "Manage and run automation pipelines", "safety"),
   personOnly("workforce", "Manage personal leave and sickness requests", "attestation"),
   personOnly("workforce_hr", "Access private HR absence records", "attestation"),
   personOnly("workforce_hr", "Prepare, approve and export payroll runs", "sign_off"),
+  personOnly("waste", "Apply or reverse costed waste", "sign_off"),
+  personOnly("pos_import", "Apply or reverse till sales", "sign_off"),
+  personOnly("stock", "Apply or reverse retail counts", "sign_off"),
   // Sign-offs and approvals.
   personOnly("purchase_requests", "Decide or withdraw purchase requests", "sign_off"),
   personOnly("invoicing", "Approve or discard customer invoices and credit notes", "sign_off"),
@@ -288,6 +301,8 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("site", "Record pre-start and changeover checks", "attestation"),
   personOnly("site", "Correct site records", "attestation"),
   personOnly("checklists", "Record completed checklists", "attestation"),
+  personOnly("food_diary", "Record kitchen checks and probe readings", "attestation"),
+  personOnly("food_diary", "Review and sign off a kitchen day", "sign_off"),
   personOnly("checklists", "Correct checklist results", "attestation"),
   personOnly("checklists", "Resolve checklist follow-ups", "attestation"),
   personOnly("maintenance", "Correct maintenance records", "attestation"),

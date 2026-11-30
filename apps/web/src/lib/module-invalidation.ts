@@ -38,6 +38,7 @@ export function affectedModules(changes: readonly SyncChange[]): Set<ModuleId> {
 }
 
 const pages: Record<string, ModuleId> = {
+  intake: "intake",
   items: "items",
   recipes: "recipes",
   stock: "stock",
@@ -65,6 +66,7 @@ const pages: Record<string, ModuleId> = {
 /** Task/doc views already consume their live replica. Only refresh paginated module read models. */
 export function shouldRefreshModulePage(pathname: string, changes: readonly SyncChange[]): boolean {
   const [, , section, subsection] = pathname.split("/");
+  if (section === "intake" && changes.some((c) => c.entity === "team")) return true;
   if (
     section === "task" &&
     changes.some(

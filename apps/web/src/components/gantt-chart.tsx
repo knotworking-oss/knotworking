@@ -67,6 +67,7 @@ const BAR_HEIGHT = 20;
 
 /** Bar colour by state category, from the status palette. */
 const barColor: Record<WorkflowStateType, string> = {
+  triage: "border-status-started bg-status-started/25",
   backlog: "border-status-backlog bg-status-backlog/25",
   unstarted: "border-status-unstarted bg-status-unstarted/25",
   started: "border-status-started bg-status-started/40",
@@ -74,6 +75,7 @@ const barColor: Record<WorkflowStateType, string> = {
   canceled: "border-status-canceled bg-status-canceled/20 opacity-60",
 };
 const markerColor: Record<WorkflowStateType, string> = {
+  triage: "bg-status-started",
   backlog: "bg-status-backlog",
   unstarted: "bg-status-unstarted",
   started: "bg-status-started",
@@ -121,6 +123,7 @@ export function GanttChart({
   onReschedule,
   onOpen,
   defaultZoom = "week",
+  rowLabel = "Tasks",
   className,
 }: {
   tasks: GanttTask[];
@@ -134,6 +137,7 @@ export function GanttChart({
   /** Opens a task (Enter on a bar, or a click without dragging). */
   onOpen?: (task: GanttTask) => void;
   defaultZoom?: Zoom;
+  rowLabel?: string;
   className?: string;
 }) {
   const [zoom, setZoom] = useState<Zoom>(defaultZoom);
@@ -403,7 +407,7 @@ export function GanttChart({
           <div className="flex">
             {/* Task names, sticky on the left. */}
             <ul
-              aria-label="Tasks"
+              aria-label={rowLabel}
               className="sticky left-0 z-10 shrink-0 border-r bg-background"
               style={{ width: NAME_WIDTH }}
             >

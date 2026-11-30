@@ -18,6 +18,7 @@ import { TaskActivity } from "@/components/task-activity";
 import { TaskComments } from "@/components/task-comments";
 import { TaskFollowing } from "@/components/task-following";
 import { TaskLinks } from "@/components/task-links";
+import { TaskCycleEstimate } from "@/components/task-cycle-estimate";
 import { TaskRepeat } from "@/components/task-repeat";
 import { CustomFieldValues } from "@/components/custom-field-values";
 import { TaskDescription } from "@/components/task-description";
@@ -122,6 +123,7 @@ export default async function TaskPage({ params }: Props) {
             <Subtasks key={task.id} initial={initial} initialChildren={children} />
             <TaskDependencies key={task.id} initial={initial} context={context} />
             <TaskLinks key={task.id} taskId={task.id} teamId={task.teamId} />
+            <TaskCycleEstimate key={task.id} task={initial} />
             <TaskTime initial={initial} initialEntries={time?.entries} />
             <TaskAttachments taskId={task.id} initial={attachments} />
             <Backlinks

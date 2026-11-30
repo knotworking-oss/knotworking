@@ -1,5 +1,7 @@
 "use client";
 
+import { IntakeQuestionInput } from "@/components/intake-submission";
+
 import {
   assetKinds,
   salesStatuses,
@@ -307,6 +309,7 @@ const sections = [
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
+  ["roadmap", "Roadmap"],
   ["charts", "Charts"],
   ["dashboard-widgets", "Dashboard widgets"],
   ["dashboard-editor", "Dashboard builder"],
@@ -635,6 +638,35 @@ export function Showcase() {
             </Demo>
           </Section>
 
+          <Section id="intake" title="Intake" description="Submission questions and the team review queue.">
+            <Demo>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="grid gap-3 rounded-lg border bg-card p-4">
+                  <h3 className="font-medium">Facilities request</h3>
+                  <IntakeQuestionInput
+                    field={{ target: "title", label: "Subject", required: true, type: "text", options: [] }}
+                  />
+                  <IntakeQuestionInput
+                    field={{
+                      target: "description",
+                      label: "Details",
+                      required: false,
+                      type: "text",
+                      options: [],
+                    }}
+                  />
+                </div>
+                <div className="space-y-3 rounded-lg border bg-card p-4">
+                  <h3 className="font-medium">Team triage</h3>
+                  <p className="flex items-center gap-2 text-sm">
+                    <StatusIcon type="triage" /> Replace reception light
+                  </p>
+                  <p className="text-sm text-muted-foreground">The light above the visitor desk flickers.</p>
+                </div>
+              </div>
+            </Demo>
+          </Section>
+
           <Section
             id="knotworking"
             title="Status & priority"
@@ -728,6 +760,42 @@ export function Showcase() {
             description="GanttChart: a project's tasks as bars from start to due date (a diamond when only one date is set), coloured by status, with the assignee, an overdue edge, dependency arrows (dashed red when the blocked task starts before its blocker ends), the project's start-to-target range and today. Drag a bar to move it or its edges to change the dates; focus one and use the arrow keys (Shift to change the due date, Alt+Shift the start date)."
           >
             <TimelineDemo />
+          </Section>
+
+          <Section
+            id="roadmap"
+            title="Roadmap"
+            description="Project dates and milestone diamonds in a read-only timeline."
+          >
+            <GanttChart
+              tasks={[
+                {
+                  id: "launch",
+                  title: "New customer portal",
+                  parentId: null,
+                  sortOrder: "a",
+                  startDate: "2026-11-24",
+                  dueDate: "2026-12-18",
+                  status: "started",
+                  statusProgress: 0.5,
+                },
+                {
+                  id: "pilot",
+                  title: "Pilot sign-off",
+                  parentId: "launch",
+                  sortOrder: "a",
+                  startDate: null,
+                  dueDate: "2026-12-04",
+                  status: "unstarted",
+                },
+              ]}
+              relations={[]}
+              today="2026-11-29"
+              canEdit={false}
+              onReschedule={() => {}}
+              defaultZoom="month"
+              rowLabel="Projects and milestones"
+            />
           </Section>
 
           <Section

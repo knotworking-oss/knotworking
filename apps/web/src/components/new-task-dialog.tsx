@@ -147,7 +147,7 @@ function NewTaskDialog({
         states.find((s) => s.id === d.stateId)?.id ??
         states.find((s) => s.type === d.stateType)?.id ??
         states.find((s) => s.type === "unstarted")?.id ??
-        states[0]?.id ??
+        states.find((s) => s.type !== "triage")?.id ??
         ""
       );
     },

@@ -82,6 +82,32 @@ describe("sales-driven material planning", () => {
     expect(row?.periods[0]).toMatchObject({ fromStock: 2, shortage: 1 });
   });
 
+  it("holds linked supply for the reviewed bucket while showing the actual promise", () => {
+    const due = "2026-12-09";
+    const [row] = buildMaterialPlan({
+      today,
+      items: [item("flour")],
+      needs: [need("flour", "2026-12-07", 4), need("flour", due, 6)],
+      recipes: [],
+      supply: [
+        {
+          itemId: "flour",
+          date: "2026-12-02",
+          coverageOn: due,
+          quantity: 6,
+          source: "purchase",
+          reference: "PO-1",
+          draft: true,
+        },
+      ],
+    });
+    expect(row?.periods.map(({ fromSupply, shortage }) => [fromSupply, shortage])).toEqual([
+      [0, 4],
+      [6, 0],
+    ]);
+    expect(row?.supply[0]).toMatchObject({ date: "2026-12-02", coverageOn: due, draft: true });
+  });
+
   it("nets shared components in date order and cascades lead days", () => {
     const rows = buildMaterialPlan({
       today,

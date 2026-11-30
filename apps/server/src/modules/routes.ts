@@ -11,6 +11,9 @@ import type { ModuleId } from "@knotworking/core";
  * Works on concrete paths (`/tasks/0190…/timer`) and on route patterns (`/tasks/:id/timer`).
  */
 const RULES: readonly [RegExp, ModuleId | "platform"][] = [
+  [/^\/intake(\/|$)/, "intake"],
+  [/^\/roadmap(\/|$)/, "roadmap"],
+  [/^\/cycles(\/|$)/, "cycles"],
   [/^\/automation(\/|$)/, "automation"],
   [/^\/accounting(\/|$)/, "accounting"],
   // Dashboards: the catalogue and queries. Each query also checks the modules its dataset reads.
@@ -45,8 +48,11 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/(?:recipes|boms)(\/|$)/, "recipes"],
   // SOPs.
   [/^\/sops(\/|$)/, "sops"],
+  [/^\/waste(\/|$)/, "waste"],
+  [/^\/pos-import(\/|$)/, "pos_import"],
   // Stock: locations, lots and the movement ledger.
   [/^\/stock(\/|$)/, "stock"],
+  [/^\/customer-links(\/|$)/, "platform"], // Checks the target module per link kind.
   [/^\/customers(\/|$)/, "customers"],
   [/^\/invoicing(\/|$)/, "invoicing"],
   [/^\/despatch(\/|$)/, "despatch"],
@@ -80,6 +86,8 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/(?:site\/)?maintenance(\/|$)/, "maintenance"],
   [/^\/site\/calibration-instruments$/, "maintenance"],
   [/^\/checklists(\/|$)/, "checklists"],
+  [/^\/food-diary(\/|$)/, "food_diary"],
+  [/^\/menus(\/|$)/, "menus"],
   // Site programmes: pest control, glass register, storage temperatures, checklists.
   [/^\/site(\/|$)/, "site"],
   // Labels and nutrition: items' labelling data, computed declarations and product labels. Under
@@ -100,6 +108,7 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   // Assistant: the member's own conversations (their provider keys are under /v1/me).
   [/^\/assistant(\/|$)/, "assistant"],
   // Platform.
+  [/^\/facilities(\/|$)/, "platform"],
   [/^\/(bootstrap|sync|events|search|modules|module-settings|settings)$/, "platform"],
   [/^\/(members|invitations|teams|attachments|notifications|token-actions)(\/|$)/, "platform"],
 ];

@@ -83,7 +83,7 @@ type Draft = NotificationDraft;
 async function insertAll(
   tx: Transaction,
   workspaceId: string,
-  actorId: string,
+  actorId: string | null,
   task: Pick<TaskRow, "id"> | null,
   drafts: Draft[],
 ) {
@@ -570,7 +570,7 @@ const MAX_MENTION_NOTIFICATIONS = 50;
 export async function notifyMentioned(
   tx: Transaction,
   workspaceId: string,
-  actorId: string,
+  actorId: string | null,
   source: { task: Pick<TaskRow, "id" | "title"> } | { document: { id: string; title: string } },
   before: DocContent | null | undefined,
   after: DocContent | null | undefined,
@@ -603,11 +603,32 @@ export async function notifyMentioned(
   return insertAll(tx, workspaceId, actorId, "task" in source ? source.task : null, drafts);
 }
 
+export function notifyTriageItemAdded(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string | null,
+  task: Pick<TaskRow, "id" | "title" | "teamId">,
+  recipients: string[],
+) {
+  return insertAll(
+    tx,
+    workspaceId,
+    actorId,
+    task,
+    recipients.map((userId) => ({
+      userId,
+      type: "triage_item_added",
+      module: "intake",
+      data: { taskTitle: task.title, subjectId: task.teamId },
+    })),
+  );
+}
+
 /** A task was just created: tell the assignee unless they assigned it to themselves. */
 export function notifyTaskCreated(
   tx: Transaction,
   workspaceId: string,
-  actorId: string,
+  actorId: string | null,
   task: TaskRow,
 ): Promise<NotificationRow[]> {
   const drafts: Draft[] =

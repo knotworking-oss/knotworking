@@ -34,7 +34,9 @@ import {
 } from "@knotworking/core";
 import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { cycleBootstrap } from "./cycles";
 import { listDocuments } from "./documents";
+import { listInitiatives } from "./roadmap";
 import { listProjectMilestones } from "./project-milestones";
 import { listProjectSections } from "./project-sections";
 import { listTaskRelations } from "./task-relations";
@@ -116,6 +118,8 @@ export async function bootstrap(
     viewRows,
     milestoneRows,
     sectionRows,
+    initiativeRows,
+    cycleRows,
   ] = await Promise.all([
     db
       .select({
@@ -140,7 +144,7 @@ export async function bootstrap(
     can("tasks") ? db.select().from(labels).where(live(labels)).orderBy(asc(labels.name)) : none,
     can("tasks") ? db.select().from(projects).where(live(projects)).orderBy(asc(projects.sortOrder)) : none,
     can("tasks") ? db.select().from(projectTeams).where(live(projectTeams)) : none,
-    can("tasks") ? listTasks(db, workspaceId, { windowCutoff: cutoff }) : none,
+    can("tasks") ? listTasks(db, workspaceId, { windowCutoff: cutoff }, can("cycles")) : none,
     can("tasks")
       ? db
           .select()
@@ -167,9 +171,11 @@ export async function bootstrap(
         )
       : none,
     cutoff ? taskWindowSummary(db, workspaceId, cutoff, can("time")) : null,
-    can("tasks") ? listTaskViews(db, workspaceId, options.userId) : none,
+    can("tasks") ? listTaskViews(db, workspaceId, options.userId, can("cycles")) : none,
     can("tasks") ? listProjectMilestones(db, workspaceId) : none,
     can("tasks") ? listProjectSections(db, workspaceId) : none,
+    can("roadmap") ? listInitiatives(db, workspaceId) : none,
+    can("tasks") && can("cycles") ? cycleBootstrap(db, workspaceId) : { cycles: [], cycleSettings: [] },
   ]);
 
   return {
@@ -187,9 +193,11 @@ export async function bootstrap(
     projects: projectRows,
     projectTeams: projectTeamRows,
     tasks: taskRows,
+    ...cycleRows,
     taskViews: viewRows,
     projectMilestones: milestoneRows,
     projectSections: sectionRows,
+    initiatives: initiativeRows,
     ...(closedWindow ? { closedWindow } : {}),
     /** Label links with their IDs, so clients can apply `task_label` changes (tasks also carry `labelIds`). */
     taskLabels: taskLabelRows,

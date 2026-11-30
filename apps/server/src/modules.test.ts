@@ -146,6 +146,8 @@ describe("member module access", () => {
       recipes: "manage",
       sops: "manage",
       stock: "manage",
+      waste: "manage",
+      pos_import: "manage",
       customers: "manage",
       despatch: "manage",
       sales: "manage",
@@ -178,6 +180,11 @@ describe("member module access", () => {
       crm: "manage",
       invoicing: "manage",
       automation: "manage",
+      intake: "manage",
+      cycles: "manage",
+      roadmap: "manage",
+      food_diary: "manage",
+      menus: "manage",
     });
     // New modules are opt-in: members have nothing until an admin grants it.
     expect((await level(member.cookie)).items).toBe("none");
@@ -207,6 +214,8 @@ describe("member module access", () => {
       "recipes",
       "sops",
       "stock",
+      "waste",
+      "pos_import",
       "customers",
       "despatch",
       "sales",
@@ -239,6 +248,11 @@ describe("member module access", () => {
       "crm",
       "invoicing",
       "automation",
+      "intake",
+      "roadmap",
+      "cycles",
+      "food_diary",
+      "menus",
     ]);
     const row = list.members.find((m: { userId: string }) => m.userId === member.userId);
     expect(row.access.docs).toEqual({ grant: null, effective: "write" });
@@ -423,6 +437,8 @@ describe("member module access", () => {
       recipes: "none",
       sops: "none",
       stock: "none",
+      waste: "none",
+      pos_import: "none",
       customers: "none",
       despatch: "none",
       sales: "none",
@@ -455,6 +471,11 @@ describe("member module access", () => {
       crm: "none",
       invoicing: "none",
       automation: "none",
+      intake: "none",
+      roadmap: "none",
+      cycles: "none",
+      food_diary: "none",
+      menus: "none",
     });
     const headers = { authorization: `Bearer ${docsOnly}`, origin: "" };
     expect((await ctx.req("/v1/workspaces/acme/documents", { headers })).status).toBe(200);

@@ -34,7 +34,7 @@ import { checkBiQueryForViewer, describeCatalogue } from "./bi/query";
 import { listStandards } from "./governance-standards";
 import { memberModuleLevels } from "./module-access";
 import { deliverNotifications } from "./notifications";
-import { listLocations } from "./stock";
+import { listLocations } from "./ports/stock";
 import { getWorkspaceSettings } from "./workspace";
 import { getActiveWorkspaceModules } from "./workspace-modules";
 

@@ -1,3 +1,4 @@
+import { CustomerLinkControls } from "@/components/customer-link-controls";
 import { hasModuleLevel } from "@knotworking/core";
 import { formatMinutes, formatMoney, serviceQuoteStatusLabels } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
@@ -120,6 +121,27 @@ export default async function ServiceQuotePage({
                 </>
               )}
             </Card>
+          )}
+          {hasModuleLevel(
+            boot.modules.find((module) => module.id === "client_services")?.access,
+            "manage",
+          ) && (
+            <>
+              <CustomerLinkControls
+                slug={slug}
+                recordId={id}
+                revision={quote.revision}
+                kind="service-quote"
+                canIssue={quote.status === "issued"}
+              />
+              <CustomerLinkControls
+                slug={slug}
+                recordId={id}
+                revision={quote.revision}
+                kind="service-status"
+                canIssue={Boolean(quote.projectId)}
+              />
+            </>
           )}
           <details className="text-sm print:hidden">
             <summary className="cursor-pointer font-medium">Decision history</summary>

@@ -135,7 +135,7 @@ Projects now have dated milestones, milestone assignment and filtering, progress
 
 ### Phase 3: cycles module (M–L)
 
-Module `cycles`, depends on `tasks`, switched on per team through the Phase 0 team feature.
+Module `cycles` depends on `tasks` and is enabled per team. See the [Cycles guide](../cycles.md) for configuration, rollover and report definitions.
 
 1. `cycles` (team, number, name, start and end date, state derived from dates, auto-created from a team's cadence setting) and a nullable `cycle_id` on tasks. At most one active cycle per team (partial unique index).
 2. **Planning.** A cycle page with backlog on the left and the cycle on the right, drag to commit; capacity from the sum of estimates against a team velocity set by an average of the last N cycles.

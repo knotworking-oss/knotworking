@@ -897,15 +897,26 @@ export async function createOrder(
   stock: StockCheck = stockAllowed,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
-  const notified: NotificationRow[] = [];
-  const result = await db.transaction(async (tx) => {
+  const { order, notified } = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const order = await insertOrder(tx, workspaceId, actorId, input, today, stock);
-    notified.push(...(await notifyIfApprovalNeeded(tx, workspaceId, actorId, order, today)));
-    return getOrder(tx, workspaceId, order.id, today);
+    return createDraftOrder(tx, workspaceId, actorId, input, today, stock);
   });
   void deliverNotifications(db, notified);
-  return result;
+  return order;
+}
+
+/** The normal draft command within a transaction holding the workspace lock. */
+export async function createDraftOrder(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string,
+  input: PurchaseOrderCreateInput,
+  today: string,
+  stock: StockCheck = stockAllowed,
+) {
+  const row = await insertOrder(tx, workspaceId, actorId, input, today, stock);
+  const notified = await notifyIfApprovalNeeded(tx, workspaceId, actorId, row, today);
+  return { order: await getOrder(tx, workspaceId, row.id, today), notified };
 }
 
 /** A draft above the approval threshold tells the managers who may approve it (once per state). */
@@ -1685,8 +1696,13 @@ export async function receiveOrder(
 
 // ─── Suggestions from the material shortfall ─────────────────────────────────
 
-/** Remaining stock receipts on sent purchase orders, dated by the current line or order promise. */
-export async function planningPurchaseSupply(db: Executor, workspaceId: string, itemIds: string[]) {
+/** Remaining stock receipts on sent orders and explicitly linked Demand draft lines. */
+export async function planningPurchaseSupply(
+  db: Executor,
+  workspaceId: string,
+  itemIds: string[],
+  draftLineIds: string[] = [],
+) {
   if (!itemIds.length) return [];
   const entries = await db
     .select({ line: purchaseOrderLines, order: purchaseOrders })
@@ -1697,7 +1713,12 @@ export async function planningPurchaseSupply(db: Executor, workspaceId: string, 
         eq(purchaseOrders.workspaceId, workspaceId),
         eq(purchaseOrderLines.workspaceId, workspaceId),
         isNull(purchaseOrders.deletedAt),
-        eq(purchaseOrders.status, "sent"),
+        or(
+          eq(purchaseOrders.status, "sent"),
+          draftLineIds.length
+            ? and(eq(purchaseOrders.status, "draft"), inArray(purchaseOrderLines.id, draftLineIds))
+            : undefined,
+        ),
         isNull(purchaseOrderLines.deletedAt),
         eq(purchaseOrderLines.kind, "stock"),
         inArray(purchaseOrderLines.itemId, itemIds),
@@ -1713,6 +1734,9 @@ export async function planningPurchaseSupply(db: Executor, workspaceId: string, 
     quantity: outstanding(line.quantity, totals.get(line.id)?.received ?? 0),
     source: "purchase" as const,
     reference: order.reference,
+    referenceId: order.id,
+    lineId: line.id,
+    draft: order.status === "draft",
   }));
 }
 

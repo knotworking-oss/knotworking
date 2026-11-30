@@ -589,3 +589,14 @@ Approval, archive, verification/correction, permit issue/suspend/resume/cancel a
 Accounting connection setup and mapping reviews are administrator actions by signed-in people. All `/accounting/*` configuration routes refuse personal API tokens; no MCP tools expose credentials, financial configuration or sign-off. The optional Accounting module remains off unless the environment explicitly enables it.
 
 Workforce adds `get_workforce_availability` (`module: workforce`): a paged date-only unavailable view, bounded to a 366-day window. It includes no illness/leave type, notes, private record IDs or reviewers, and reports source availability explicitly. Personal requests and all Private HR routes require a person's session, so there are no MCP tools for them. `get_rota` (31-day window: shifts, rostered people, roles, agencies and a date-only `unavailable` flag) and `get_staffing_check` (requirements, who counts, shortfalls and reasons; training detail only for Training readers) are read-only and also declare `module: workforce`. See [Workforce delivery](workforce.md).
+
+Read `intake_forms` and `intake_triage` through `find_records` when the credential can read both Intake and Tasks. For the queue pass a `teamId` UUID in the filters and optionally `snoozed` as `"true"` or `"false"`. Intake uses the workspace HTTP API for managing forms and processing triage. See [Intake and triage](intake.md).
+### Roadmap
+
+`list_initiatives` lists initiatives with their parent and linked project IDs. In catalogue mode,
+use `find_records` with the `initiatives` resource. The token must be able to read both Roadmap and
+its Tasks dependency.
+
+### Cycles
+
+With Tasks and Cycles read access, `list_cycle_reports` returns paginated planned and completed estimates, daily burndown and comparable velocity for a team's cycles.

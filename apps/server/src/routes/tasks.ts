@@ -9,11 +9,12 @@ import {
   taskLinkCreateSchema,
   taskRelationCreateSchema,
   taskUpdateSchema,
+  usesCycleFilter,
 } from "@knotworking/core";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
-import { canRead } from "../middleware/modules";
+import { assertModule, canRead } from "../middleware/modules";
 import { requireWriter } from "../middleware/roles";
 import { listBacklinks } from "../services/backlinks";
 import { emailNotifier } from "../services/notifications";
@@ -52,9 +53,11 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
   .route("/", projectMemberRoutes)
   .route("/", projectUpdateRoutes)
   // ── Tasks ──
-  .get("/tasks", validate("query", taskListQuerySchema), async (c) =>
-    c.json(await queryTasks(c.var.db, c.var.workspace.id, c.req.valid("query"))),
-  )
+  .get("/tasks", validate("query", taskListQuerySchema), async (c) => {
+    const query = c.req.valid("query");
+    if (usesCycleFilter(query.filter)) assertModule(c, "cycles", "read");
+    return c.json(await queryTasks(c.var.db, c.var.workspace.id, query, canRead(c, "cycles")));
+  })
   .get("/tasks/counts", validate("query", z.object({ cutoff: z.iso.datetime() })), async (c) =>
     c.json(
       await taskWindowSummary(c.var.db, c.var.workspace.id, c.req.valid("query").cutoff, canRead(c, "time")),
@@ -71,6 +74,7 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
           c.var.workspace.id,
           c.req.valid("param").id,
           c.req.valid("query")?.context === "true",
+          canRead(c, "cycles"),
         ),
       ),
   )
@@ -80,7 +84,13 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
     validate("query", taskActivityQuerySchema),
     async (c) =>
       c.json(
-        await listTaskActivity(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.req.valid("query")),
+        await listTaskActivity(
+          c.var.db,
+          c.var.workspace.id,
+          c.req.valid("param").id,
+          c.req.valid("query"),
+          canRead(c, "cycles"),
+        ),
       ),
   )
   .get("/tasks/:id/links", validate("param", linkTaskParam), async (c) =>
@@ -196,6 +206,7 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("json"),
           emailNotifier(c.var),
           c.var.credential.kind,
+          { includeCycles: canRead(c, "cycles") },
         ),
       ),
   )

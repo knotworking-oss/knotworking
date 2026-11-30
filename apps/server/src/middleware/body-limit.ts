@@ -16,7 +16,9 @@ export const requestBodyLimit: MiddlewareHandler = async (c, next) => {
   const request = c.req.raw;
   if (!request.body) return next();
   const maxBytes =
-    c.req.path.startsWith("/api/auth/") || c.req.path.startsWith("/v1/public/")
+    c.req.path.startsWith("/api/auth/") ||
+    c.req.path.startsWith("/v1/public/") ||
+    /^\/v1\/workspaces\/[^/]+\/intake(?:\/|$)/.test(c.req.path)
       ? MAX_PUBLIC_JSON_BYTES
       : MAX_JSON_BYTES;
   // Content-Length can reject early, but never substitutes for counting the actual stream.

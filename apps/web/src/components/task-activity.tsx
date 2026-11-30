@@ -42,6 +42,12 @@ function activityText(details: TaskActivityDetails) {
         .map((field) => fieldLabels[field]);
       return `changed the ${new Intl.ListFormat("en", { type: "conjunction" }).format(fields)}`;
     }
+    case "cycle_changed":
+      return details.rollover
+        ? "rolled the task into the current cycle"
+        : details.to
+          ? "changed the task's cycle"
+          : "returned the task to backlog";
     case "dependency_added":
       return "added a dependency";
     case "dependency_removed":
@@ -123,7 +129,14 @@ export function TaskActivity({ taskId }: { taskId: string }) {
                   <span className="font-medium">
                     {event.source === "automation"
                       ? "Automation"
-                      : (event.actorId && idx.users.get(event.actorId)?.name) || "Unknown member"}
+                      : (event.actorId && idx.users.get(event.actorId)?.name) ||
+                        (event.source === "form"
+                          ? "Intake form"
+                          : event.source === "email"
+                            ? "Inbound email"
+                            : event.source === "internal"
+                              ? "System"
+                              : "Unknown member")}
                   </span>{" "}
                   {activityText(event.details)}
                 </span>

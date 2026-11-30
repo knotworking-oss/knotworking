@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { weekStart } from "./demand";
 import { addDays } from "./stock";
-import { roundQuantity } from "./items";
+import { roundQuantity, type UnitCode } from "./items";
 
 const leadDays = z
   .string()
@@ -22,6 +22,10 @@ export interface MaterialNeed {
   reserved?: number;
   source: "sales" | "forecast" | "batch" | "recipe";
   reference: string;
+  referenceId?: string;
+  sourceDocumentId?: string;
+  originConversionId?: string;
+  parentProposal?: { itemId: string; date: string; recipeVersionId: string };
 }
 
 export interface PlanningForecast {
@@ -77,6 +81,10 @@ export interface MaterialSupply {
   quantity: number;
   source: "purchase" | "batch";
   reference: string;
+  referenceId?: string;
+  conversionId?: string;
+  coverageOn?: string;
+  draft?: boolean;
 }
 
 export interface PlanningRecipe {
@@ -206,9 +214,15 @@ export function buildMaterialPlan(input: {
         (a.date ?? "").localeCompare(b.date ?? "") ||
         a.reference.localeCompare(b.reference) ||
         a.source.localeCompare(b.source) ||
-        a.quantity - b.quantity,
+        a.quantity - b.quantity ||
+        (a.referenceId ?? "").localeCompare(b.referenceId ?? ""),
     );
-    const incoming = receipts.filter((r) => r.date && r.date >= input.today);
+    const incoming = receipts
+      .flatMap((receipt) => {
+        const date = receipt.coverageOn ?? receipt.date;
+        return date && date >= input.today ? [{ date, quantity: receipt.quantity }] : [];
+      })
+      .sort((a, b) => a.date.localeCompare(b.date));
     let nextReceipt = 0;
     let receiptsRemaining = 0;
     let surplusRemaining = 0;
@@ -219,7 +233,7 @@ export function buildMaterialPlan(input: {
     for (const date of [...byDate.keys()].sort()) {
       const sources = byDate.get(date)!;
       const required = roundQuantity(sources.reduce((sum, need) => sum + need.quantity, 0));
-      while (nextReceipt < incoming.length && incoming[nextReceipt]!.date! <= date) {
+      while (nextReceipt < incoming.length && incoming[nextReceipt]!.date <= date) {
         const receipt = incoming[nextReceipt++]!;
         receiptsRemaining = roundQuantity(receiptsRemaining + receipt.quantity);
       }
@@ -296,6 +310,7 @@ export function buildMaterialPlan(input: {
               quantity: roundQuantity(line.quantity! * batches),
               source: "recipe",
               reference: `${recipe.code} / ${date}`,
+              parentProposal: { itemId: id, date, recipeVersionId: recipe.versionId },
             });
           }
         } else {
@@ -313,4 +328,58 @@ export function buildMaterialPlan(input: {
     rows.push({ itemId: id, onHand: item.onHand, held, free, periods, supply: receipts });
   }
   return rows;
+}
+
+const conversionSelection = {
+  itemId: z.uuid(),
+  dueOn: z.iso.date(),
+  requiredOn: z.iso.date(),
+  locationId: z.uuid().nullable(),
+};
+
+export const materialConversionSchema = z
+  .object({
+    commandId: z.uuid(),
+    snapshot: z.string().regex(/^[a-f0-9]{64}$/),
+    query: materialPlanQuerySchema,
+    selections: z
+      .array(
+        z.discriminatedUnion("action", [
+          z.object({ ...conversionSelection, action: z.literal("buy"), supplierId: z.uuid() }),
+          z.object({ ...conversionSelection, action: z.literal("make"), lineId: z.uuid().nullable() }),
+        ]),
+      )
+      .min(1)
+      .max(50),
+  })
+  .superRefine(({ selections }, ctx) => {
+    const unique = new Set(selections.map(({ itemId, dueOn }) => `${itemId}/${dueOn}`));
+    if (unique.size !== selections.length)
+      ctx.addIssue({ code: "custom", path: ["selections"], message: "Select each proposal once" });
+  });
+
+export type MaterialConversionInput = z.infer<typeof materialConversionSchema>;
+export type MaterialSelection = MaterialConversionInput["selections"][number];
+
+/** Each proposal keeps its own purchase line. Group only matching supplier, location and date. */
+export function groupMaterialPurchases<
+  T extends { selection: Extract<MaterialSelection, { action: "buy" }> },
+>(purchases: readonly T[]) {
+  const groups = new Map<string, T[]>();
+  for (const purchase of purchases) {
+    const { supplierId, requiredOn, locationId } = purchase.selection;
+    append(groups, `${supplierId}/${requiredOn}/${locationId ?? ""}`, purchase);
+  }
+  return [...groups.values()];
+}
+
+export interface MaterialConversionLineage {
+  itemId: string;
+  itemCode: string;
+  unit: UnitCode;
+  dueOn: string;
+  shortage: number;
+  quantity: number;
+  sources: MaterialNeed[];
+  recipe?: NonNullable<Proposal["recipe"]> | undefined;
 }

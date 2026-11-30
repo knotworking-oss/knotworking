@@ -252,3 +252,198 @@ it("projects outstanding sales, forecast consumption and time-phased net materia
     await ctx.handle.close();
   }
 }, 60_000);
+
+it("atomically converts reviewed materials, retains lineage, and nets the live draft and batch", async () => {
+  const ctx = await makeApp({ seed: true });
+  try {
+    const ada = (await signIn(ctx, "ada@knotworking.dev")).cookie;
+    const marcus = (await signIn(ctx, "marcus@knotworking.dev")).cookie;
+    const today = todayInZone(DEFAULT_TIME_ZONE);
+    const due = addWeeks(weekStart(today), 1);
+    const late = addWeeks(due, 1);
+    const req = (method: string, path: string, json?: unknown, cookie = ada) =>
+      ctx.req(`/v1/workspaces/acme${path}`, { method, json, cookie });
+    const call = async (method: string, path: string, json?: unknown, status = 200, cookie = ada) => {
+      const res = await req(method, path, json, cookie);
+      const body = await res.json();
+      expect(res.status, `${method} ${path}: ${JSON.stringify(body)}`).toBe(status);
+      return body;
+    };
+    const item = async (code: string, type: string, unit: string) =>
+      (await call("POST", "/items", { code, name: code, type, unit }, 201)).id as string;
+    const cake = await item("CONVERT-CAKE", "finished", "each");
+    const flour = await item("CONVERT-FLOUR", "ingredient", "kg");
+    const bag = await item("CONVERT-BAG", "packaging", "each");
+    const location = await call("POST", "/stock/locations", { code: "CONVERT-LOC", name: "Conversion" }, 201);
+    const supplier = await call("POST", "/suppliers", { name: "Conversion Supplier" }, 201);
+    await call("POST", `/suppliers/${supplier.id}/approval`, { status: "approved" });
+    const line = await call("POST", "/production/lines", { name: "Conversion line" }, 201);
+    const recipe = await call(
+      "POST",
+      "/recipes",
+      {
+        code: "CONVERT-RECIPE",
+        name: "Cake",
+        outputItemId: cake,
+        draft: {
+          yieldQuantity: 12,
+          yieldUnit: "each",
+          lines: [
+            { itemId: flour, quantity: 1.25, unit: "kg" },
+            { itemId: bag, quantity: 2, unit: "each" },
+          ],
+        },
+      },
+      201,
+    );
+    await call("POST", `/recipes/${recipe.id}/draft/approve`);
+    const forecast = (quantity: number) =>
+      call("PUT", "/demand/lines", {
+        lines: [{ itemId: cake, period: due, quantity }],
+      });
+    await forecast(13);
+    const planPath = `/demand/material-plan?to=${due}`;
+    const convertPath = "/demand/material-conversions";
+    const getPlan = () => call("GET", planPath);
+    const selections = [
+      {
+        itemId: flour,
+        action: "buy",
+        dueOn: due,
+        requiredOn: late,
+        locationId: location.id,
+        supplierId: supplier.id,
+      },
+      {
+        itemId: bag,
+        action: "buy",
+        dueOn: due,
+        requiredOn: late,
+        locationId: location.id,
+        supplierId: supplier.id,
+      },
+      { itemId: cake, action: "make", dueOn: due, requiredOn: due, locationId: location.id, lineId: line.id },
+    ];
+    const snapshot = (await getPlan()).snapshot;
+    await forecast(14); // Same proposed whole-batch size, different reviewed source requirement.
+    const payload = {
+      commandId: newId(),
+      query: { to: due },
+      selections,
+      snapshot: (await getPlan()).snapshot,
+    };
+    await call("POST", convertPath, { ...payload, snapshot }, 409);
+    await call("POST", convertPath, { ...payload, selections: [...selections, selections[0]] }, 400);
+
+    const { members } = await call("GET", "/members");
+    const member = members.find((entry: { email: string }) => entry.email === "marcus@knotworking.dev");
+    for (const module of ["items", "sales", "stock", "recipes", "production", "purchasing", "demand"])
+      await call("PUT", `/members/${member.userId}/module-access/${module}`, {
+        level: module === "demand" ? "write" : "read",
+      });
+    await call("POST", convertPath, payload, 403, marcus);
+    await call("PUT", `/members/${member.userId}/module-access/purchasing`, { level: "write" });
+    await call("POST", convertPath, payload, 403, marcus);
+
+    // The draft would be inserted before the invalid batch location fails.
+    const invalid = {
+      ...payload,
+      selections: selections.map((entry) =>
+        entry.action === "make" ? { ...entry, locationId: newId() } : entry,
+      ),
+    };
+    const ordersBefore = (await call("GET", "/purchasing/orders")).total;
+    await call("POST", convertPath, invalid, 404);
+    expect((await call("GET", "/purchasing/orders")).total).toBe(ordersBefore);
+    expect((await getPlan()).snapshot).toBe(payload.snapshot);
+    expect((await call("GET", convertPath)).conversions).toEqual([]);
+
+    const competing = await Promise.all([
+      req("POST", convertPath, payload),
+      req("POST", convertPath, { ...payload, commandId: newId() }),
+    ]);
+    expect(competing.map((res) => res.status).sort()).toEqual([201, 409]);
+    const winner = await competing.find((res) => res.status === 201)!.json();
+    expect(await call("POST", convertPath, { ...payload, commandId: winner.commandId }, 201)).toEqual(winner);
+    await call(
+      "POST",
+      convertPath,
+      { ...payload, commandId: winner.commandId, selections: selections.slice(1) },
+      409,
+    );
+
+    const find = (plan: any, itemId: string) => plan.rows.find((row: any) => row.itemId === itemId);
+    const [flourLink, bagLink, make] = winner.conversions;
+    expect(flourLink.destinationId).toBe(bagLink.destinationId);
+    expect(flourLink.purchaseLineId).not.toBe(bagLink.purchaseLineId);
+    expect(flourLink.lineage).toEqual([
+      expect.objectContaining({
+        itemId: flour,
+        quantity: 2500,
+        unit: "g",
+        sources: [
+          expect.objectContaining({
+            source: "recipe",
+            parentProposal: expect.objectContaining({ itemId: cake }),
+          }),
+        ],
+      }),
+      expect.objectContaining({
+        itemId: cake,
+        shortage: 14,
+        quantity: 24,
+        unit: "each",
+        sources: [
+          expect.objectContaining({ source: "forecast", referenceId: expect.any(String), quantity: 14 }),
+        ],
+      }),
+    ]);
+    const poPath = `/purchasing/orders/${flourLink.destinationId}`;
+    const batchPath = `/production/batches/${make.destinationId}`;
+    expect(await call("GET", poPath)).toMatchObject({
+      status: "draft",
+      expectedOn: late,
+      lines: [
+        expect.objectContaining({ id: flourLink.purchaseLineId, unit: "g" }),
+        expect.objectContaining({ id: bagLink.purchaseLineId, unit: "each" }),
+      ],
+    });
+    expect(await call("GET", batchPath)).toMatchObject({
+      status: "planned",
+      plannedOn: due,
+      line: { id: line.id },
+      outputLocation: { id: location.id },
+      planned: { base: 24 },
+    });
+    await call("PATCH", batchPath, { plannedOn: late });
+    expect(find(await getPlan(), cake)).toMatchObject({
+      periods: [expect.objectContaining({ proposal: null })],
+      supply: [expect.objectContaining({ date: late, coverageOn: due })],
+    });
+    await call("PATCH", batchPath, { plannedOn: due });
+    const converted = await getPlan();
+    expect(find(converted, cake).periods[0].proposal).toBeNull();
+    expect(find(converted, bag)).toMatchObject({
+      periods: [expect.objectContaining({ proposal: null })],
+      supply: [expect.objectContaining({ draft: true, quantity: 4, date: late, coverageOn: due })],
+    });
+    await call("PATCH", poPath, {
+      lines: [
+        { id: flourLink.purchaseLineId, itemId: flour, quantity: 2500, unit: "g" },
+        { id: bagLink.purchaseLineId, itemId: bag, quantity: 3, unit: "each" },
+      ],
+    });
+    expect(find(await getPlan(), bag).periods[0].proposal.quantity).toBe(1);
+    await call("POST", `${poPath}/send`, {});
+    expect(find(await getPlan(), bag).periods[0].proposal.quantity).toBe(1);
+    await call("POST", `${poPath}/cancel`, { reason: "Changing supplier" });
+    await call("POST", `${batchPath}/cancel`, { reason: "Replan output" });
+    const cancelled = await getPlan();
+    expect(find(cancelled, bag).periods[0].proposal.quantity).toBe(4);
+    expect(find(cancelled, cake).periods[0].proposal.quantity).toBe(24);
+    expect(find(cancelled, flour).periods[0].proposal.quantity).toBe(2500);
+    expect((await call("GET", convertPath)).conversions).toHaveLength(3);
+  } finally {
+    await ctx.handle.close();
+  }
+}, 120_000);

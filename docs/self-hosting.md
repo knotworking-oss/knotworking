@@ -311,3 +311,5 @@ The `api`, `web` and `mcp` containers have Docker health checks, and `web` and `
 | `POSTGRES_PASSWORD` is missing a value        | Set it in `deploy/.env` (`openssl rand -hex 24`). There is intentionally no default.                                                                                                                                                       |
 | Lost the setup link                           | `docker compose --env-file deploy/.env restart api`, then check `logs api` for a new one                                                                                                                                                   |
 | Logs                                          | `docker compose --env-file deploy/.env logs -f api web caddy`                                                                                                                                                                              |
+
+Inbound email-to-task is configured independently of outgoing SMTP. See [Intake and triage](intake.md#inbound-email-relay).

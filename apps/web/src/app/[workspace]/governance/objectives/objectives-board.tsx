@@ -18,13 +18,14 @@ import { Field, FieldLabel } from "@knotworking/ui/components/field";
 import { Input } from "@knotworking/ui/components/input";
 import { Textarea } from "@knotworking/ui/components/textarea";
 import { Plus } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import {
   GovernanceDueBadge,
   GovernanceObjectiveStatusBadge,
   GovernanceRagBadge,
 } from "@/components/governance-badges";
-import type { GovernanceObjective } from "@/lib/api";
+import type { GovernanceObjective, getRoadmapGoals } from "@/lib/api";
 import { browserApi, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 import { useWorkspaceToday } from "@/lib/workspace-time";
@@ -34,7 +35,15 @@ import { EnumSelect, GovernanceFrame, MemberSelect } from "../governance-nav";
 const gov = () => browserApi().v1.workspaces[":slug"].governance;
 
 /** Management review → objectives: food safety and quality objectives and their progress. */
-export function ObjectivesBoard({ slug, objectives }: { slug: string; objectives: GovernanceObjective[] }) {
+export function ObjectivesBoard({
+  slug,
+  objectives,
+  roadmapLinks,
+}: {
+  slug: string;
+  objectives: GovernanceObjective[];
+  roadmapLinks: Awaited<ReturnType<typeof getRoadmapGoals>>["links"];
+}) {
   const canWrite = useWorkspace().can("governance", "write");
   const [dialog, setDialog] = useState<
     | { kind: "edit"; objective: GovernanceObjective | null }
@@ -60,7 +69,7 @@ export function ObjectivesBoard({ slug, objectives }: { slug: string; objectives
       ) : (
         <div className="grid gap-3 md:grid-cols-2">
           {objectives.map((o) => (
-            <Card key={o.id}>
+            <Card key={o.id} id={`objective-${o.id}`}>
               <CardHeader>
                 <CardTitle className="flex flex-wrap items-center gap-2">
                   {o.title}
@@ -75,6 +84,21 @@ export function ObjectivesBoard({ slug, objectives }: { slug: string; objectives
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-2 text-sm">
+                {roadmapLinks
+                  .filter((row) => row.objectiveId === o.id)
+                  .map((row) => (
+                    <Link
+                      key={`${row.target}-${row.targetId}`}
+                      className="underline"
+                      href={
+                        row.target === "initiative"
+                          ? `/${slug}/roadmap?initiative=${row.targetId}`
+                          : `/${slug}/projects/${row.targetId}`
+                      }
+                    >
+                      {row.target === "initiative" ? "Initiative" : "Project"} · {row.targetName}
+                    </Link>
+                  ))}
                 {(o.measure || o.target) && (
                   <div>
                     {o.measure}

@@ -115,12 +115,15 @@ docs/           Architecture, data model and design system guides
 - [Workforce delivery](docs/workforce.md) — leave/absence, rotas and agency workers, competence-based staffing checks and privacy boundaries
 - [Xero adapter](docs/xero.md) — purchase-invoice HTTP implementation, tests and live-acceptance limits
 - [Accounting integrations](docs/accounting.md) — shared posting foundation, optional provider adapters and contribution guide
+- [Customer self-service links](docs/customer-access.md) — share issued quotes and invoices or provide customer-visible delivery status
 - [Modules](docs/modules.md) — switching modules on per environment, per-member access, and the contract for new modules
+- [Facilities and outlets](docs/facilities.md) — site register, report access and stock and production views
 - [Data model](docs/data-model.md) — entities and the conventions that make them sync-friendly
 - [Self-hosting](docs/self-hosting.md) — Docker Compose on a local server or cloud VM, HTTPS, backups, managing access
 - [Desktop app](docs/desktop.md) — the Tauri app: running it, how it connects to a server
 - [MCP server](docs/mcp.md) — let AI agents (Claude Code, Claude Desktop) use Knotworking through scoped API tokens
 - [Assistant](docs/assistant.md) — the ⌘J AI sidebar, using each person's own API key (Claude, OpenAI, Gemini and more) with their permissions
+- [Retail waste, till sales and counts](docs/retail.md) — reviewed retail stock and cost workflows
 - [Business intelligence](docs/modules.md#dashboards-bi) — dashboards, board packs and verified analyses
 - [Calendar sync](docs/calendar.md): connecting Google and Microsoft, what syncs, and provider setup
 - [Database](docs/database.md) — free hosting options (Neon, Supabase) and connection setup

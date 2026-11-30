@@ -68,6 +68,7 @@ import { mountFakePurchasing } from "./fake-purchasing";
 import { mountFakeCosting } from "./fake-costing";
 import { mountFakeMaintenance } from "./fake-maintenance";
 import { mountFakeAutomation } from "./fake-automation";
+import { mountFakeRoadmap } from "./fake-roadmap";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
 import { mountFakeSite } from "./fake-site";
@@ -1210,7 +1211,27 @@ export function createFakeApi() {
   const purchaseInvoicesModule = mountFakePurchaseInvoices(app, ws, purchasingModule);
   const costingModule = mountFakeCosting(app, ws);
   const maintenanceModule = mountFakeMaintenance(app, ws, assetsModule);
+  app.get(`${ws}/cycles/:teamId/reports`, (c) => {
+    if (!moduleAccess.cycles || moduleAccess.cycles === "none" || moduleAccess.tasks === "none")
+      return c.json(err("module_forbidden", "Cycles access required"), 403);
+    if (c.req.param("teamId") !== ids.eng) return c.json(err("not_found", "Team not found"), 404);
+    return c.json({ reports: [{ number: 1, planned: 8, completed: 5 }], velocity: {}, nextCursor: null });
+  });
   mountFakeAutomation(app, ws);
+  app.get(`${ws}/intake/forms`, (c) =>
+    c.json({
+      forms: [{ id: "form-1", name: "Facilities requests", visibility: "members", configuration: null }],
+    }),
+  );
+  app.get(`${ws}/intake/triage`, (c) =>
+    c.json({
+      items: [],
+      nextCursor: null,
+      teamId: c.req.query("teamId"),
+      snoozed: c.req.query("snoozed"),
+    }),
+  );
+  mountFakeRoadmap(app, ws);
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
   const siteModule = mountFakeSite(app, ws, assetsModule, maintenanceModule);

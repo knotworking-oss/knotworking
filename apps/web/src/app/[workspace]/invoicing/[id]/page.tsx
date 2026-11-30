@@ -1,3 +1,4 @@
+import { CustomerLinkControls } from "@/components/customer-link-controls";
 import { hasModuleLevel, invoiceSourceModules } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
@@ -186,6 +187,15 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
                 ))}
               </ul>
             </section>
+          )}
+          {canApprove && doc.kind === "invoice" && (
+            <CustomerLinkControls
+              slug={slug}
+              recordId={id}
+              revision={doc.revision}
+              kind="invoice"
+              canIssue={doc.status === "issued"}
+            />
           )}
           <details className="text-sm">
             <summary className="cursor-pointer font-medium">Document history</summary>

@@ -1,5 +1,6 @@
 "use client";
 
+import { hasTeamFeature } from "@knotworking/core";
 import {
   Sidebar,
   SidebarContent,
@@ -60,6 +61,7 @@ export interface SidebarData {
   initialDefaultArea: string | null;
   initialLastArea: string | null;
   initialTeamsCollapsed: boolean;
+  showFacilities?: boolean;
 }
 
 export function AppSidebar({
@@ -71,6 +73,7 @@ export function AppSidebar({
   initialDefaultArea,
   initialLastArea,
   initialTeamsCollapsed,
+  showFacilities,
 }: SidebarData) {
   const pathname = usePathname();
   const { setOpenMobile } = useSidebar();
@@ -93,7 +96,11 @@ export function AppSidebar({
   const [lastAreaId, setLastArea] = useLastArea(slug, initialLastArea);
   const area = resolveArea({ pathname, slug, stored: lastAreaId, preferred: defaultAreaId, access });
   const sections = useMemo(() => visibleSections(area, access), [area, access]);
-  const pinned = useMemo(() => visiblePinned(access), [access]);
+  const hasCycles = idx.boot.teams.some((team) => hasTeamFeature(team, "cycles"));
+  const pinned = useMemo(
+    () => visiblePinned(access).filter((item) => item.path !== "cycles" || hasCycles),
+    [access, hasCycles],
+  );
   const [teamsCollapsed, setTeamsCollapsed] = useTeamsCollapsed(slug, initialTeamsCollapsed);
   // Folded, the team whose page is open stays listed, so the viewer can see where they are.
   const visibleTeams = teamsCollapsed
@@ -318,7 +325,7 @@ export function AppSidebar({
       <SidebarFooter>
         <SidebarMenu>
           <SidebarMenuItem>
-            <UserMenu user={user} slug={slug} />
+            <UserMenu user={user} slug={slug} showFacilities={showFacilities} />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarFooter>

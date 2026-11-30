@@ -2,9 +2,14 @@
  * Demand module: demand per product per ISO week (by customer), CSV imports, and the history of
  * every change. See docs/modules.md and `@knotworking/core` demand.ts.
  */
-import type { DemandAction, DemandSource } from "@knotworking/core";
+import type {
+  DemandAction,
+  DemandSource,
+  MaterialConversionLineage,
+  MaterialSelection,
+} from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { date, index, integer, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { date, index, integer, jsonb, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { items } from "./items";
@@ -129,4 +134,23 @@ export const demandHistory = pgTable(
     index("demand_history_line_idx").on(t.lineId, t.createdAt),
     index("demand_history_workspace_item_idx").on(t.workspaceId, t.itemId, t.periodStart),
   ],
+);
+
+/** Immutable review and destination links. Live supply comes from Purchasing and Production. */
+export const materialConversions = pgTable(
+  "material_conversions",
+  {
+    id: pk(),
+    workspaceId: workspaceRef(),
+    actorId: uuid("actor_id").references(() => users.id, { onDelete: "set null" }),
+    commandId: uuid("command_id").notNull(),
+    snapshot: text("snapshot").notNull(),
+    selection: jsonb("selection").$type<MaterialSelection>().notNull(),
+    lineage: jsonb("lineage").$type<MaterialConversionLineage[]>().notNull(),
+    destinationId: uuid("destination_id").notNull(),
+    destinationReference: text("destination_reference").notNull(),
+    purchaseLineId: uuid("purchase_line_id"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("material_conversions_workspace_created_idx").on(t.workspaceId, t.createdAt)],
 );

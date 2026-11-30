@@ -1,5 +1,6 @@
 import {
   hasModuleLevel,
+  usesCycleFilter,
   type ModuleAccessLevel,
   type TaskViewCreateInput,
   type TaskViewUpdateInput,
@@ -31,21 +32,33 @@ function visibleViews(db: Executor, workspaceId: string, userId?: string, id?: s
     );
 }
 
-export async function listTaskViews(db: Executor, workspaceId: string, userId?: string) {
-  return (await visibleViews(db, workspaceId, userId).orderBy(asc(taskViews.name), asc(taskViews.id))).map(
-    (row) => row.view,
-  );
+export async function listTaskViews(
+  db: Executor,
+  workspaceId: string,
+  userId?: string,
+  includeCycles = false,
+) {
+  return (await visibleViews(db, workspaceId, userId).orderBy(asc(taskViews.name), asc(taskViews.id)))
+    .map((row) => row.view)
+    .filter((view) => includeCycles || !usesCycleFilter(view.spec.filter));
 }
 
-export async function getTaskView(db: Executor, workspaceId: string, userId: string, id: string) {
+export async function getTaskView(
+  db: Executor,
+  workspaceId: string,
+  userId: string,
+  id: string,
+  includeCycles = false,
+) {
   const [row] = await visibleViews(db, workspaceId, userId, id);
-  if (!row) throw notFound("Task view");
+  if (!row || (!includeCycles && usesCycleFilter(row.view.spec.filter))) throw notFound("Task view");
   return row.view;
 }
 
 interface Actor {
   id: string;
   level: ModuleAccessLevel;
+  includeCycles: boolean;
 }
 
 export async function createTaskView(
@@ -54,6 +67,7 @@ export async function createTaskView(
   actor: Actor,
   input: TaskViewCreateInput,
 ) {
+  assertCycleViewAccess(actor, input.spec);
   if (input.scope === "workspace" && !hasModuleLevel(actor.level, "manage"))
     throw new ApiError(403, "forbidden", "Managing Tasks is required to create a workspace view");
   return db.transaction(async (tx) => {
@@ -83,9 +97,10 @@ export async function changeTaskView(
   id: string,
   patch: TaskViewUpdateInput | null,
 ) {
+  assertCycleViewAccess(actor, patch?.spec);
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const view = await getTaskView(tx, workspaceId, actor.id, id);
+    const view = await getTaskView(tx, workspaceId, actor.id, id, actor.includeCycles);
     if (view.ownerId !== actor.id && !hasModuleLevel(actor.level, "manage"))
       throw new ApiError(403, "forbidden", "Only the view owner or a Tasks manager can edit this view");
     const [next] = await tx
@@ -99,4 +114,9 @@ export async function changeTaskView(
     ]);
     return next!;
   });
+}
+
+function assertCycleViewAccess(actor: Actor, spec?: TaskViewCreateInput["spec"]) {
+  if (!actor.includeCycles && usesCycleFilter(spec?.filter))
+    throw new ApiError(403, "module_forbidden", "Cycle filters require access to Cycles");
 }

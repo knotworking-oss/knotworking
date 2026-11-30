@@ -3,6 +3,7 @@
  * dependencies, and comments. Teams are platform (`../schema`). See docs/modules.md.
  */
 import type {
+  CycleEstimateScale,
   CustomFieldOption,
   CustomFieldTarget,
   CustomFieldType,
@@ -196,6 +197,42 @@ export const projectUpdateComments = pgTable(
 
 // ─── Tasks ──────────────────────────────────────────────────────────────────
 
+export const cycleSettings = pgTable("cycle_settings", {
+  id: uuid("team_id")
+    .primaryKey()
+    .references(() => teams.id, { onDelete: "cascade" }),
+  workspaceId: workspaceRef(),
+  cadenceDays: integer("cadence_days").notNull(),
+  estimateScale: text("estimate_scale").$type<CycleEstimateScale>().notNull(),
+});
+
+export const cycles = pgTable(
+  "cycles",
+  {
+    id: pk(),
+    workspaceId: workspaceRef(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    number: integer("number").notNull(),
+    name: text("name").notNull(),
+    startsOn: date("starts_on").notNull(),
+    /** Exclusive workspace-local date. */
+    endsOn: date("ends_on").notNull(),
+    estimateScale: text("estimate_scale").$type<CycleEstimateScale>().notNull(),
+    activeSlot: boolean("active_slot").notNull().default(false),
+    rolledOverAt: ts("rolled_over_at"),
+  },
+  (t) => [
+    uniqueIndex("cycles_team_number_key").on(t.teamId, t.number),
+    uniqueIndex("cycles_team_start_key").on(t.teamId, t.startsOn),
+    uniqueIndex("cycles_one_active_per_team")
+      .on(t.teamId)
+      .where(sql`${t.activeSlot}`),
+    check("cycles_dates_in_order", sql`${t.endsOn} > ${t.startsOn}`),
+  ],
+);
+
 export const tasks = pgTable(
   "tasks",
   {
@@ -205,6 +242,7 @@ export const tasks = pgTable(
       .notNull()
       .references(() => teams.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
+    source: text("source").$type<"form" | "email">(),
     reference: text("reference"),
     description: jsonb("description").$type<DocContent>(),
     stateId: uuid("state_id")
@@ -214,6 +252,8 @@ export const tasks = pgTable(
     priority: smallint("priority").notNull().default(0),
     /** Time estimate in minutes, compared with the task's logged `time_entries`. */
     estimateMinutes: integer("estimate_minutes"),
+    estimatePoints: integer("estimate_points"),
+    cycleId: uuid("cycle_id").references(() => cycles.id, { onDelete: "set null" }),
     assigneeId: uuid("assignee_id").references(() => users.id, { onDelete: "set null" }),
     creatorId: uuid("creator_id").references(() => users.id, { onDelete: "set null" }),
     projectId: uuid("project_id").references(() => projects.id, { onDelete: "set null" }),
@@ -231,6 +271,9 @@ export const tasks = pgTable(
   },
   (t) => [
     index("tasks_workspace_updated_idx").on(t.workspaceId, t.updatedAt),
+    index("tasks_cycle_idx")
+      .on(t.cycleId)
+      .where(sql`${t.cycleId} is not null`),
     index("tasks_team_state_idx").on(t.teamId, t.stateId),
     index("tasks_assignee_idx").on(t.assigneeId),
     index("tasks_project_idx").on(t.projectId),
@@ -266,6 +309,25 @@ export const taskLabels = pgTable(
     ...timestamps(),
   },
   (t) => [uniqueIndex("task_labels_task_label_key").on(t.taskId, t.labelId)],
+);
+
+/** Task transitions used to reconstruct each cycle at a local-day boundary. */
+export const cycleTaskEvents = pgTable(
+  "cycle_task_events",
+  {
+    sequence: integer("sequence").primaryKey().generatedAlwaysAsIdentity(),
+    cycleId: uuid("cycle_id")
+      .notNull()
+      .references(() => cycles.id, { onDelete: "cascade" }),
+    taskId: uuid("task_id").notNull(),
+    happenedAt: ts("happened_at").notNull(),
+    present: boolean("present").notNull(),
+    estimateMinutes: integer("estimate_minutes"),
+    estimatePoints: integer("estimate_points"),
+    completedAt: ts("completed_at"),
+    canceledAt: ts("canceled_at"),
+  },
+  (t) => [index("cycle_task_events_history_idx").on(t.cycleId, t.happenedAt, t.sequence)],
 );
 
 export const taskEvents = pgTable(

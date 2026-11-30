@@ -30,6 +30,8 @@ export const moduleIds = [
   "recipes",
   "sops",
   "stock",
+  "waste",
+  "pos_import",
   "customers",
   "despatch",
   "sales",
@@ -62,6 +64,11 @@ export const moduleIds = [
   "crm",
   "invoicing",
   "automation",
+  "intake",
+  "roadmap",
+  "cycles",
+  "food_diary",
+  "menus",
 ] as const;
 export type ModuleId = (typeof moduleIds)[number];
 
@@ -104,6 +111,36 @@ export interface ModuleDefinition {
 }
 
 export const modules: Record<ModuleId, ModuleDefinition> = {
+  intake: {
+    id: "intake",
+    name: "Intake",
+    description: "Submission forms and per-team task triage.",
+    dependsOn: ["tasks"],
+    enhancedBy: [],
+    defaultAccess: "role",
+    defaultActive: false,
+    syncEntities: ["intake_form", "intake_submission", "intake_triage"],
+  },
+  roadmap: {
+    id: "roadmap",
+    name: "Roadmap",
+    description: "Initiatives, project and milestone timelines, and team workload.",
+    dependsOn: ["tasks"],
+    enhancedBy: ["governance", "workforce"],
+    defaultAccess: "role",
+    defaultActive: false,
+    syncEntities: ["initiative", "roadmap_goal", "roadmap_working_hours"],
+  },
+  cycles: {
+    id: "cycles",
+    name: "Cycles",
+    description: "Team cadence, backlog planning and delivery reports.",
+    dependsOn: ["tasks"],
+    enhancedBy: [],
+    defaultAccess: "role",
+    defaultActive: false,
+    syncEntities: ["cycle", "cycle_settings"],
+  },
   automation: {
     id: "automation",
     name: "Automation",
@@ -269,6 +306,26 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     // Keep the existing entity IDs so earlier sync log entries retain their owner.
     syncEntities: ["site_asset", "site_maintenance_task", "site_maintenance_record", "site_work_order"],
   },
+  food_diary: {
+    id: "food_diary",
+    name: "Kitchen diary",
+    description: "Opening and closing checks, probe readings and daily review history.",
+    dependsOn: ["checklists"],
+    enhancedBy: [],
+    defaultActive: false,
+    defaultAccess: "none",
+    syncEntities: [],
+  },
+  menus: {
+    id: "menus",
+    name: "Menus",
+    description: "Dishes linked to approved recipe versions and food items, with an allergen matrix.",
+    dependsOn: ["recipes", "food_items"],
+    enhancedBy: [],
+    defaultActive: false,
+    defaultAccess: "none",
+    syncEntities: [],
+  },
   checklists: {
     id: "checklists",
     name: "Checklists",
@@ -344,6 +401,26 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "none",
     defaultActive: true,
     syncEntities: ["stock_location", "stock_lot", "stock_movement", "lot_release_rule"],
+  },
+  waste: {
+    id: "waste",
+    name: "Waste",
+    description: "Record waste by reason and cost, with optional reviewed stock deductions.",
+    dependsOn: ["items"],
+    enhancedBy: ["stock"],
+    defaultAccess: "none",
+    defaultActive: false,
+    syncEntities: [],
+  },
+  pos_import: {
+    id: "pos_import",
+    name: "Till sales",
+    description: "Review and import till sales with stock depletion and per-item gross profit.",
+    dependsOn: ["items"],
+    enhancedBy: ["stock"],
+    defaultAccess: "none",
+    defaultActive: false,
+    syncEntities: [],
   },
   customers: {
     id: "customers",

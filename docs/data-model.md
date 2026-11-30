@@ -212,3 +212,31 @@ Standards gap analysis (G1, governance module): `governance_standards` (code, na
 Dashboard tables (`packages/db/src/schema/bi.ts`): `bi_dashboards` (scope `workspace` or `module:<id>`, title, description, spec, status `draft`/`published`, audience `workspace`/`members` with `audience_user_ids`, version, owner, published and archived by whom, `is_template` for dashboards offered under "New dashboard"), `bi_dashboard_versions` (one row per saved version, append-only), `bi_snapshots` (frozen board snapshots with the view they were taken with, append-only; `kind` is `dashboard` or `analysis`, a verified agent analysis whose figures, sources and formulas are in `results.analysis`) and `bi_board_packs` (ordered snapshots with commentary and a cover; `draft` until issued to an audience, then never changed). Sync-log handling: `bi_dashboards` and `bi_dashboard_versions` (definitions and their history) are written in a transaction that calls `recordChanges`, and `redactChanges` filters them by audience: a dashboard the member may not open arrives as a tombstone, and version history goes only to those who may edit it. Snapshots and packs record header-only changes (`bi_snapshot` to people who manage dashboards, `bi_board_pack` to its readers): no spec, results, cover or commentary. Query results and snapshot figures are never in the sync log: results are computed per viewer through the API, and snapshot figures are read through the API. Snapshots themselves are append-only.
 
 Analytic queries never write: they run read-only under the analytic guard (`apps/server/src/services/bi/guard.ts`) with a planner cost ceiling, a Postgres `statement_timeout`, a row cap and a process-wide concurrency limit.
+
+### Intake
+
+`intake_forms` stores the published form revision, field mappings and workspace routing. `intake_submissions` stores a unique hashed delivery key per form, payload hash, task ID, default acceptance state and first acceptance time. Receipts survive task deletion. `intake_triage` stores the most recent decision, reviewer and snooze deadline. Tasks record the form or email source and use a regular workflow state in the Triage category. See [Intake and triage](intake.md).
+## Roadmap
+
+`initiatives` holds a workspace initiative's name, description, optional member owner, project-style
+status and health, target date and optional parent initiative. The service permits one level of
+nesting. `initiative_projects` links live projects to one or more initiatives. Removing a parent
+promotes its children to the top level. A portfolio rollup deduplicates projects before counting
+their live tasks, including older completed tasks. Canceled tasks are excluded from progress.
+
+`roadmap_goals` stores one optional Governance objective link per initiative or project. Both targets
+and objectives must be live in the same workspace. Objective links are queried with access to both
+modules and their identifiers are excluded from the replica payload. Initiative bootstrap rows
+include linked live project IDs.
+
+`roadmap_working_hours` stores an optional seven-day working-minutes pattern for a workspace member,
+ordered Monday to Sunday. A missing pattern means unknown capacity. Zero is an explicit day off.
+Weekly workload is a live calculation over date-only task schedules and configured working hours.
+Workforce unavailability is applied only for authorized readers when the absence source is enabled.
+The response excludes absence records and HR fields. Goal and hours edits emit opaque change events.
+
+## Foodservice
+
+`kitchen_days` associates a workspace-local date with completed general opening and closing checks. `kitchen_probes` stores timestamped observations in Celsius. `kitchen_reviews` stores append-only daily evidence snapshots and the reviewer and note. The evidence identifier covers checklist results, corrections and probe IDs. Diary review and checklist corrections share the workspace transaction lock.
+
+`food_menus` stores ordered dishes and their item or approved recipe version references. Sources are checked against the workspace on write and read. Edits increment a revision used for optimistic concurrency. The matrix is evaluated on read with both current catalogue declarations and the approval roll-up of each linked recipe version. Foodservice records are retrieved through their dedicated APIs.

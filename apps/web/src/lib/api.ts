@@ -15,6 +15,7 @@ import {
   type ItemType,
   type LotStatus,
   type ModuleId,
+  type RetailKind,
   type ProductionBatchStatus,
   type PurchaseCreditNoteListStatus,
   type PurchaseInvoiceListStatus,
@@ -779,6 +780,18 @@ export const getStockLots = (
 export const getStockLot = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).stock.lots[":id"].$get({ param: { slug, id } })));
 
+export const getRetailHistory = (slug: string, kind: RetailKind, offset: number) =>
+  load((api) => {
+    const workspace = ws(api);
+    const route =
+      kind === "count"
+        ? workspace.stock["retail-counts"]
+        : kind === "waste"
+          ? workspace.waste
+          : workspace["pos-import"];
+    return unwrap(route.$get({ param: { slug }, query: { offset: String(offset) } }));
+  });
+
 /** Demand module: totals per item (and customer) per ISO week (see `demandSummaryQuerySchema`). */
 export const getDemandSummary = (slug: string, query: { from?: string; to?: string; byCustomer?: "true" }) =>
   load((api) => unwrap(ws(api).demand.summary.$get({ param: { slug }, query })));
@@ -787,9 +800,13 @@ export const getDemandSummary = (slug: string, query: { from?: string; to?: stri
 export const getDemandPackUnits = (slug: string) =>
   load((api) => unwrap(ws(api).demand["pack-units"].$get({ param: { slug }, query: {} })));
 
-/** Demand against stock and planned batches (see `demandCoverageQuerySchema`). */
 export const getMaterialPlan = (slug: string, query: { to?: string; buyDays?: string; makeDays?: string }) =>
   load((api) => unwrap(ws(api).demand["material-plan"].$get({ param: { slug }, query })));
+
+export const getMaterialConversions = (slug: string, offset?: string) =>
+  load((api) => unwrap(ws(api).demand["material-conversions"].$get({ param: { slug }, query: { offset } })));
+
+/** Demand against stock and planned batches (see `demandCoverageQuerySchema`). */
 export const getDemandCoverage = (slug: string, query: { from?: string; to?: string; shortOnly?: "true" }) =>
   load((api) => unwrap(ws(api).demand.coverage.$get({ param: { slug }, query })));
 
@@ -1834,3 +1851,51 @@ export const getPipelineOptions = (slug: string) =>
 
 export const getAutomationRun = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).automation.runs[":id"].$get({ param: { slug, id } })));
+
+export const getFacilities = cache((slug: string) =>
+  load((api) => unwrap(ws(api).facilities.$get({ param: { slug } }))),
+);
+export const getFacilityAssignments = (slug: string) =>
+  load((api) => unwrap(ws(api).facilities.assignments.$get({ param: { slug } })));
+export const getFacilityAccess = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).facilities[":id"].access.$get({ param: { slug, id } })));
+export const getFacilityStock = (slug: string, scope: string, offset?: string) =>
+  load((api) =>
+    unwrap(ws(api).facilities[":scope"].stock.$get({ param: { slug, scope }, query: { offset } })),
+  );
+export const getFacilityProduction = (
+  slug: string,
+  scope: string,
+  query: { offset?: string; from?: string; to?: string },
+) => load((api) => unwrap(ws(api).facilities[":scope"].production.$get({ param: { slug, scope }, query })));
+
+export const getIntakeForms = (slug: string) =>
+  load((api) => unwrap(ws(api).intake.forms.$get({ param: { slug } })));
+
+export const getIntakeTriage = (
+  slug: string,
+  query: { teamId: string; before?: string; snoozed?: "true" | "false" },
+) => load((api) => unwrap(ws(api).intake.triage.$get({ param: { slug }, query })));
+export const getRoadmap = (slug: string) => load((api) => unwrap(ws(api).roadmap.$get({ param: { slug } })));
+export const getRoadmapGoals = (slug: string) =>
+  load((api) => unwrap(ws(api).roadmap.goals.$get({ param: { slug } })));
+export const getRoadmapHours = (slug: string) =>
+  load((api) => unwrap(ws(api).roadmap.hours.$get({ param: { slug } })));
+
+export const getKitchenDay = (slug: string, day?: string) =>
+  load((api) => unwrap(ws(api)["food-diary"].$get({ param: { slug }, query: { day } })));
+export const getKitchenReview = (slug: string, day: string, id: string) =>
+  load((api) => unwrap(ws(api)["food-diary"][":day"].reviews[":id"].$get({ param: { slug, day, id } })));
+export const getKitchenChecks = (slug: string, day: string, offset: number) =>
+  load((api) =>
+    unwrap(
+      ws(api).checklists.checks.$get({
+        param: { slug },
+        query: { from: day, to: day, includeCorrected: "false", limit: "50", offset: String(offset) },
+      }),
+    ),
+  );
+export const getMenus = (slug: string, offset: string | undefined) =>
+  load((api) => unwrap(ws(api).menus.$get({ param: { slug }, query: { offset } })));
+export const getMenu = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).menus[":id"].$get({ param: { slug, id } })));

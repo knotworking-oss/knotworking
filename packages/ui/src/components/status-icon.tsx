@@ -2,6 +2,7 @@ import type { WorkflowStateType } from "@knotworking/core"
 import { cn } from "@knotworking/ui/lib/utils"
 
 const color: Record<WorkflowStateType, string> = {
+  triage: "text-status-started",
   backlog: "text-status-backlog",
   unstarted: "text-status-unstarted",
   started: "text-status-started",
@@ -35,6 +36,7 @@ function StatusIcon({
       aria-label={label ?? type}
       className={cn("size-3.5 shrink-0", color[type], className)}
     >
+      {type === "triage" && <path d="M2 3h10L8 7.5V11l-2 1V7.5L2 3Z" stroke="currentColor" />}
       {type === "backlog" && (
         <circle cx="7" cy="7" r="5.75" stroke="currentColor" strokeWidth="1.5" strokeDasharray="2.2 1.8" />
       )}

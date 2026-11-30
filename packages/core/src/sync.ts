@@ -21,6 +21,9 @@ import { z } from "zod";
  */
 
 export const syncEntityTypes = [
+  "intake_form",
+  "intake_submission",
+  "intake_triage",
   "workspace",
   /** Enabled modules changed. Clients fetch a new snapshot under the new scope. */
   "workspace_modules",
@@ -57,6 +60,8 @@ export const syncEntityTypes = [
   "custom_field_definition",
   "custom_field_value",
   "task_view",
+  "cycle",
+  "cycle_settings",
   "task_follower",
   "document",
   "comment",
@@ -232,6 +237,9 @@ export const syncEntityTypes = [
   "bi_dashboard_version",
   "bi_snapshot",
   "bi_board_pack",
+  "initiative",
+  "roadmap_goal",
+  "roadmap_working_hours",
 ] as const;
 export type SyncEntityType = (typeof syncEntityTypes)[number];
 

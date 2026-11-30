@@ -25,11 +25,14 @@ const collections = {
   workflowStates: "workflow_state",
   labels: "label",
   projects: "project",
+  initiatives: "initiative",
   projectTeams: "project_team",
   projectMilestones: "project_milestone",
   projectSections: "project_section",
   tasks: "task",
   taskViews: "task_view",
+  cycles: "cycle",
+  cycleSettings: "cycle_settings",
   taskLabels: "task_label",
   taskRelations: "task_relation",
   documents: "document",
@@ -193,6 +196,20 @@ export function setProjectTeams(tables: SyncTables, projectId: string, teamIds: 
 export function detachProject(tables: SyncTables, projectId: string) {
   let next = deleteWhere(tables, "project_milestone", (row) => row.projectId === projectId);
   next = deleteWhere(next, "project_section", (row) => row.projectId === projectId);
+  const initiatives = getTable(next, "initiative");
+  if (
+    [...initiatives.values()].some(
+      (row) => Array.isArray(row.projectIds) && row.projectIds.includes(projectId),
+    )
+  ) {
+    next = editTable(next, "initiative", (rows) => {
+      for (const [id, row] of rows) {
+        if (Array.isArray(row.projectIds) && row.projectIds.includes(projectId)) {
+          rows.set(id, { ...row, projectIds: row.projectIds.filter((value) => value !== projectId) });
+        }
+      }
+    });
+  }
   for (const entity of ["task", "document"]) {
     const table = getTable(next, entity);
     if (![...table.values()].some((r) => r.projectId === projectId)) continue;

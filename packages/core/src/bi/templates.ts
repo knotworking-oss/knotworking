@@ -451,6 +451,43 @@ export function biTemplates(workspaceCurrency: string): BiTemplate[] {
       ]),
     },
     {
+      id: "delivery-health",
+      module: "tasks",
+      title: "Delivery health",
+      description: "Recent task workflow and weekly completions by project.",
+      spec: spec("last_90_days", [
+        {
+          id: "delivery",
+          title: "Project delivery",
+          widgets: [
+            {
+              id: "project-states",
+              type: "stacked_bar",
+              title: "Recently created work by project and state",
+              query: q({
+                dataset: "tasks",
+                measures: ["task_count"],
+                groupBy: [{ dim: "project" }, { dim: "state_type" }],
+              }),
+              display: { x: "project", series: "state_type", width: 6 },
+            },
+            {
+              id: "project-completions",
+              type: "line",
+              title: "Weekly completions by project",
+              query: q({
+                dataset: "tasks",
+                measures: ["task_count"],
+                period: { dim: "completed_on", preset: "last_90_days" },
+                groupBy: [{ dim: "completed_on", grain: "week" }, { dim: "project" }],
+              }),
+              display: { x: "completed_on", series: "project", width: 6 },
+            },
+          ],
+        },
+      ]),
+    },
+    {
       id: "time-logged",
       module: "time",
       title: "Time logged",

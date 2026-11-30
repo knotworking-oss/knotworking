@@ -48,8 +48,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     (secret === DEVELOPMENT_SECRET || secret.length < MIN_SECRET_LENGTH)
   )
     throw new Error("Xero requires a private BETTER_AUTH_SECRET of at least 32 characters");
+  const intakeEmailSecret = env.INTAKE_EMAIL_SECRET?.trim() || undefined;
+  if (intakeEmailSecret && intakeEmailSecret.length < 32)
+    throw new Error("INTAKE_EMAIL_SECRET must be at least 32 characters");
   return {
     xero,
+    intakeEmailSecret,
     port: Number(env.PORT ?? 4000),
     hostname: env.API_HOST?.trim() || "127.0.0.1",
     appUrl,

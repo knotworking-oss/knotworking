@@ -64,11 +64,28 @@ describe("parseActiveModules", () => {
   it("defaults to every module that is on by default, and `all` adds the flagged ones", () => {
     const standard = moduleIds.filter(
       (id) =>
-        id !== "calendar" && id !== "accounting" && id !== "bi" && id !== "invoicing" && id !== "automation",
+        id !== "calendar" &&
+        id !== "accounting" &&
+        id !== "bi" &&
+        id !== "invoicing" &&
+        id !== "automation" &&
+        id !== "intake" &&
+        id !== "roadmap" &&
+        id !== "cycles" &&
+        id !== "food_diary" &&
+        id !== "waste" &&
+        id !== "pos_import" &&
+        id !== "menus",
     );
     expect(parseActiveModules(undefined)).toEqual(standard);
     expect(parseActiveModules("  ")).toEqual(standard);
     expect(parseActiveModules("all")).toEqual([...moduleIds]);
+  });
+
+  it("requires Tasks for the optional Roadmap module", () => {
+    expect(parseActiveModules(undefined)).not.toContain("roadmap");
+    expect(parseActiveModules("tasks,roadmap")).toEqual(["tasks", "roadmap"]);
+    expect(() => parseActiveModules("roadmap")).toThrow(ModuleConfigError);
   });
 
   it("keeps calendar behind its flag until it is named", () => {
@@ -223,6 +240,8 @@ describe("resolveModuleAccess", () => {
       recipes: "none",
       sops: "none",
       stock: "none",
+      waste: "none",
+      pos_import: "none",
       customers: "none",
       despatch: "none",
       sales: "none",
@@ -255,6 +274,11 @@ describe("resolveModuleAccess", () => {
       crm: "none",
       invoicing: "none",
       automation: "none",
+      intake: "none",
+      roadmap: "none",
+      cycles: "none",
+      food_diary: "none",
+      menus: "none",
     });
   });
 

@@ -1,6 +1,7 @@
 import {
   demandCapacityQuerySchema,
   materialPlanQuerySchema,
+  materialConversionSchema,
   demandCoverageQuerySchema,
   demandForecastApplySchema,
   demandForecastQuerySchema,
@@ -30,12 +31,14 @@ import {
   listDemandLines,
   setDemandLines,
 } from "../services/demand";
-import { canRead } from "../middleware/modules";
+import { assertModule, canRead } from "../middleware/modules";
 import { getDemandCapacity } from "../services/demand-capacity";
 import { getMaterialPlan, materialPlanModules } from "../services/material-planning";
+import { convertMaterialProposals, listMaterialConversions } from "../services/material-conversion";
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
+const conversionListQuery = z.object({ offset: z.coerce.number().int().min(0).max(1_000_000).default(0) });
 
 /** A person in the app sets demand by hand; an API token is the sales system's feed or an agent. */
 const sourceOf = (c: Context<WorkspaceEnv>) => (c.var.credential.kind === "token" ? "api" : "manual");
@@ -76,6 +79,17 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
           ...(await getMaterialPlan(c.var.db, c.var.workspace.id, c.req.valid("query"))),
         };
     return c.json(plan);
+  })
+  .get("/demand/material-conversions", validate("query", conversionListQuery), async (c) => {
+    for (const module of materialPlanModules) assertModule(c, module, "read");
+    return c.json(await listMaterialConversions(c.var.db, c.var.workspace.id, c.req.valid("query").offset));
+  })
+  .post("/demand/material-conversions", validate("json", materialConversionSchema), async (c) => {
+    for (const module of materialPlanModules) assertModule(c, module, "read");
+    const input = c.req.valid("json");
+    if (input.selections.some((entry) => entry.action === "buy")) assertModule(c, "purchasing", "write");
+    if (input.selections.some((entry) => entry.action === "make")) assertModule(c, "production", "write");
+    return c.json(await convertMaterialProposals(c.var.db, c.var.workspace.id, c.var.user.id, input), 201);
   })
   // Demand against stock and planned batches. Stock and production figures are included only when
   // the caller can read those modules (demand doesn't depend on them).

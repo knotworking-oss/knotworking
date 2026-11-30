@@ -18,7 +18,9 @@ type Classification =
   /** Reachable without any credential. */
   | "public"
   /** The attendance kiosk: a paired tablet's credential (`knk_…`) only; sessions and personal tokens are refused. */
-  | "device";
+  | "device"
+  /** Inbound email relay authenticated with a form-scoped shared credential. */
+  | "relay";
 
 /**
  * Every route under `/v1` and `/api` that the app registers, classified for personal API tokens.
@@ -34,6 +36,29 @@ type Classification =
  * Keys are "METHOD path" exactly as Hono registers them.
  */
 const ROUTES: Record<string, Classification> = {
+  "GET /v1/workspaces/:slug/intake/forms": "token-ok",
+  "POST /v1/workspaces/:slug/intake/forms": "token-action",
+  "PUT /v1/workspaces/:slug/intake/forms/:formId": "token-action",
+  "GET /v1/workspaces/:slug/intake/forms/:formId": "token-ok",
+  "POST /v1/workspaces/:slug/intake/forms/:formId/submit": "token-ok",
+  "GET /v1/workspaces/:slug/intake/triage": "token-ok",
+  "POST /v1/workspaces/:slug/intake/triage/:taskId": "token-ok",
+  "GET /v1/public/intake/:slug/:formId": "public",
+  "POST /v1/public/intake/:slug/:formId": "public",
+  "POST /v1/public/intake/:slug/:formId/email": "relay",
+  "GET /v1/workspaces/:slug/cycles/:teamId/reports": "token-ok",
+  "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "token-forbidden",
+  "PATCH /v1/workspaces/:slug/cycles/:teamId/tasks/:taskId": "token-forbidden",
+  "GET /v1/workspaces/:slug/food-diary": "token-ok",
+  "PUT /v1/workspaces/:slug/food-diary/:day/checks": "token-forbidden",
+  "POST /v1/workspaces/:slug/food-diary/:day/probes": "token-forbidden",
+  "POST /v1/workspaces/:slug/food-diary/:day/reviews": "token-forbidden",
+  "GET /v1/workspaces/:slug/food-diary/:day/reviews/:id": "token-ok",
+  "GET /v1/workspaces/:slug/menus": "token-ok",
+  "GET /v1/workspaces/:slug/menus/sources": "token-ok",
+  "GET /v1/workspaces/:slug/menus/:id": "token-ok",
+  "POST /v1/workspaces/:slug/menus": "token-ok",
+  "PUT /v1/workspaces/:slug/menus/:id": "token-ok",
   "GET /v1/workspaces/:slug/automation/pipelines": "token-ok",
   "GET /v1/workspaces/:slug/automation/pipeline-options": "token-ok",
   "GET /v1/workspaces/:slug/automation/runs/:id": "token-ok",
@@ -41,6 +66,16 @@ const ROUTES: Record<string, Classification> = {
   "PUT /v1/workspaces/:slug/automation/pipelines/:id": "token-forbidden",
   "DELETE /v1/workspaces/:slug/automation/pipelines/:id": "token-forbidden",
   "POST /v1/workspaces/:slug/automation/pipelines/:id/run": "token-forbidden",
+  "GET /v1/workspaces/:slug/roadmap": "token-ok",
+  "GET /v1/workspaces/:slug/roadmap/initiatives": "token-ok",
+  "POST /v1/workspaces/:slug/roadmap/initiatives": "token-ok",
+  "PUT /v1/workspaces/:slug/roadmap/initiatives/:id": "token-ok",
+  "DELETE /v1/workspaces/:slug/roadmap/initiatives/:id": "token-ok",
+  "GET /v1/workspaces/:slug/roadmap/goals": "token-ok",
+  "PUT /v1/workspaces/:slug/roadmap/goals/:target/:id": "token-ok",
+  "GET /v1/workspaces/:slug/roadmap/workload": "token-ok",
+  "GET /v1/workspaces/:slug/roadmap/hours": "token-ok",
+  "PUT /v1/workspaces/:slug/roadmap/hours/:id": "token-ok",
   "GET /v1/workspaces/:slug/automation": "token-ok",
   "GET /v1/workspaces/:slug/automation/recurrences/:taskId": "token-ok",
   "PUT /v1/workspaces/:slug/automation/recurrences/:taskId": "token-ok",
@@ -265,6 +300,12 @@ const ROUTES: Record<string, Classification> = {
   "POST /v1/public/kiosk/pair": "public",
   // A signed attachment download link: the signature is the credential (re-checked against the person's access).
   "GET /v1/public/attachment-links/:token": "public",
+  "GET /v1/public/customer-links/view": "public",
+  "GET /v1/public/customer-links/pdf": "public",
+  "POST /v1/public/customer-links/accept": "public",
+  "GET /v1/workspaces/:slug/customer-links/:kind/:recordId": "token-forbidden",
+  "POST /v1/workspaces/:slug/customer-links/:kind/:recordId": "token-forbidden",
+  "DELETE /v1/workspaces/:slug/customer-links/:kind/:recordId/:linkId": "token-forbidden",
 
   // The attendance kiosk (routes/kiosk.ts).
   "GET /v1/kiosk/session": "device",
@@ -530,6 +571,18 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/workspaces/:slug/stock/items/:itemId/pick": "token-ok",
   "POST /v1/workspaces/:slug/stock/receipts": "token-ok",
   "POST /v1/workspaces/:slug/stock/transfers": "token-ok",
+  "GET /v1/workspaces/:slug/waste": "token-ok",
+  "POST /v1/workspaces/:slug/waste/preview": "token-ok",
+  "POST /v1/workspaces/:slug/waste/apply": "token-forbidden",
+  "POST /v1/workspaces/:slug/waste/:id/reverse": "token-forbidden",
+  "GET /v1/workspaces/:slug/pos-import": "token-ok",
+  "POST /v1/workspaces/:slug/pos-import/preview": "token-ok",
+  "POST /v1/workspaces/:slug/pos-import/apply": "token-forbidden",
+  "POST /v1/workspaces/:slug/pos-import/:id/reverse": "token-forbidden",
+  "GET /v1/workspaces/:slug/stock/retail-counts": "token-ok",
+  "POST /v1/workspaces/:slug/stock/retail-counts/preview": "token-ok",
+  "POST /v1/workspaces/:slug/stock/retail-counts/apply": "token-forbidden",
+  "POST /v1/workspaces/:slug/stock/retail-counts/:id/reverse": "token-forbidden",
   "POST /v1/workspaces/:slug/stock/waste": "token-action",
   "POST /v1/workspaces/:slug/stock/adjustments": "token-action",
   "POST /v1/workspaces/:slug/stock/lots/:id/status": "token-forbidden",
@@ -544,6 +597,18 @@ const ROUTES: Record<string, Classification> = {
   "DELETE /v1/workspaces/:slug/stock/release-rules/:itemId": "token-forbidden",
   "POST /v1/workspaces/:slug/stock/stocktakes": "token-action",
   "POST /v1/workspaces/:slug/stock/movements/:id/reverse": "token-forbidden",
+  // Facility report grants apply only to these session-only views.
+  "GET /v1/workspaces/:slug/facilities": "token-forbidden",
+  "POST /v1/workspaces/:slug/facilities": "token-forbidden",
+  "PATCH /v1/workspaces/:slug/facilities/:id": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/assignments": "token-forbidden",
+  "PUT /v1/workspaces/:slug/facilities/assignments/stock/:id": "token-forbidden",
+  "PUT /v1/workspaces/:slug/facilities/assignments/production/:id": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/:id/access": "token-forbidden",
+  "PUT /v1/workspaces/:slug/facilities/:id/access/:userId": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/:scope/stock": "token-forbidden",
+  "GET /v1/workspaces/:slug/facilities/:scope/production": "token-forbidden",
+
   // Production. Agents may read, plan and record; completing a batch is a sign-off (`manage` and
   // a person), and corrections and cancellations are a person's act.
   "GET /v1/workspaces/:slug/production/batches": "token-ok",
@@ -682,6 +747,8 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/workspaces/:slug/demand/forecast": "token-ok",
   "POST /v1/workspaces/:slug/demand/forecast/apply": "token-ok",
   "GET /v1/workspaces/:slug/demand/material-plan": "token-ok",
+  "GET /v1/workspaces/:slug/demand/material-conversions": "token-ok",
+  "POST /v1/workspaces/:slug/demand/material-conversions": "token-ok",
   "GET /v1/workspaces/:slug/demand/coverage": "token-ok",
   "GET /v1/workspaces/:slug/demand/pack-units": "token-ok",
   "PUT /v1/workspaces/:slug/demand/pack-units": "token-ok",
@@ -1117,6 +1184,8 @@ const ROUTES: Record<string, Classification> = {
  * switched the action on (`@knotworking/core` token-actions.ts). Classified "token-action" above.
  */
 const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
+  "POST /v1/workspaces/:slug/intake/forms": "intake.manage_forms",
+  "PUT /v1/workspaces/:slug/intake/forms/:formId": "intake.manage_forms",
   "POST /v1/workspaces/:slug/tasks/custom-fields": "tasks.custom_fields",
   "PATCH /v1/workspaces/:slug/tasks/custom-fields/:id": "tasks.custom_fields",
   "DELETE /v1/workspaces/:slug/tasks/custom-fields/:id": "tasks.custom_fields",
@@ -1146,7 +1215,18 @@ const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
  * `forbidTokens` route fails the accounting test until it is listed here or made a token action.
  */
 const PERSON_ONLY_ROUTES: Record<string, string> = {
+  "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "Configure team cycle cadence and estimates",
+  "PATCH /v1/workspaces/:slug/cycles/:teamId/tasks/:taskId": "Plan tasks into cycles",
+  "PUT /v1/workspaces/:slug/food-diary/:day/checks": "Record kitchen checks and probe readings",
+  "POST /v1/workspaces/:slug/food-diary/:day/probes": "Record kitchen checks and probe readings",
+  "POST /v1/workspaces/:slug/food-diary/:day/reviews": "Review and sign off a kitchen day",
   "POST /v1/workspaces/:slug/automation/pipelines": "Manage and run automation pipelines",
+  "POST /v1/workspaces/:slug/waste/apply": "Apply or reverse costed waste",
+  "POST /v1/workspaces/:slug/waste/:id/reverse": "Apply or reverse costed waste",
+  "POST /v1/workspaces/:slug/pos-import/apply": "Apply or reverse till sales",
+  "POST /v1/workspaces/:slug/pos-import/:id/reverse": "Apply or reverse till sales",
+  "POST /v1/workspaces/:slug/stock/retail-counts/apply": "Apply or reverse retail counts",
+  "POST /v1/workspaces/:slug/stock/retail-counts/:id/reverse": "Apply or reverse retail counts",
   "PUT /v1/workspaces/:slug/automation/pipelines/:id": "Manage and run automation pipelines",
   "DELETE /v1/workspaces/:slug/automation/pipelines/:id": "Manage and run automation pipelines",
   "POST /v1/workspaces/:slug/automation/pipelines/:id/run": "Manage and run automation pipelines",
@@ -1381,7 +1461,8 @@ const ID = "00000000-0000-7000-8000-000000000000";
 const concrete = (path: string) =>
   path
     .replace(":slug", "acme")
-    .replace(/:(id|userId|revisionId|jobId)\b/g, ID)
+    .replace(":day", "2026-01-01")
+    .replace(/:(id|userId|revisionId|jobId|formId|taskId)\b/g, ID)
     .replace(":moduleId", "tasks")
     .replace(":action", "purchasing.send")
     .replace(":token", "not-a-real-token")
@@ -1634,6 +1715,15 @@ describe("route classification for personal API tokens", () => {
         expect(res.status, `${method} ${path}`).toBe(401);
         expect((await res.json()).error.code, `${method} ${path}`).toBe("device_required");
       }
+    }
+  });
+
+  it("refuses emails from ordinary session and API credentials", async () => {
+    const relay = entries("relay");
+    expect(relay).toHaveLength(1);
+    const path = "/v1/public/intake/acme/00000000-0000-4000-8000-000000000001/email";
+    for (const headers of [bearer(writeToken), { cookie: ada, origin: "http://localhost:3000" }]) {
+      expect((await ctx.req(path, { method: "POST", headers, json: {} })).status).toBe(404);
     }
   });
 

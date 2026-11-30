@@ -28,6 +28,7 @@ import { Archive, UserMinus, UserPlus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { CycleSettingsCard } from "@/components/cycle-settings-card";
 import type { Team, WorkflowState } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import { WorkflowEditor } from "./workflow-editor";
@@ -71,6 +72,7 @@ export function TeamSettings({ slug, canManage, team, states, taskCounts, people
         team={team}
         canManage={canManage}
       />
+      <CycleSettingsCard team={team} canManage={canManage} />
       <MembersCard slug={slug} teamId={team.id} people={people} memberIds={memberIds} canManage={canManage} />
       <WorkflowEditor
         slug={slug}
@@ -129,8 +131,7 @@ function PlannerFeaturesCard({ slug, team, canManage }: { slug: string; team: Te
       <CardHeader>
         <CardTitle>Planner features</CardTitle>
         <CardDescription>
-          Short references apply to new tasks. Other preferences take effect as their features become
-          available.
+          Short references apply to new tasks. Cycle planning and estimate scales are configured per team.
         </CardDescription>
       </CardHeader>
       <CardContent>

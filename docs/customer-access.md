@@ -1,0 +1,18 @@
+# Customer self-service links
+
+Staff with **Manage** access to Client services, Sales or Invoicing can create and revoke customer links from the relevant record's detail page. Create a link, choose its lifetime from 1 to 30 days and copy the URL for the intended recipient. Knotworking displays the URL at creation and stores a hash of the credential. Share the full URL privately, including the part beginning with `#`. Anyone with that URL can use it within its scope. Revoke the old link and issue a new one if it was misdirected or lost.
+
+| Record                          | What the customer can do                                                                                                                                                     |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Issued service or sales quote   | Review the displayed commercial terms and accept the exact revision by entering a name and confirming the acceptance statement.                                              |
+| Issued customer invoice         | See the invoice reference and dates and download that invoice's issued PDF.                                                                                                  |
+| Confirmed sales order           | See the order state and, if the issuer had Despatch access when sharing and Despatch is enabled, a summary of confirmed linked despatches and whether returns were recorded. |
+| Service with a delivery project | See whether the service is in progress, delivered or cancelled and its target delivery date.                                                                                 |
+
+Quote links expire at their configured deadline and become unavailable when the quote is withdrawn or its revision changes. Sales quotes also respect the workspace's local validity date. Order and service status links follow the current state of their bound records, including cancellation, and omit internal delivery details. Issued invoices remain historical documents when credited. Revoke an invoice link to stop future downloads.
+
+Customer acceptance is retained with the customer and link that authorized the submission, the name the recipient entered, the time and the exact quote terms shown. The name is self-reported. The first acceptance for a revision is kept, and retrying the same submission through the same valid link returns success. A manager can review the evidence in the customer links panel, then use the existing staff action to create a service delivery project or convert a sales quote into a draft order. That handoff is recorded under the staff member's own name and existing permissions. A sales order still needs staff confirmation.
+
+Customers open these links without a staff account. Each credential grants access to one record in one workspace for one customer. Links cannot enumerate records. Quote and status views omit internal notes, staff and project identifiers, inventory details and accounting data. The invoice PDF is the same customer-facing document that staff can download. Public requests use the credential in the authorization header and responses are marked `no-store`. The fragment keeps the credential out of ordinary HTTP URLs and referrers. Host the configured public app URL over HTTPS and keep authorization headers out of request logs.
+
+The application makes no external sends when creating, opening, accepting or revoking a link. Revocation prevents further access through that URL. Recipients may retain a copy they have already downloaded.

@@ -17,6 +17,7 @@ afterEach(async () => {
 });
 
 const READ_TOOLS = [
+  "list_cycle_reports",
   "list_checklist_templates",
   "get_checklist_template",
   "get_checklists_due",
@@ -55,8 +56,11 @@ const READ_TOOLS = [
   "search_tasks",
   "get_task",
   "list_task_activity",
+  "list_intake_forms",
+  "list_intake_triage",
   "list_views",
   "list_milestones",
+  "list_initiatives",
   "run_view",
   "query_tasks",
   "list_projects",
@@ -583,6 +587,19 @@ describe("read tools", () => {
     expect((await call("list_projects")).data.total).toBe(1);
     const configured = await session({ defaultWorkspace: "acme" });
     expect((await configured.call("list_projects")).data.total).toBe(1);
+  });
+
+  it("reads paginated Cycles reports when both planner modules are available", async () => {
+    const fake = createFakeApi();
+    fake.moduleAccess.cycles = "read";
+    const { call } = await session({ fake, modules: ["tasks", "cycles"], token: READ_TOKEN });
+    expect((await call("list_cycle_reports", { team_id: fake.ids.eng, limit: 1 })).data).toMatchObject({
+      reports: [{ planned: 8, completed: 5 }],
+      nextCursor: null,
+    });
+    expect(fake.hits(`/cycles/${fake.ids.eng}/reports`, "GET")).toBe(1);
+    fake.moduleAccess.cycles = "none";
+    expect((await call("list_cycle_reports", { team_id: fake.ids.eng })).isError).toBe(true);
   });
 
   it("query_tasks forwards the shared filter and pages grouped server results", async () => {

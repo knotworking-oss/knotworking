@@ -41,7 +41,7 @@ import {
 export function registerTaskTools(ctx: WorkspaceToolContext) {
   const { define, slugOf, load, modelFor, meId } = ctx;
 
-  const OPEN_TYPES = new Set(["backlog", "unstarted", "started"]);
+  const OPEN_TYPES = new Set(["triage", "backlog", "unstarted", "started"]);
 
   const apiListNote = `Only the first ${TASK_LIST_MAX} tasks matching the team/project/assignee/state_type filters were fetched, so results and total can be incomplete. Narrow the filters further.`;
 
@@ -139,7 +139,7 @@ export function registerTaskTools(ctx: WorkspaceToolContext) {
     state_type: z
       .enum([...workflowStateTypes, "open"])
       .optional()
-      .describe('State category. "open" means backlog, unstarted or started (not completed or canceled).'),
+      .describe('State category. "open" means triage, backlog, unstarted or started.'),
   };
 
   define(

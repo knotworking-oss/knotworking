@@ -14,6 +14,7 @@ import { fetchBootstrap, fetchMe, Model } from "./model";
 import { registerAttachmentTools } from "./tools/attachments";
 import { registerAttendanceTools } from "./tools/attendance";
 import { registerAutomationTools } from "./tools/automation";
+import { registerRoadmapTools } from "./tools/roadmap";
 import { registerCostingTools } from "./tools/costing";
 import { registerWorkforceTools } from "./tools/workforce";
 import { registerHseTools } from "./tools/hse";
@@ -49,7 +50,9 @@ import { registerChecklistTools } from "./tools/checklists";
 import { registerSiteTools } from "./tools/site";
 import { registerSopTools } from "./tools/sops";
 import { registerStockTools } from "./tools/stock";
+import { registerIntakeTools } from "./tools/intake";
 import { registerTaskTools } from "./tools/tasks";
+import { registerCycleTools } from "./tools/cycles";
 import { registerTimeTools } from "./tools/time";
 import { registerTrainingTools } from "./tools/training";
 
@@ -406,7 +409,10 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   // ════════════════════════════ Modules (one file each) ════════════════════════════
   const workspaceTools = { define, slugOf, workspaceParam, load, modelFor, meId };
   registerTaskTools(workspaceTools);
+  registerIntakeTools(workspaceTools);
+  registerCycleTools(workspaceTools);
   registerAutomationTools(workspaceTools);
+  registerRoadmapTools(workspaceTools);
   registerDocTools(workspaceTools);
   registerTimeTools(workspaceTools);
   registerAssetTools({ define, slugOf, workspaceParam });

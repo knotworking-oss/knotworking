@@ -19,7 +19,14 @@ export type ApiTokenScope = (typeof apiTokenScopes)[number];
  * their own ("In review", "QA"), but the category drives behaviour (progress,
  * completion timestamps, which tasks count as "open").
  */
-export const workflowStateTypes = ["backlog", "unstarted", "started", "completed", "canceled"] as const;
+export const workflowStateTypes = [
+  "triage",
+  "backlog",
+  "unstarted",
+  "started",
+  "completed",
+  "canceled",
+] as const;
 export type WorkflowStateType = (typeof workflowStateTypes)[number];
 
 /** 0 = none, 1 = urgent … 4 = low (sorting ascending puts urgent first, none last via nullsLast). */

@@ -127,6 +127,12 @@ export const pinnedItems: readonly NavItem[] = [
   },
   { label: "Views", path: "my-tasks/views", icon: Funnel, show: needs("tasks") },
   { label: "Projects", path: "projects", icon: FolderKanban, show: needs("tasks") },
+  {
+    label: "Cycles",
+    path: "cycles",
+    icon: CalendarDays,
+    show: (access) => access.can("cycles") && access.can("tasks"),
+  },
   { label: "Calendar", path: "calendar", icon: CalendarDays, show: needs("calendar") },
 ];
 
@@ -144,16 +150,42 @@ export const wikiItem: NavItem = {
 export const visiblePinned = (access: NavAccess): NavItem[] =>
   pinnedItems.filter((i) => !i.show || i.show(access));
 
-/** Roots of the pinned pages (and their detail pages): they belong to no module. */
+/** Roots reachable from the workspace menu or pinned navigation, independent of module areas. */
 export const globalRoots: readonly string[] = [
   ...pinnedItems.map((i) => i.path.split("/")[0] ?? ""),
   wikiItem.path,
   "task",
   "team",
   "inbox",
+  "facilities",
 ];
 
 export const navAreas: readonly NavArea[] = [
+  {
+    id: "intake",
+    label: "Intake",
+    description: "Submission forms and team triage",
+    icon: Funnel,
+    group: "Work",
+    visible: (access) => access.can("intake") && access.can("tasks"),
+    sections: [{ items: [{ label: "Intake", path: "intake", icon: Funnel }] }],
+  },
+  {
+    id: "roadmap",
+    label: "Roadmap",
+    description: "Initiatives, project timelines and team workload",
+    icon: CalendarRange,
+    group: "Work",
+    visible: needs("roadmap"),
+    sections: [
+      {
+        items: [
+          { label: "Roadmap", path: "roadmap", icon: CalendarRange },
+          { label: "Team workload", path: "roadmap/workload", icon: Users },
+        ],
+      },
+    ],
+  },
   {
     id: "automation",
     label: "Automation",
@@ -279,10 +311,29 @@ export const navAreas: readonly NavArea[] = [
         items: [
           { label: "Stock", path: "stock", icon: Warehouse, exact: true },
           { label: "Locations", path: "stock/locations", icon: LayoutGrid },
+          { label: "Retail counts", path: "stock/retail-counts", icon: ClipboardCheck },
           { label: "Release rules", path: "stock/release-rules", icon: ShieldCheck },
         ],
       },
     ],
+  },
+  {
+    id: "waste",
+    label: "Costed waste",
+    description: "Waste reasons, costs and stock deductions",
+    icon: Boxes,
+    group: "Operations",
+    visible: needs("waste"),
+    sections: [{ items: [{ label: "Costed waste", path: "waste", icon: Boxes }] }],
+  },
+  {
+    id: "pos_import",
+    label: "Till sales",
+    description: "Till imports, stock depletion and gross profit",
+    icon: ShoppingCart,
+    group: "Operations",
+    visible: needs("pos_import"),
+    sections: [{ items: [{ label: "Till sales", path: "pos-import", icon: ShoppingCart }] }],
   },
   {
     id: "customers",
@@ -537,6 +588,24 @@ export const navAreas: readonly NavArea[] = [
     group: "Operations",
     visible: needs("checklists"),
     sections: [{ items: [{ label: "Checklists", path: "checklists", icon: ClipboardCheck }] }],
+  },
+  {
+    id: "food_diary",
+    label: "Kitchen diary",
+    description: "Kitchen checks, probe readings and daily reviews",
+    icon: ClipboardCheck,
+    group: "Operations",
+    visible: needs("food_diary"),
+    sections: [{ items: [{ label: "Kitchen diary", path: "food-diary", icon: ClipboardCheck }] }],
+  },
+  {
+    id: "menus",
+    label: "Menus",
+    description: "Dishes and the front-of-house allergen matrix",
+    icon: BookOpen,
+    group: "Operations",
+    visible: needs("menus"),
+    sections: [{ items: [{ label: "Menus", path: "menus", icon: BookOpen }] }],
   },
   {
     id: "site",

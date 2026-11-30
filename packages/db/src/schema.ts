@@ -589,3 +589,10 @@ export * from "./schema/invoicing";
 export * from "./schema/task-automation";
 
 export * from "./schema/automation-pipeline";
+
+export * from "./schema/customer-links";
+export * from "./schema/facilities";
+export * from "./schema/intake";
+export * from "./schema/roadmap";
+export * from "./schema/foodservice";
+export * from "./schema/retail";

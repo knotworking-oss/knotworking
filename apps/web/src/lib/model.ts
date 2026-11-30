@@ -222,6 +222,7 @@ export function groupByState(
 }
 
 const categoryTitles: Record<WorkflowStateType, string> = {
+  triage: "Triage",
   started: "In Progress",
   unstarted: "Todo",
   backlog: "Backlog",
@@ -235,9 +236,13 @@ export function groupByCategory(
   idx: WorkspaceIndex,
   ordering: TaskOrdering = "priority",
 ): TaskGroup[] {
-  const order: WorkflowStateType[] = ["started", "unstarted", "backlog", "completed", "canceled"];
+  const order: WorkflowStateType[] = ["triage", "started", "unstarted", "backlog", "completed", "canceled"];
   return order
-    .filter((t) => workflowStateTypes.includes(t))
+    .filter(
+      (t) =>
+        workflowStateTypes.includes(t) &&
+        (t !== "triage" || idx.boot.workflowStates.some((state) => state.type === t)),
+    )
     .map((type) => ({
       key: type,
       title: categoryTitles[type],

@@ -7,6 +7,7 @@ import {
   teams,
   workflowStates,
   type Database,
+  type Executor,
 } from "@knotworking/db";
 import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
@@ -55,7 +56,7 @@ export async function listTaskLinks(db: Database, workspaceId: string, id: strin
 }
 
 export async function createTaskLink(
-  db: Database,
+  db: Executor,
   workspaceId: string,
   actorId: string,
   id: string,

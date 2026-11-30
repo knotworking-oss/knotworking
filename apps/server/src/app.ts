@@ -38,7 +38,9 @@ import { attendanceRoutes } from "./routes/attendance";
 import { kioskPairRoutes, kioskRoutes, requireDevice } from "./routes/kiosk";
 import { recipeRoutes } from "./routes/recipes";
 import { sopRoutes } from "./routes/sops";
+import { retailWorkspaceRoutes } from "./routes/retail";
 import { stockRoutes } from "./routes/stock";
+import { facilityRoutes } from "./routes/facilities";
 import { customerRoutes } from "./routes/customers";
 import { invoicingRoutes } from "./routes/invoicing";
 import { despatchOperationRoutes } from "./routes/despatch-operations";
@@ -63,6 +65,7 @@ import { purchasingRoutes } from "./routes/purchasing";
 import { costingRoutes } from "./routes/costing";
 import { maintenanceRoutes } from "./routes/maintenance";
 import { checklistRoutes } from "./routes/checklists";
+import { foodserviceRoutes } from "./routes/foodservice";
 import { siteRoutes } from "./routes/site";
 import { labelRoutes } from "./routes/labels";
 import { specificationRoutes } from "./routes/specifications";
@@ -71,6 +74,7 @@ import { npdRoutes } from "./routes/npd";
 import { defenceRoutes } from "./routes/defence";
 import { concernRoutes, governanceRoutes } from "./routes/governance";
 import { purchaseRequestRoutes } from "./routes/purchase-requests";
+import { publicCustomerLinkRoutes, staffCustomerLinkRoutes } from "./routes/customer-links";
 import { clientServicesRoutes } from "./routes/client-services";
 import { crmRoutes } from "./routes/crm";
 import { assetRoutes } from "./routes/assets";
@@ -78,8 +82,11 @@ import { routingRoutes } from "./routes/routings";
 import { notificationRoutes } from "./routes/notifications";
 import { registerNotificationDelivery } from "./services/notifications";
 import { structureRoutes } from "./routes/structure";
+import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
+import { cycleRoutes } from "./routes/cycles";
 import { taskRoutes } from "./routes/tasks";
 import { automationPipelineRoutes } from "./routes/automation-pipelines";
+import { roadmapRoutes } from "./routes/roadmap";
 import { taskAutomationRoutes } from "./routes/task-automation";
 import { deriveAutomationKey } from "./services/task-automation";
 import { timeRoutes } from "./routes/time";
@@ -138,6 +145,7 @@ export interface AppOptions {
   /** Installed accounting adapters (default: none, so nothing is ever sent). */
   accountingAdapters?: AccountingAdapterRegistry;
   xero?: XeroConnectionService;
+  intakeEmailSecret?: string;
 }
 
 export function createApp({
@@ -165,6 +173,7 @@ export function createApp({
   assistantDeps,
   assistantMcpUrl = "http://127.0.0.1:4100/mcp",
   xero,
+  intakeEmailSecret,
   accountingAdapters = createAccountingAdapterRegistry(xero ? { xero: xero.adapter } : {}),
 }: AppOptions) {
   const app = new Hono<AppEnv>();
@@ -320,8 +329,10 @@ export function createApp({
   const routes = app
     .get("/health", (c) => c.json({ ok: true }))
     .route("/v1/public", publicRoutes)
+    .route("/v1/public", publicIntakeRoutes(secret, intakeEmailSecret))
     .route("/v1/public", kioskPairRoutes)
     .route("/v1/public", attachmentLinkRoutes)
+    .route("/v1/public", publicCustomerLinkRoutes)
     .route("/v1/kiosk", kioskRoutes)
     .get("/v1/me", async (c) =>
       c.json({ user: c.var.user, workspaces: await listMyWorkspaces(c.var.db, c.var.user.id) }),
@@ -330,6 +341,9 @@ export function createApp({
     .route("/v1/me", assistantKeyRoutes)
     .route("/v1/workspaces/:slug", workspaceRoutes)
     .route("/v1/workspaces/:slug", taskRoutes)
+    .route("/v1/workspaces/:slug", intakeRoutes)
+    .route("/v1/workspaces/:slug", roadmapRoutes)
+    .route("/v1/workspaces/:slug", cycleRoutes)
     .route("/v1/workspaces/:slug", automationPipelineRoutes)
     .route("/v1/workspaces/:slug", taskAutomationRoutes)
     .route("/v1/workspaces/:slug", docRoutes)
@@ -346,6 +360,8 @@ export function createApp({
     .route("/v1/workspaces/:slug/boms", recipeRoutes)
     .route("/v1/workspaces/:slug", sopRoutes)
     .route("/v1/workspaces/:slug", stockRoutes)
+    .route("/v1/workspaces/:slug", facilityRoutes)
+    .route("/v1/workspaces/:slug", retailWorkspaceRoutes)
     .route("/v1/workspaces/:slug", customerRoutes)
     .route("/v1/workspaces/:slug", invoicingRoutes)
     .route("/v1/workspaces/:slug", hseRoutes)
@@ -373,6 +389,7 @@ export function createApp({
     .route("/v1/workspaces/:slug/site/maintenance", maintenanceRoutes)
     .route("/v1/workspaces/:slug", siteRoutes)
     .route("/v1/workspaces/:slug", checklistRoutes)
+    .route("/v1/workspaces/:slug", foodserviceRoutes)
     .route("/v1/workspaces/:slug", labelRoutes)
     .route("/v1/workspaces/:slug", specificationRoutes)
     .route("/v1/workspaces/:slug", testingRoutes)
@@ -382,6 +399,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", concernRoutes)
     .route("/v1/workspaces/:slug", purchaseRequestRoutes)
     .route("/v1/workspaces/:slug", clientServicesRoutes)
+    .route("/v1/workspaces/:slug", staffCustomerLinkRoutes)
     .route("/v1/workspaces/:slug", crmRoutes)
     .route("/v1/workspaces/:slug", assistantRoutes)
     .route("/v1/workspaces/:slug", biRoutes)

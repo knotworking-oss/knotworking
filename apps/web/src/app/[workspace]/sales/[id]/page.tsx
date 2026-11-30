@@ -1,3 +1,4 @@
+import { CustomerLinkControls } from "@/components/customer-link-controls";
 import { hasModuleLevel } from "@knotworking/core";
 import Link from "next/link";
 import { formatMoney } from "@knotworking/core";
@@ -160,6 +161,19 @@ export default async function Page({
           <Link href={`/${slug}/sales/${order.convertedOrderId}`} className="text-sm underline print:hidden">
             Order created from this quote
           </Link>
+        )}
+        {hasModuleLevel(boot.modules.find((module) => module.id === "sales")?.access, "manage") && (
+          <CustomerLinkControls
+            slug={slug}
+            recordId={id}
+            revision={order.revision}
+            kind={order.kind === "quote" ? "sales-quote" : "order-status"}
+            canIssue={
+              order.kind === "quote"
+                ? order.status === "issued" && !order.convertedOrderId
+                : order.status === "confirmed"
+            }
+          />
         )}
         <SalesActions key={order.revision} slug={slug} order={order} />
         {fulfilments && (fulfilments.lines.length > 0 || fulfilments.total > 0) && (

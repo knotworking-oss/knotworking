@@ -75,6 +75,7 @@ export const demoLotTrace: LotTrace = {
     produced: amount(24, "each"),
     consumed: amount(12, "each"),
     despatched: amount(0, "each"),
+    soldAtTill: amount(0, "each"),
     wasted: amount(0, "each"),
     adjusted: amount(0, "each"),
     transferred: amount(0, "each"),

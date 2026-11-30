@@ -24,6 +24,7 @@ export async function makeApp(options: {
   auth?: Partial<Pick<AuthConfig, "google" | "microsoft" | "github">>;
   /** Replace the in-memory mailer (e.g. one that throws). `ctx.mailer` stays the in-memory mailer, which then stays empty. */
   mailer?: Mailer;
+  intakeEmailSecret?: string;
   publicRateLimit?: { max: number; windowMs: number };
   apiTokenRateLimit?: ApiTokenRateLimitOptions;
   streamRevalidateMs?: number;
@@ -64,6 +65,7 @@ export async function makeApp(options: {
     appUrl: APP_URL,
     calendar,
     setupToken: SETUP_TOKEN,
+    intakeEmailSecret: options.intakeEmailSecret,
     publicRateLimit: options.publicRateLimit,
     apiTokenRateLimit: options.apiTokenRateLimit,
     streamRevalidateMs: options.streamRevalidateMs,

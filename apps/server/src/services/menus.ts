@@ -91,7 +91,7 @@ function menuRow(db: Executor, ws: string, id: string) {
     });
 }
 
-async function resolveSources(db: Executor, ws: string, sources: MenuSource[]) {
+async function resolveSources(db: Executor, ws: string, sources: MenuSource[], includeIngredients = true) {
   const versionIds = [...new Set(sources.filter((s) => s.kind === "recipe").map((s) => s.id))];
   const versions = versionIds.length
     ? await db
@@ -118,30 +118,31 @@ async function resolveSources(db: Executor, ws: string, sources: MenuSource[]) {
           ),
         )
     : [];
-  const lines = versions.length
-    ? await db
-        .select({
-          itemId: recipeLines.itemId,
-          versionId: recipeLines.versionId,
-        })
-        .from(recipeLines)
-        .where(
-          and(
-            eq(recipeLines.workspaceId, ws),
-            inArray(
-              recipeLines.versionId,
-              versions.map(({ id }) => id),
+  const lines =
+    includeIngredients && versions.length
+      ? await db
+          .select({
+            itemId: recipeLines.itemId,
+            versionId: recipeLines.versionId,
+          })
+          .from(recipeLines)
+          .where(
+            and(
+              eq(recipeLines.workspaceId, ws),
+              inArray(
+                recipeLines.versionId,
+                versions.map(({ id }) => id),
+              ),
+              isNull(recipeLines.deletedAt),
             ),
-            isNull(recipeLines.deletedAt),
-          ),
-        )
-        .orderBy(asc(recipeLines.sortOrder), asc(recipeLines.id))
-    : [];
+          )
+          .orderBy(asc(recipeLines.sortOrder), asc(recipeLines.id))
+      : [];
   const itemIds = [
     ...new Set([
       ...sources.filter((s) => s.kind === "item").map((s) => s.id),
       ...lines.map(({ itemId }) => itemId),
-      ...versions.map(({ outputItemId }) => outputItemId),
+      ...(includeIngredients ? versions.map(({ outputItemId }) => outputItemId) : []),
     ]),
   ];
   const products = itemIds.length
@@ -274,46 +275,80 @@ export async function saveMenu(
     const previousDishes = previous?.dishes ?? [];
     const explicitIds = new Set(input.dishes.flatMap((dish) => (dish.id ? [dish.id] : [])));
     const unmatched = previousDishes.filter((dish) => !dish.id || !explicitIds.has(dish.id));
-    const legacyMatches = new Map<(typeof input.dishes)[number], (typeof previousDishes)[number]>();
+    const { productsById, versionsById } = await resolveSources(
+      tx,
+      ws,
+      input.dishes.flatMap((dish) => dish.sources),
+      false,
+    );
+    const current = (source: MenuSource) => {
+      if (source.kind === "item") {
+        const product = productsById.get(source.id);
+        return Boolean(product?.available && product.food);
+      }
+      const version = versionsById.get(source.id);
+      return Boolean(version?.available && version.status === "approved");
+    };
+    const invalidSource = () =>
+      badRequest(
+        "New sources must be active food items or current approved recipe versions in this workspace",
+      );
+
+    type Dish = (typeof input.dishes)[number];
     const legacyDishes = input.dishes.filter((dish) => dish.id === undefined);
-    // Reserve unchanged legacy associations before matching edited dishes with the same name.
+    const pinnedKeys = new Map(
+      legacyDishes.map((dish) => [dish, dish.sources.filter((s) => !current(s)).map(sourceKey)]),
+    );
+    const originalKeys = new Map(unmatched.map((dish) => [dish, new Set(dish.sources.map(sourceKey))]));
+    const originalsInUse = new Map<Dish, Dish>();
+    // Older requests lack IDs. A superseded source must stay with a same-named original
+    // association. Reassign earlier matches if a later dish has fewer possible matches.
+    function matchPinned(dish: Dish, seen: Set<Dish>): boolean {
+      for (const [original, keys] of originalKeys) {
+        if (
+          original.name !== dish.name ||
+          seen.has(original) ||
+          !pinnedKeys.get(dish)!.every((key) => keys.has(key))
+        )
+          continue;
+        seen.add(original);
+        const assigned = originalsInUse.get(original);
+        if (!assigned || matchPinned(assigned, seen)) {
+          originalsInUse.set(original, dish);
+          return true;
+        }
+      }
+      return false;
+    }
+    for (const dish of legacyDishes) {
+      if (pinnedKeys.get(dish)!.length && !matchPinned(dish, new Set())) throw invalidSource();
+    }
+    const legacyMatches = new Map([...originalsInUse].map(([original, dish]) => [dish, original]));
+    const available = unmatched.filter((original) => !originalsInUse.has(original));
     for (const exact of [true, false]) {
       for (const dish of legacyDishes) {
         if (legacyMatches.has(dish)) continue;
         const keys = new Set(dish.sources.map(sourceKey));
-        const index = unmatched.findIndex(
+        const index = available.findIndex(
           (entry) =>
             entry.name === dish.name &&
             (!exact ||
               (entry.sources.length === keys.size &&
                 entry.sources.every((source) => keys.has(sourceKey(source))))),
         );
-        if (index >= 0) legacyMatches.set(dish, unmatched.splice(index, 1)[0]!);
+        if (index >= 0) legacyMatches.set(dish, available.splice(index, 1)[0]!);
       }
     }
-    const added: MenuSource[] = [];
     const dishes = input.dishes.map((dish) => {
       const existing = dish.id
         ? previousDishes.find((entry) => entry.id === dish.id)
         : legacyMatches.get(dish);
       if (dish.id && !existing) throw badRequest("Choose a dish from the current menu");
       const retained = new Set(existing?.sources.map(sourceKey));
-      added.push(...dish.sources.filter((source) => !retained.has(sourceKey(source))));
+      if (dish.sources.some((source) => !retained.has(sourceKey(source)) && !current(source)))
+        throw invalidSource();
       return { ...dish, id: existing?.id ?? newId() };
     });
-    const { productsById, versionsById } = await resolveSources(tx, ws, added);
-    for (const source of added) {
-      const product = productsById.get(source.id);
-      const version = versionsById.get(source.id);
-      const valid =
-        source.kind === "item"
-          ? product?.available && product.food
-          : version?.available && version.status === "approved";
-      if (!valid)
-        throw badRequest(
-          "New sources must be active food items or current approved recipe versions in this workspace",
-        );
-    }
     if (previous) {
       await tx
         .update(foodMenus)

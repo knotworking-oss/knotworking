@@ -263,14 +263,18 @@ describe("optional kitchen diary and menus", () => {
       }),
       400,
     );
+    const withGarnish = {
+      ...legacyDishes[1]!,
+      sources: [...legacyDishes[1]!.sources, { kind: "item", id: ingredient.id }],
+    };
     await body(
       await req(`/menus/${legacy.id}`, "PUT", {
         name: "Legacy",
         revision: 1,
-        dishes: [legacyDishes[1]],
+        dishes: [withGarnish],
       }),
     );
-    expect((await body(await req(`/menus/${legacy.id}`))).menu.dishes).toMatchObject([legacyDishes[1]]);
+    expect((await body(await req(`/menus/${legacy.id}`))).menu.dishes).toMatchObject([withGarnish]);
     await body(
       await req(`/menus/${id}`, "PUT", {
         ...menuInput,

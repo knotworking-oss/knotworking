@@ -100,6 +100,8 @@ export function useFilteredTasks({
         changes.some(
           ({ entity }) =>
             entity === "task" ||
+            entity === "custom_field_definition" ||
+            entity === "custom_field_value" ||
             entity === "task_relation" ||
             entity === "workflow_state" ||
             entity === "task_label" ||

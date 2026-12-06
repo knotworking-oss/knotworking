@@ -2,6 +2,7 @@
 
 import {
   filterTaskRows,
+  usesCustomFieldFilter,
   taskFilterJsonSchema,
   taskFilterSchema,
   taskViewProperties,
@@ -106,6 +107,8 @@ export function TasksView({
       },
     };
   }, [teamId, projectId, assigneeId, filter, view, ordering, grouping, subgrouping, properties]);
+  const serverFiltered =
+    usesCustomFieldFilter(filter) || (Boolean(idx.boot.closedWindow) && needsFullTaskGraph(filter));
   const history = useOlderTasks({
     teamId,
     projectId,
@@ -114,7 +117,6 @@ export function TasksView({
     filter,
   });
   const { tasks } = history;
-  const serverFiltered = Boolean(idx.boot.closedWindow) && needsFullTaskGraph(filter);
   const remote = useFilteredTasks({
     filter: serverFiltered ? filter : undefined,
     teamId,

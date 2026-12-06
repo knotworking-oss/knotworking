@@ -50,6 +50,7 @@ beforeEach(() => {
     idx: indexWorkspace(makeBootstrap([parent])),
     tasks: [parent],
     canEditTasks: true,
+    can: () => false,
     createTaskRelation: mocks.create,
     deleteTaskRelation: mocks.remove,
   });
@@ -149,7 +150,14 @@ it("refreshes server-matched tasks when a custom field value changes", async () 
   await waitFor(() => expect(result.current.loading).toBe(false));
   mocks.get.mockResolvedValueOnce(Response.json({ tasks: [blocker], nextCursor: null }));
   act(() =>
-    changes([{ entity: "custom_field_value", action: "upsert", entityId: blocker.id } as SyncChange]),
+    changes([
+      {
+        entity: "custom_field_value",
+        action: "upsert",
+        entityId: blocker.id,
+        data: { target: "task", fieldId },
+      } as SyncChange,
+    ]),
   );
   await waitFor(() => expect(result.current.tasks).toEqual([blocker]));
 });

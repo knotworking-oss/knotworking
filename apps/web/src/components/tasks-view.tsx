@@ -5,6 +5,7 @@ import {
   usesCustomFieldFilter,
   taskFilterJsonSchema,
   taskFilterSchema,
+  taskFilterFitsQuery,
   taskViewProperties,
   type Priority,
   type TaskFilterExpression,
@@ -94,7 +95,7 @@ export function TasksView({
     ];
     const expression = unique.length === 1 ? unique[0] : { and: unique };
     const checked = taskFilterSchema.safeParse({ version: 1, expression });
-    const usable = !unique.length || (checked.success && JSON.stringify(checked.data).length <= 8192);
+    const usable = !unique.length || (checked.success && taskFilterFitsQuery(checked.data));
     return {
       usable,
       spec: {

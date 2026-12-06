@@ -119,6 +119,15 @@ export function olderClosedTaskFilter(cutoff: string): TaskFilterExpression {
   };
 }
 
+export function taskFilterFitsQuery(filter: TaskFilter) {
+  const json = JSON.stringify(filter);
+  // Leave room in the HTTP request for the route, other parameters and headers.
+  return (
+    json.length <= 8192 &&
+    (!usesCustomFieldFilter(filter) || new URLSearchParams({ filter: json }).toString().length <= 8192)
+  );
+}
+
 export const taskFilterJsonSchema = z
   .string()
   .max(8192)
@@ -130,7 +139,8 @@ export const taskFilterJsonSchema = z
       return z.NEVER;
     }
   })
-  .pipe(taskFilterSchema);
+  .pipe(taskFilterSchema)
+  .refine(taskFilterFitsQuery, "The filter is too long");
 
 export function evaluateTaskFilter<T>(
   expression: TaskFilterExpression,

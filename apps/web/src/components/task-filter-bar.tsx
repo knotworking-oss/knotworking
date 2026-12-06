@@ -4,6 +4,7 @@ import {
   priorities,
   priorityLabels,
   taskFilterSchema,
+  taskFilterFitsQuery,
   taskCustomFilterTypes,
   workflowStateTypes,
   type TaskFilter,
@@ -180,8 +181,7 @@ export function TaskFilterControls({
       version: 1,
       expression: next.length === 1 ? next[0] : { and: next },
     });
-    const encoded = checked.success ? JSON.stringify(checked.data) : "";
-    if (!checked.success || encoded.length > 8192) {
+    if (!checked.success || !taskFilterFitsQuery(checked.data)) {
       setError("This view has reached its filter limit.");
       return;
     }

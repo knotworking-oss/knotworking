@@ -95,13 +95,23 @@ export function useFilteredTasks({
   useEffect(() => {
     if (!serialized) return;
     void load();
+    const customFields = new Set(
+      evaluateTaskFilter<string[]>((JSON.parse(serialized) as TaskFilter).expression, {
+        condition: (condition) => (condition.field === "customField" ? [condition.fieldId] : []),
+        and: (children) => children.flat(),
+        or: (children) => children.flat(),
+      }),
+    );
     const unsubscribe = sync.onChanges((changes) => {
       if (
         changes.some(
-          ({ entity }) =>
+          ({ entity, entityId, data }) =>
             entity === "task" ||
-            entity === "custom_field_definition" ||
-            entity === "custom_field_value" ||
+            (entity === "custom_field_definition" && customFields.has(entityId)) ||
+            (entity === "custom_field_value" &&
+              data?.target === "task" &&
+              typeof data.fieldId === "string" &&
+              customFields.has(data.fieldId)) ||
             entity === "task_relation" ||
             entity === "workflow_state" ||
             entity === "task_label" ||

@@ -54,6 +54,27 @@ describe("saved task views", () => {
     ).toMatchObject([{ action: "upsert" }, { action: "upsert" }, { action: "delete" }]);
   });
 
+  it("rejects custom text filters that would exceed the query URL budget", async () => {
+    const condition = {
+      field: "customField",
+      fieldId: newId(),
+      type: "text",
+      op: "contains",
+      value: "界".repeat(512),
+    };
+    const filter = { version: 1, expression: { and: [condition, condition] } };
+    expect(JSON.stringify(filter).length).toBeLessThan(8192);
+    expect(
+      (
+        await call("/tasks/views", "POST", {
+          name: "Too large",
+          scope: "personal",
+          spec: { ...spec, filter },
+        })
+      ).status,
+    ).toBe(400);
+  });
+
   it("validates sharing and limits updates to a shared view's owner and Tasks managers", async () => {
     expect(
       (await call("/tasks/views", "POST", { name: "Workspace", scope: "workspace", spec }, member)).status,

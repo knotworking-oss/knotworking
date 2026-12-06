@@ -121,11 +121,13 @@ export function olderClosedTaskFilter(cutoff: string): TaskFilterExpression {
 
 export function taskFilterFitsQuery(filter: TaskFilter) {
   const json = JSON.stringify(filter);
+  if (json.length > 8192) return false;
+  if (!usesCustomFieldFilter(filter)) return true;
   // Leave room in the HTTP request for the route, other parameters and headers.
-  return (
-    json.length <= 8192 &&
-    (!usesCustomFieldFilter(filter) || new URLSearchParams({ filter: json }).toString().length <= 8192)
-  );
+  // Form encoding can escape punctuation that encodeURIComponent leaves alone.
+  const encoded = encodeURIComponent(json);
+  const extraEscapes = encoded.match(/[!'()~]/g)?.length ?? 0;
+  return "filter=".length + encoded.length + extraEscapes * 2 <= 8192;
 }
 
 export const taskFilterJsonSchema = z

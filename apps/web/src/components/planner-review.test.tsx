@@ -152,11 +152,14 @@ it("refreshes server-matched tasks when a custom field value changes", async () 
   act(() =>
     changes([
       {
+        id: "1",
         entity: "custom_field_value",
         action: "upsert",
         entityId: blocker.id,
         data: { target: "task", fieldId },
-      } as SyncChange,
+        actorId: null,
+        createdAt: "2026-12-06T00:00:00.000Z",
+      },
     ]),
   );
   await waitFor(() => expect(result.current.tasks).toEqual([blocker]));

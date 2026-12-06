@@ -1,6 +1,19 @@
 import { createHash } from "node:crypto";
-import { evaluateTaskFilter, type TaskFilter, type TaskListQuery } from "@knotworking/core";
-import { taskLabels, taskRelations, tasks, teams, workflowStates } from "@knotworking/db";
+import {
+  evaluateTaskFilter,
+  type TaskCustomFieldFilter,
+  type TaskFilter,
+  type TaskListQuery,
+} from "@knotworking/core";
+import {
+  customFieldDefinitions,
+  customFieldValues,
+  taskLabels,
+  taskRelations,
+  tasks,
+  teams,
+  workflowStates,
+} from "@knotworking/db";
 import { and, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { z } from "zod";
@@ -47,11 +60,38 @@ export const taskQueryLabelIds = sql<string[]>`to_jsonb(array(
   order by ${taskLabels.labelId}
 ))`;
 
+function customFieldFilterSql(condition: TaskCustomFieldFilter) {
+  const fields = customFieldDefinitions;
+  const values = customFieldValues;
+  const match =
+    condition.type === "text"
+      ? sql`strpos(${values.textValue}, ${condition.value}) > 0`
+      : condition.type === "checkbox"
+        ? sql`${values.booleanValue} = ${condition.value}`
+        : sql`${values.optionIds} @> ${JSON.stringify([condition.value])}::jsonb`;
+  return sql`exists (
+    select 1 from ${values}
+    join ${fields} on ${fields.id} = ${values.fieldId}
+    where ${values.taskId} = ${tasks.id}
+      and ${values.workspaceId} = ${tasks.workspaceId}
+      and ${fields.workspaceId} = ${tasks.workspaceId}
+      and ${fields.id} = ${condition.fieldId}
+      and ${fields.target} = 'task'
+      and ${fields.type} = ${condition.type}
+      and ${fields.deletedAt} is null
+      and (${fields.teamId} is null or ${fields.teamId} = ${tasks.teamId})
+      and (${fields.projectId} is null or ${fields.projectId} = ${tasks.projectId})
+      and ${match}
+  )`;
+}
+
 export function taskFilterSql(filter: TaskFilter, includeCycles = false) {
   return evaluateTaskFilter<SQL>(filter.expression, {
     and: (parts) => and(...parts)!,
     or: (parts) => or(...parts)!,
-    condition: ({ field, op, value }) => {
+    condition: (condition) => {
+      if (condition.field === "customField") return customFieldFilterSql(condition);
+      const { field, op, value } = condition;
       const compare = (left: SQLWrapper, right: unknown) => sql`${left} ${operators[op]} ${right}`;
       switch (field) {
         case "cycleId":

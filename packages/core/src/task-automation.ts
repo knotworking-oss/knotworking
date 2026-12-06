@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { addDaysToIsoDate, addMonthsToIsoDate } from "./sops";
-import { taskFilterSchema, usesCycleFilter } from "./task-filter";
+import { taskFilterSchema, usesCustomFieldFilter, usesCycleFilter } from "./task-filter";
 import { customFieldValueSchema } from "./custom-fields";
 
 export const recurrenceScheduleSchema = z
@@ -82,6 +82,7 @@ export const automationRuleSchema = z
     trigger: z.enum(automationTriggers),
     filter: taskFilterSchema
       .refine((filter) => !usesCycleFilter(filter), "Cycle filters are available in task views")
+      .refine((filter) => !usesCustomFieldFilter(filter), "Custom field filters are available in task views")
       .nullable(),
     actions: z.array(automationActionSchema).min(1).max(10),
     enabled: z.boolean(),
@@ -96,6 +97,7 @@ export const automationWebhookSchema = z.strictObject({
   events: z.array(z.enum(automationTriggers)).max(automationTriggers.length),
   filter: taskFilterSchema
     .refine((filter) => !usesCycleFilter(filter), "Cycle filters are available in task views")
+    .refine((filter) => !usesCustomFieldFilter(filter), "Custom field filters are available in task views")
     .nullable(),
   enabled: z.boolean(),
 });

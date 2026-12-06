@@ -1,4 +1,6 @@
-import { newId } from "@knotworking/core";
+import { newId, type TaskFilter, type TaskFilterExpression } from "@knotworking/core";
+import { tasks } from "@knotworking/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
@@ -85,5 +87,79 @@ describe("planner custom fields", () => {
     });
     expect((await call(`/tasks/${taskId}`, "PATCH", { projectId: null })).status).toBe(200);
     expect(await read("/search?q=quokka&scope=tasks")).toMatchObject({ tasks: [] });
+  });
+
+  it("reopens saved custom-field filters and matches tasks outside the recent window", async () => {
+    const boot = await read("/bootstrap");
+    const stateId = boot.workflowStates.find(
+      (state: { teamId: string; type: string }) => state.teamId === teamId && state.type === "completed",
+    ).id;
+    const older = await create("/tasks", { teamId, projectId, stateId, title: "Historical request" });
+    const recent = await create("/tasks", { teamId, projectId, title: "Recent request" });
+    const nearMatch = await create("/tasks", { teamId, projectId, title: "Similar notes" });
+    const option = { id: newId(), label: "High" };
+    const [impact, checked, notes] = await Promise.all([
+      create(fieldsPath, { target: "task", type: "single_select", name: "Impact", options: [option] }),
+      create(fieldsPath, { target: "task", type: "checkbox", name: "Reviewed", teamId }),
+      create(fieldsPath, { target: "task", type: "text", name: "Notes", projectId }),
+    ]);
+    const set = async (task: string, fieldId: string, value: unknown) =>
+      expect((await call(`${fieldsPath}/task/${task}/values/${fieldId}`, "PUT", { value })).status).toBe(200);
+    for (const task of [older, recent]) {
+      await set(task.id, impact.id, option.id);
+      await set(task.id, checked.id, false);
+      await set(task.id, notes.id, "Customer ref: 50%_done");
+    }
+    await set(nearMatch.id, impact.id, option.id);
+    await set(nearMatch.id, notes.id, "Customer ref: 500Xdone");
+    await ctx.handle.db
+      .update(tasks)
+      .set({ updatedAt: new Date("2020-01-01") })
+      .where(eq(tasks.id, older.id));
+    const snapshot = await read("/bootstrap?taskWindow=recent");
+    expect(snapshot.tasks.map((task: { id: string }) => task.id)).not.toContain(older.id);
+
+    const conditions: TaskFilterExpression[] = [
+      { field: "customField", fieldId: impact.id, type: "single_select", op: "eq", value: option.id },
+      { field: "customField", fieldId: checked.id, type: "checkbox", op: "eq", value: false },
+      { field: "customField", fieldId: notes.id, type: "text", op: "contains", value: "50%_done" },
+    ];
+    const filter: TaskFilter = { version: 1, expression: { and: conditions } };
+    const saved = await create("/tasks/views", {
+      name: "Customer follow-up",
+      scope: "personal",
+      spec: { filter, layout: "list", sort: "manual" },
+    });
+    const restored = await read(`/tasks/views/${saved.id}`);
+    expect(restored.spec.filter).toEqual(filter);
+    const match = async (filter: TaskFilter, query: Record<string, string> = {}) => {
+      const response = await call(
+        `/tasks?${new URLSearchParams({ filter: JSON.stringify(filter), ...query })}`,
+      );
+      expect(response.status).toBe(200);
+      return (await response.json()).tasks.map((task: { id: string }) => task.id).sort();
+    };
+    expect(await match(restored.spec.filter)).toEqual([older.id, recent.id].sort());
+    expect(await match(restored.spec.filter, { closedBefore: snapshot.closedWindow.cutoff })).toEqual([
+      older.id,
+    ]);
+    for (const expression of conditions.slice(1)) {
+      expect(await match({ version: 1, expression })).toEqual([older.id, recent.id].sort());
+    }
+
+    expect(
+      (
+        await call(`${fieldsPath}/${impact.id}`, "PATCH", {
+          name: "Customer impact",
+          options: [{ ...option, label: "Severe" }],
+        })
+      ).status,
+    ).toBe(200);
+    expect(await match(restored.spec.filter)).toEqual([older.id, recent.id].sort());
+    expect((await call(`/tasks/${recent.id}`, "PATCH", { projectId: null })).status).toBe(200);
+    expect(await match(restored.spec.filter)).toEqual([older.id]);
+    expect((await call(`${fieldsPath}/${notes.id}`, "DELETE")).status).toBe(204);
+    expect(await match(restored.spec.filter)).toEqual([]);
+    expect((await read(`/tasks/views/${saved.id}`)).spec.filter).toEqual(filter);
   });
 });

@@ -1,14 +1,16 @@
-import type { SyncChange } from "@knotworking/core";
+import { newId, type SyncChange, type TaskFilter } from "@knotworking/core";
 import { act, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { TaskRelation } from "@/lib/api";
 import { indexWorkspace } from "@/lib/model";
 import { makeBootstrap, makeTask } from "@/test/fixtures";
 import { needsFullTaskGraph, useFilteredTasks } from "./filtered-tasks";
+import { TaskFilterControls } from "./task-filter-bar";
 import { TaskDependencies } from "./task-detail";
 
 const mocks = vi.hoisted(() => ({
   get: vi.fn(),
+  getFields: vi.fn(),
   remove: vi.fn(),
   create: vi.fn(),
   workspace: vi.fn(),
@@ -16,13 +18,18 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/workspace-store", () => ({ useWorkspace: mocks.workspace }));
 vi.mock("next/navigation", () => ({ useRouter: () => ({}) }));
+vi.mock("./view-switcher", () => ({ useSearchParam: () => () => undefined }));
 vi.mock("./task-pickers", () => ({ TaskPicker: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock("@/lib/auth-client", async () => {
   const { unwrap } = await import("@knotworking/api-client");
   return {
     unwrap,
     errorMessage: String,
-    browserApi: () => ({ v1: { workspaces: { ":slug": { tasks: { $get: mocks.get } } } } }),
+    browserApi: () => ({
+      v1: {
+        workspaces: { ":slug": { tasks: { $get: mocks.get, "custom-fields": { $get: mocks.getFields } } } },
+      },
+    }),
   };
 });
 
@@ -43,6 +50,7 @@ beforeEach(() => {
     idx: indexWorkspace(makeBootstrap([parent])),
     tasks: [parent],
     canEditTasks: true,
+    can: () => false,
     createTaskRelation: mocks.create,
     deleteTaskRelation: mocks.remove,
   });
@@ -95,6 +103,66 @@ it("retains loaded pages when a sync batch refreshes relationship matches", asyn
       query: expect.objectContaining({ cursor: "new-page-two" }),
     }),
   );
+});
+
+it("adds an unchecked field filter and updates saved chips when the definition changes", async () => {
+  const field = { id: newId(), target: "task", type: "checkbox", name: "Reviewed", options: [] };
+  const onChange = vi.fn();
+  const filter: TaskFilter = {
+    version: 1,
+    expression: { field: "customField", fieldId: field.id, type: "checkbox", op: "eq", value: false },
+  };
+  mocks.getFields.mockResolvedValueOnce(Response.json({ fields: [field] }));
+  const { rerender } = render(<TaskFilterControls onChange={onChange} />);
+  await screen.findByRole("option", { name: "Reviewed" });
+  fireEvent.change(screen.getByLabelText("Filter field"), { target: { value: field.id } });
+  fireEvent.change(screen.getByLabelText("Filter value"), { target: { value: "false" } });
+  fireEvent.click(screen.getByRole("button", { name: "Add filter" }));
+  expect(onChange).toHaveBeenCalledWith(filter);
+
+  rerender(<TaskFilterControls filter={filter} onChange={onChange} />);
+  expect(screen.getByRole("button", { name: /Reviewed is unchecked/ })).toBeDefined();
+  mocks.getFields.mockResolvedValueOnce(Response.json({ fields: [{ ...field, name: "Signed off" }] }));
+  act(() =>
+    changes([{ entity: "custom_field_definition", action: "upsert", entityId: field.id } as SyncChange]),
+  );
+  await screen.findByRole("button", { name: /Signed off is unchecked/ });
+  mocks.getFields.mockResolvedValueOnce(Response.json({ fields: [] }));
+  act(() =>
+    changes([{ entity: "custom_field_definition", action: "delete", entityId: field.id } as SyncChange]),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: /Removed custom field/ }));
+  expect(onChange).toHaveBeenLastCalledWith();
+});
+
+it("refreshes server-matched tasks when a custom field value changes", async () => {
+  const fieldId = newId();
+  mocks.get.mockResolvedValueOnce(Response.json({ tasks: [], nextCursor: null }));
+  const { result } = renderHook(() =>
+    useFilteredTasks({
+      filter: {
+        version: 1,
+        expression: { field: "customField", fieldId, type: "checkbox", op: "eq", value: true },
+      },
+      sort: "manual",
+    }),
+  );
+  await waitFor(() => expect(result.current.loading).toBe(false));
+  mocks.get.mockResolvedValueOnce(Response.json({ tasks: [blocker], nextCursor: null }));
+  act(() =>
+    changes([
+      {
+        id: "1",
+        entity: "custom_field_value",
+        action: "upsert",
+        entityId: blocker.id,
+        data: { target: "task", fieldId },
+        actorId: null,
+        createdAt: "2026-12-06T00:00:00.000Z",
+      },
+    ]),
+  );
+  await waitFor(() => expect(result.current.tasks).toEqual([blocker]));
 });
 
 it("removes a dependency present only in historical context and restores it if delete fails", async () => {

@@ -10,7 +10,40 @@ const instant = z.iso.datetime({ offset: true }).refine((date) => {
   return year >= 1 && year <= 9999;
 });
 
+export const taskCustomFilterTypes = ["text", "single_select", "checkbox"] as const;
+
+const customFieldFilterSchema = z.discriminatedUnion("type", [
+  z.strictObject({
+    field: z.literal("customField"),
+    fieldId: id,
+    type: z.literal("text"),
+    op: z.literal("contains"),
+    value: z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .refine((value) => !value.includes("\0")),
+  }),
+  z.strictObject({
+    field: z.literal("customField"),
+    fieldId: id,
+    type: z.literal("single_select"),
+    op: z.literal("eq"),
+    value: id,
+  }),
+  z.strictObject({
+    field: z.literal("customField"),
+    fieldId: id,
+    type: z.literal("checkbox"),
+    op: z.literal("eq"),
+    value: z.boolean(),
+  }),
+]);
+export type TaskCustomFieldFilter = z.infer<typeof customFieldFilterSchema>;
+
 const leafSchema = z.union([
+  customFieldFilterSchema,
   z.strictObject({ field: z.enum(["teamId", "stateId", "labelId"]), op: equality, value: id }),
   z.strictObject({
     field: z.enum([
@@ -86,6 +119,17 @@ export function olderClosedTaskFilter(cutoff: string): TaskFilterExpression {
   };
 }
 
+export function taskFilterFitsQuery(filter: TaskFilter) {
+  const json = JSON.stringify(filter);
+  if (json.length > 8192) return false;
+  if (!usesCustomFieldFilter(filter)) return true;
+  // Leave room in the HTTP request for the route, other parameters and headers.
+  // Form encoding can escape punctuation that encodeURIComponent leaves alone.
+  const encoded = encodeURIComponent(json);
+  const extraEscapes = encoded.match(/[!'()~]/g)?.length ?? 0;
+  return "filter=".length + encoded.length + extraEscapes * 2 <= 8192;
+}
+
 export const taskFilterJsonSchema = z
   .string()
   .max(8192)
@@ -97,7 +141,8 @@ export const taskFilterJsonSchema = z
       return z.NEVER;
     }
   })
-  .pipe(taskFilterSchema);
+  .pipe(taskFilterSchema)
+  .refine(taskFilterFitsQuery, "The filter is too long");
 
 export function evaluateTaskFilter<T>(
   expression: TaskFilterExpression,
@@ -115,12 +160,20 @@ export function evaluateTaskFilter<T>(
 }
 
 export function usesCycleFilter(filter?: TaskFilter | null) {
+  return usesFilterField(filter, "cycleId");
+}
+
+export function usesCustomFieldFilter(filter?: TaskFilter | null) {
+  return usesFilterField(filter, "customField");
+}
+
+function usesFilterField(filter: TaskFilter | null | undefined, target: TaskFilterCondition["field"]) {
   return (
     !!filter &&
     evaluateTaskFilter(filter.expression, {
       and: (parts: boolean[]) => parts.some(Boolean),
       or: (parts: boolean[]) => parts.some(Boolean),
-      condition: ({ field }) => field === "cycleId",
+      condition: ({ field }) => field === target,
     })
   );
 }
@@ -129,12 +182,13 @@ type Scalar = string | number | boolean | null;
 
 function matchesTaskFilter(
   filter: TaskFilter,
-  read: (field: TaskFilterCondition["field"]) => Scalar | readonly string[],
+  read: (field: Exclude<TaskFilterCondition["field"], "customField">) => Scalar | readonly string[],
 ): boolean {
   return evaluateTaskFilter<boolean>(filter.expression, {
     and: (children) => children.every(Boolean),
     or: (children) => children.some(Boolean),
     condition: ({ field, op, value }) => {
+      if (field === "customField") return false; // Task views use the server for custom field values.
       const actual = read(field);
       if (field === "labelId") {
         const hasLabel = Array.isArray(actual) && actual.includes(value);

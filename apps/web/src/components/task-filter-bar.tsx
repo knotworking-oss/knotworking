@@ -4,14 +4,19 @@ import {
   priorities,
   priorityLabels,
   taskFilterSchema,
+  taskFilterFitsQuery,
+  taskCustomFilterTypes,
   workflowStateTypes,
   type TaskFilter,
   type TaskFilterExpression,
+  type TaskCustomFieldFilter,
 } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Input } from "@knotworking/ui/components/input";
 import { Plus, X } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import type { getTaskCustomFields } from "@/lib/api";
+import { browserApi, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 import { useSearchParam } from "./view-switcher";
 
@@ -25,7 +30,69 @@ const fieldNames = {
   cycleId: "Cycle",
   dueDate: "Due on or before",
 } as const;
-type Field = keyof typeof fieldNames;
+type CustomFieldDefinition = Awaited<ReturnType<typeof getTaskCustomFields>>["fields"][number];
+const checkboxOptions = [
+  { id: "true", name: "Checked" },
+  { id: "false", name: "Unchecked" },
+];
+
+function useTaskFilterFields(enabled: boolean) {
+  const { slug, sync } = useWorkspace();
+  const [directory, setDirectory] = useState<{
+    slug: string;
+    fields: CustomFieldDefinition[];
+    failed?: boolean;
+  }>();
+  useEffect(() => {
+    if (!enabled) return;
+    let request = 0;
+    const load = async () => {
+      const current = ++request;
+      try {
+        const { fields } = await unwrap(
+          browserApi().v1.workspaces[":slug"].tasks["custom-fields"].$get({
+            param: { slug },
+          }),
+        );
+        if (current === request)
+          setDirectory({
+            slug,
+            fields: fields.filter(
+              (field) => field.target === "task" && taskCustomFilterTypes.some((type) => type === field.type),
+            ),
+          });
+      } catch {
+        if (current === request)
+          setDirectory((previous) => ({
+            slug,
+            fields: previous?.slug === slug ? previous.fields : [],
+            failed: true,
+          }));
+      }
+    };
+    void load();
+    const unsubscribe = sync.onChanges((changes) => {
+      if (changes.some(({ entity }) => entity === "custom_field_definition")) void load();
+    });
+    return () => {
+      ++request;
+      unsubscribe();
+    };
+  }, [enabled, slug, sync]);
+  return enabled && directory?.slug === slug ? directory : undefined;
+}
+
+function customFieldDraft(field: CustomFieldDefinition, value: string): TaskCustomFieldFilter | undefined {
+  const base = { field: "customField" as const, fieldId: field.id };
+  switch (field.type) {
+    case "text":
+      return { ...base, type: "text", op: "contains", value };
+    case "single_select":
+      return { ...base, type: "single_select", op: "eq", value };
+    case "checkbox":
+      return { ...base, type: "checkbox", op: "eq", value: value === "true" };
+  }
+}
 
 const stateNames = {
   triage: "Triage",
@@ -73,24 +140,36 @@ export function TaskFilterControls({
     id: cycle.id,
     name: `${idx.teams.get(cycle.teamId)?.name ?? "Team"} · ${cycle.name}`,
   }));
-  const [field, setField] = useState<Field>("stateType");
+  const directory = useTaskFilterFields(!embedded);
+  const customFields = directory?.fields ?? [];
+  const [selected, setField] = useState("stateType");
+  const customField = customFields.find(({ id }) => id === selected);
+  const field = Object.hasOwn(fieldNames, selected) || customField ? selected : "";
   const [value, setValue] = useState("");
   const [error, setError] = useState<string>();
   const conditions = filter ? ("and" in filter.expression ? filter.expression.and : [filter.expression]) : [];
   const options =
-    field === "cycleId"
-      ? [{ id: "unassigned", name: "No cycle" }, ...cycleOptions]
-      : field === "stateType"
-        ? workflowStateTypes.map((type) => ({ id: type, name: stateNames[type] }))
-        : field === "assigneeId"
-          ? [{ id: "unassigned", name: "Unassigned" }, ...idx.boot.users]
-          : field === "priority"
-            ? priorities.map((priority) => ({ id: String(priority), name: priorityLabels[priority] }))
-            : field === "milestoneId"
-              ? [{ id: "unassigned", name: "No milestone" }, ...idx.milestones.values()]
-              : field === "sectionId"
-                ? [{ id: "unassigned", name: "No section" }, ...idx.sections.values()]
-                : idx.boot.labels;
+    customField?.type === "checkbox"
+      ? checkboxOptions
+      : customField?.type === "single_select"
+        ? customField.options.map(({ id, label }) => ({ id, name: label }))
+        : field === "cycleId"
+          ? [{ id: "unassigned", name: "No cycle" }, ...cycleOptions]
+          : field === "stateType"
+            ? workflowStateTypes.map((type) => ({ id: type, name: stateNames[type] }))
+            : field === "assigneeId"
+              ? [{ id: "unassigned", name: "Unassigned" }, ...idx.boot.users]
+              : field === "priority"
+                ? priorities.map((priority) => ({ id: String(priority), name: priorityLabels[priority] }))
+                : field === "milestoneId"
+                  ? [{ id: "unassigned", name: "No milestone" }, ...idx.milestones.values()]
+                  : field === "sectionId"
+                    ? [{ id: "unassigned", name: "No section" }, ...idx.sections.values()]
+                    : idx.boot.labels;
+
+  const hasValue =
+    Boolean(field && value.trim()) &&
+    (field === "dueDate" || customField?.type === "text" || options.some((option) => option.id === value));
 
   function write(next: TaskFilterExpression[]) {
     if (next.length === 0) {
@@ -102,8 +181,7 @@ export function TaskFilterControls({
       version: 1,
       expression: next.length === 1 ? next[0] : { and: next },
     });
-    const encoded = checked.success ? JSON.stringify(checked.data) : "";
-    if (!checked.success || encoded.length > 8192) {
+    if (!checked.success || !taskFilterFitsQuery(checked.data)) {
       setError("This view has reached its filter limit.");
       return;
     }
@@ -112,12 +190,14 @@ export function TaskFilterControls({
   }
 
   function add() {
-    if (!value) return;
-    const draft = {
-      field,
-      op: field === "dueDate" ? "lte" : "eq",
-      value: field === "priority" ? Number(value) : value === "unassigned" ? null : value,
-    };
+    if (!hasValue) return;
+    const draft = customField
+      ? customFieldDraft(customField, value)
+      : {
+          field,
+          op: field === "dueDate" ? "lte" : "eq",
+          value: field === "priority" ? Number(value) : value === "unassigned" ? null : value,
+        };
     const checked = taskFilterSchema.safeParse({ version: 1, expression: draft });
     if (checked.success) {
       write([...conditions, checked.data.expression]);
@@ -128,8 +208,19 @@ export function TaskFilterControls({
   function describe(condition: TaskFilterExpression) {
     if ("and" in condition || "or" in condition) return "Nested conditions";
     const { field, op, value } = condition;
-    const label = field in fieldNames ? fieldNames[field as Field] : field;
+    const label = field in fieldNames ? fieldNames[field as keyof typeof fieldNames] : field;
     switch (condition.field) {
+      case "customField": {
+        const definition = customFields.find(({ id }) => id === condition.fieldId);
+        if (directory?.failed) return "Custom field unavailable";
+        if (!directory) return "Custom field";
+        if (!definition) return "Removed custom field";
+        if (condition.type === "single_select")
+          return `${definition.name} is ${definition.options.find(({ id }) => id === condition.value)?.label ?? "a removed option"}`;
+        if (condition.type === "checkbox")
+          return `${definition.name} is ${condition.value ? "checked" : "unchecked"}`;
+        return `${definition.name} contains ${condition.value}`;
+      }
       case "stateType":
         return `${label} ${op === "ne" ? "≠" : ""} ${stateNames[condition.value]}`;
       case "assigneeId":
@@ -158,10 +249,15 @@ export function TaskFilterControls({
         aria-label="Filter field"
         value={field}
         onChange={(event) => {
-          setField(event.target.value as Field);
+          setField(event.target.value);
           setValue("");
         }}
       >
+        {!field && (
+          <option value="" disabled>
+            Choose field
+          </option>
+        )}
         {Object.entries(fieldNames)
           .filter(([id]) => id !== "cycleId" || (can("cycles") && cycleOptions.length > 0 && !embedded))
           .map(([id, name]) => (
@@ -169,12 +265,29 @@ export function TaskFilterControls({
               {name}
             </option>
           ))}
+        {customFields.length > 0 && (
+          <optgroup label="Custom fields">
+            {customFields.map(({ id, name, teamId, projectId }) => {
+              const scope = teamId
+                ? idx.teams.get(teamId)?.name
+                : projectId
+                  ? idx.projects.get(projectId)?.name
+                  : null;
+              return (
+                <option key={id} value={id}>
+                  {scope ? `${name} · ${scope}` : name}
+                </option>
+              );
+            })}
+          </optgroup>
+        )}
       </select>
-      {field === "dueDate" ? (
+      {field === "dueDate" || customField?.type === "text" ? (
         <Input
           className="h-8 w-auto"
-          aria-label="Filter date"
-          type="date"
+          aria-label={field === "dueDate" ? "Filter date" : "Filter text"}
+          type={field === "dueDate" ? "date" : "text"}
+          maxLength={customField?.type === "text" ? 512 : undefined}
           value={value}
           onChange={(event) => setValue(event.target.value)}
         />
@@ -198,7 +311,7 @@ export function TaskFilterControls({
         onClick={embedded ? add : undefined}
         variant="ghost"
         size="sm"
-        disabled={!value}
+        disabled={!hasValue}
       >
         <Plus /> Add filter
       </Button>
@@ -238,6 +351,11 @@ export function TaskFilterControls({
         <Button type="button" variant="ghost" size="sm" onClick={() => write([])}>
           Clear filters
         </Button>
+      )}
+      {directory?.failed && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Could not load custom fields.
+        </p>
       )}
       {error && (
         <p role="alert" className="text-sm text-destructive">

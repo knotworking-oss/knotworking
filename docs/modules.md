@@ -255,6 +255,8 @@ The Employee onboarding and Client kickoff templates define ordered sections. Th
 
 Open **Views → Custom fields** to define task and project fields. Tasks managers can create fields for the workspace, a team or a project. Task writers can set and clear values on the applicable record. Supported types are text, number, date, single select, multiple select, person, checkbox and URL. Workspace task search includes applicable text and URL values. Definition changes by API token require the **Manage custom fields** action under API access.
 
+The task filter picker supports single-select options, checked or unchecked checkboxes, and case-sensitive text matching. Unset checkboxes do not match an unchecked filter. **Save view** keeps these filters with your list, board or calendar. Results include matching older closed tasks. Renaming a field or option keeps its saved filters working. If a field or option is removed, its condition matches no tasks and can be removed from the view.
+
 ## General business workflows
 
 - **Project templates.** Open Projects → Use template. The picker groups ten built-in templates by workflow:

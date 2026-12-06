@@ -2,8 +2,10 @@
 
 import {
   filterTaskRows,
+  usesCustomFieldFilter,
   taskFilterJsonSchema,
   taskFilterSchema,
+  taskFilterFitsQuery,
   taskViewProperties,
   type Priority,
   type TaskFilterExpression,
@@ -93,7 +95,7 @@ export function TasksView({
     ];
     const expression = unique.length === 1 ? unique[0] : { and: unique };
     const checked = taskFilterSchema.safeParse({ version: 1, expression });
-    const usable = !unique.length || (checked.success && JSON.stringify(checked.data).length <= 8192);
+    const usable = !unique.length || (checked.success && taskFilterFitsQuery(checked.data));
     return {
       usable,
       spec: {
@@ -106,6 +108,8 @@ export function TasksView({
       },
     };
   }, [teamId, projectId, assigneeId, filter, view, ordering, grouping, subgrouping, properties]);
+  const serverFiltered =
+    usesCustomFieldFilter(filter) || (Boolean(idx.boot.closedWindow) && needsFullTaskGraph(filter));
   const history = useOlderTasks({
     teamId,
     projectId,
@@ -114,7 +118,6 @@ export function TasksView({
     filter,
   });
   const { tasks } = history;
-  const serverFiltered = Boolean(idx.boot.closedWindow) && needsFullTaskGraph(filter);
   const remote = useFilteredTasks({
     filter: serverFiltered ? filter : undefined,
     teamId,

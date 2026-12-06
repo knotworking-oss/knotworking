@@ -38,3 +38,15 @@ Use the same relay delivery identifier for every retry. Handle 202 as accepted, 
 A submission, its mapped values, activity and retry receipt commit together using the standard task services. The close and duplicate outcomes use normal task lifecycle fields and links. For submitted tasks the `task_created` automation event becomes eligible on first acceptance, when custom fields and the accepted state are present. Acceptance also emits the usual state-change event. Declines and duplicate decisions do not trigger task automation. Triage tasks remain open for the task window, Board and BI state category.
 
 Intake form and triage records are fetched on demand. Their sync entries are invalidations scoped to the Intake module. The task and mapped custom-field values follow Tasks visibility. MCP exposes read-only `intake_forms` and `intake_triage` resources. Existing task tools can read the resulting work within Tasks permissions.
+
+## Verify an upgrade
+
+Use a disposable PostgreSQL database and a local app instance for this check.
+
+1. On the revision before the upgrade, migrate and seed the demo workspace. Record the existing task count. Switch to the target revision, run `pnpm db:migrate`, and confirm that the original tasks are still present.
+2. Sign in as the demo owner. Add a Triage state to Operations and create an enabled public form for that team. Set the default acceptance state to Todo and enable the inbound email relay.
+3. Open the public link in a signed-out browser session and submit a request. Confirm that the form acknowledges receipt.
+4. Send an email through a local SMTP relay configured to forward to the form as described above. Replay the same message with the same delivery identifier and confirm that the queue contains one task for it.
+5. In the Operations queue, accept the public request using the default state and the email request using In Progress. Confirm that both leave the queue and that the two submitted tasks now have the chosen states, with sources of `form` and `email` respectively.
+
+The initial verification upgraded a PostgreSQL 17 demo database through migrations 0142–0149 and retained all 25 seeded tasks. Both submissions passed triage in Chromium. A separate local SMTP test confirmed that replaying a message returned HTTP 202 without creating a second task and that disabling the form stopped further delivery. Production mail-provider routing still needs to be verified on the deployment that will receive mail.

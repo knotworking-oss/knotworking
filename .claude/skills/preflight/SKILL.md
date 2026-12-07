@@ -32,7 +32,9 @@ before a pull request is opened. Never open or update a PR without a passing run
 
 4. `--skip=<id,...>` is only for re-running after a fix when the skipped steps already passed on the
    same commit. Step ids: `node`, `lockfile`, `format`, `migrations`, `typecheck`, `test`, `audit`,
-   `secrets`.
+   `secrets`. Unknown ids are rejected, and a run that skips every step fails.
+5. The script exits non-zero when a step fails **or could not run** (no usable gitleaks or docker).
+   Pass `--allow-unavailable` only when the person accepts that, and say so in the PR.
 
 ## Reading failures
 
@@ -47,7 +49,10 @@ before a pull request is opened. Never open or update a PR without a passing run
   `scripts/dependency-security.test.mjs` covering any patched transitive dependency.
 - **secrets**: remove the value from the branch history, not just the latest commit. Fake fixtures
   belong in `.gitleaks.toml` allowlists.
-- **secrets unavailable**: neither `gitleaks` nor `docker` is installed. Report it as not run.
+- **secrets unavailable**: there's no gitleaks 8.25 or later and no docker. Older gitleaks ignores
+  `.gitleaks.toml`'s allowlists, so the script won't use it. The docker fallback mounts the checkout
+  read-only and can't scan a linked `git worktree` (its `.git` points outside the mount), so run
+  preflight from the main checkout or install gitleaks.
 
 ## Reporting
 

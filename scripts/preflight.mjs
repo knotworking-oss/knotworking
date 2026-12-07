@@ -5,6 +5,7 @@
 //   pnpm preflight            changed packages only (turbo --affected), changed files for Prettier
 //   pnpm preflight --full     every package and every file
 //   pnpm preflight --skip=test,audit
+//   pnpm preflight --allow-unavailable   pass even when a tool (gitleaks or docker) is missing
 //
 // Steps: node, lockfile, format, migrations, typecheck, test, audit, secrets.
 import { spawnSync } from "node:child_process";
@@ -14,15 +15,30 @@ import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
+const stepIds = ["node", "lockfile", "format", "migrations", "typecheck", "test", "audit", "secrets"];
+const flags = new Set(["--full", "--allow-unavailable"]);
+const unknown = args.filter((a) => !flags.has(a) && !a.startsWith("--skip="));
 const full = args.includes("--full");
+const allowUnavailable = args.includes("--allow-unavailable");
 const skip = new Set(
   args
     .filter((a) => a.startsWith("--skip="))
     .flatMap((a) => a.slice("--skip=".length).split(","))
     .filter(Boolean),
 );
+const badSkips = [...skip].filter((id) => !stepIds.includes(id));
+if (unknown.length > 0 || badSkips.length > 0) {
+  console.error(
+    `preflight: unknown ${unknown.length > 0 ? `argument(s) ${unknown.join(" ")}` : `step id(s) ${badSkips.join(",")}`}.` +
+      ` Use --full, --allow-unavailable and --skip=<${stepIds.join("|")}>[,...].`,
+  );
+  process.exit(2);
+}
 const base = process.env.PREFLIGHT_BASE ?? "origin/main";
 const isWindows = process.platform === "win32";
+// gitleaks before 8.25 ignores the top-level [[allowlists]] tables in .gitleaks.toml.
+const gitleaksImage = "ghcr.io/gitleaks/gitleaks:v8.30.1";
+const gitleaksMinimum = [8, 25];
 
 // The server's Hono route types need more than Node's default heap to type-check, and the
 // PGlite migration suites are memory hungry. Keep turbo serial and vitest to two workers.
@@ -30,10 +46,12 @@ const env = { ...process.env };
 if (!/max-old-space-size/.test(env.NODE_OPTIONS ?? "")) {
   env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --max-old-space-size=6144`.trim();
 }
-if (!full) env.TURBO_SCM_BASE ??= base;
+
+// With shell: true (needed to run pnpm.cmd on Windows) Node joins arguments unquoted.
+const quote = (arg) => (isWindows && /[\s&|<>^%"()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg);
 
 function run(cmd, cmdArgs, { capture = false } = {}) {
-  const result = spawnSync(cmd, cmdArgs, {
+  const result = spawnSync(cmd, isWindows ? cmdArgs.map(quote) : cmdArgs, {
     cwd: root,
     env,
     stdio: capture ? ["ignore", "pipe", "pipe"] : "inherit",
@@ -53,6 +71,12 @@ function git(...gitArgs) {
   return r.ok ? r.stdout.trim() : "";
 }
 
+// NUL-separated so unusual file names are never C-quoted and dropped.
+function gitPaths(...gitArgs) {
+  const r = run("git", [...gitArgs, "-z"], { capture: true });
+  return r.ok ? r.stdout.split("\0").filter(Boolean) : [];
+}
+
 function has(cmd) {
   return run(isWindows ? "where" : "which", [cmd], { capture: true }).ok;
 }
@@ -64,16 +88,16 @@ if (!mergeBase && !full) {
   );
   process.exit(2);
 }
-const changed = mergeBase
-  ? [
-      ...new Set(
-        [
-          ...git("diff", "--name-only", "--diff-filter=ACMR", mergeBase).split("\n"),
-          ...git("ls-files", "--others", "--exclude-standard").split("\n"),
-        ].filter(Boolean),
-      ),
-    ].filter((f) => existsSync(join(root, f)))
+// Turbo's --affected compares against the same merge base as every other step.
+if (!full) env.TURBO_SCM_BASE = mergeBase;
+
+const untracked = gitPaths("ls-files", "--others", "--exclude-standard");
+// Every path the branch touches, deletions included (for the migration check).
+const touched = mergeBase
+  ? [...new Set([...gitPaths("diff", "--name-only", "--no-renames", mergeBase), ...untracked])]
   : [];
+// Files that still exist, for Prettier.
+const changed = touched.filter((f) => existsSync(join(root, f)));
 
 const steps = [
   {
@@ -104,13 +128,15 @@ const steps = [
     id: "migrations",
     title: "Schema edits come with a migration",
     run() {
-      const schema = changed.filter((f) => /^packages\/db\/src\/schema(\/|\.ts$)/.test(f));
+      const schema = touched.filter((f) => /^packages\/db\/src\/schema(\/|\.ts$)/.test(f));
       if (schema.length === 0) return "skipped";
       const migrations = changed.filter((f) => /^packages\/db\/migrations\/\d+_.*\.sql$/.test(f));
+      const snapshots = changed.filter((f) => /^packages\/db\/migrations\/meta\/\d+_snapshot\.json$/.test(f));
       const journal = changed.includes("packages/db/migrations/meta/_journal.json");
-      if (migrations.length > 0 && journal) return true;
+      if (migrations.length > 0 && snapshots.length > 0 && journal) return true;
       console.error(
-        `Schema changed (${schema.join(", ")}) but no generated migration and journal entry. Run \`pnpm db:generate\`.`,
+        `Schema changed (${schema.join(", ")}) without a generated migration, snapshot and journal entry.` +
+          " Run `pnpm db:generate`. If the edit cannot change the database (comments, helpers), re-run with --skip=migrations and say so in the PR.",
       );
       return false;
     },
@@ -149,12 +175,22 @@ const steps = [
       const range = mergeBase ? `${mergeBase}..HEAD` : "HEAD";
       if (mergeBase && !git("rev-list", range)) return "skipped";
       const scan = ["git", "--no-banner", "--redact", "--config=.gitleaks.toml", `--log-opts=${range}`, "."];
-      if (has("gitleaks")) return run("gitleaks", scan).ok;
-      if (has("docker")) {
-        const image = "ghcr.io/gitleaks/gitleaks:v8.21.2";
-        return run("docker", ["run", "--rm", "-v", `${root}:/repo`, "-w", "/repo", image, ...scan]).ok;
+      if (has("gitleaks")) {
+        const version = run("gitleaks", ["version"], { capture: true }).stdout.match(/(\d+)\.(\d+)/);
+        const [major, minor] = version ? [Number(version[1]), Number(version[2])] : [0, 0];
+        const [needMajor, needMinor] = gitleaksMinimum;
+        if (major > needMajor || (major === needMajor && minor >= needMinor)) return run("gitleaks", scan).ok;
+        console.error(
+          `Local gitleaks ${version?.[0] ?? "(unknown version)"} is older than ${gitleaksMinimum.join(".")} and ignores the repo's allowlists.` +
+            (has("docker") ? " Using the docker image instead." : " Upgrade it or install docker."),
+        );
       }
-      console.error("Neither gitleaks nor docker is installed; secret scan not run.");
+      if (has("docker")) {
+        // A linked git worktree keeps its .git directory outside the mount; scan from the main checkout.
+        const mount = ["run", "--rm", "-v", `${root}:/repo:ro`, "-w", "/repo", gitleaksImage];
+        return run("docker", [...mount, ...scan]).ok;
+      }
+      console.error("No usable gitleaks or docker is installed; secret scan not run.");
       return "unavailable";
     },
   },
@@ -180,5 +216,23 @@ console.log(`\nPreflight against ${full ? "everything" : base} at ${git("rev-par
 if (dirty) console.log("Note: the working tree has uncommitted changes; results include them.");
 for (const [step, label] of results) console.log(`  ${label.padEnd(22)} ${step.title}`);
 const failed = results.some(([, label]) => label.startsWith("FAIL"));
-console.log(failed ? "\nPreflight FAILED." : "\nPreflight passed.");
-process.exit(failed ? 1 : 0);
+const unavailable = results.some(([, label]) => label.startsWith("unavailable"));
+const ranSomething = results.some(([, label]) => /^(pass|FAIL)/.test(label));
+if (failed) {
+  console.log("\nPreflight FAILED.");
+  process.exit(1);
+}
+if (unavailable && !allowUnavailable) {
+  console.log(
+    "\nPreflight INCOMPLETE: a step could not run. Install the tool, or pass --allow-unavailable and say so in the PR.",
+  );
+  process.exit(1);
+}
+if (!ranSomething) {
+  console.log("\nPreflight checked nothing (every step was skipped).");
+  process.exit(1);
+}
+console.log(
+  unavailable ? "\nPreflight passed, with unavailable steps (--allow-unavailable)." : "\nPreflight passed.",
+);
+process.exit(0);

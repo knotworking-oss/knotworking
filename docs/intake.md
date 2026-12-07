@@ -4,6 +4,7 @@ Enable `intake` and its dependency `tasks` in `KNOTWORKING_MODULES` and in the w
 
 1. In **Settings → Teams**, add a **Triage** workflow state to each receiving team. Keep a regular open state and a Done state. Add a Canceled state for declines and duplicates.
 2. In **Intake → New form**, choose the receiving team, optional linked project, triage state and default acceptance state. Add fields, label them and mark required answers. A title is required. Other task fields are description, priority, estimate, start and due dates. Task custom fields may be workspace-wide or match the selected team/project. Intake supports text, number, date, checkbox, URL and single/multi-select custom fields. Person fields, assignees, attachments and arbitrary task properties are excluded.
+   When the [service desk](service-desk.md) is on, a form can also ask for **Requester email** and **Requester name**. They aren't task fields: they're stored on the ticket a submission opens in a team with an enabled queue, and are ignored otherwise.
 3. Set visibility to **Workspace members** or **Public link** and enable the form. Members submit from Intake. Share the public form URL from the form list. Clearing **Enabled** stops all deliveries to that form.
 4. Open **Team triage** and select a team. Accept moves the existing request to the configured open state or another open state you choose. Decline moves it to Canceled. Mark duplicate creates the standard duplicate-of link and also moves it to Canceled. Snoozed requests return to the active queue on the next refresh after their deadline. The web queue offers a 24-hour snooze and early wake. The API accepts an offset-bearing ISO date-time up to 90 days ahead.
 
@@ -23,13 +24,14 @@ Set `INTAKE_EMAIL_SECRET` to a randomly generated secret of at least 32 characte
 
 Compute the form's Bearer credential as the lowercase hex HMAC-SHA256 of the UTF-8 string `knotworking-intake-email/v1:{workspaceSlug}:{formId}`, keyed by the UTF-8 installation relay secret. Give each relay only the derived credentials it needs. Rotating the installation secret invalidates all derived credentials. A workspace slug change requires regenerating that workspace's credentials.
 
-Have the relay POST JSON to `/v1/public/intake/{workspaceSlug}/{formId}/email` with `Authorization: Bearer <derived credential>`. Through the web reverse proxy prepend `/api` to that path. Use HTTPS for external relay traffic. The JSON has three string properties.
+Have the relay POST JSON to `/v1/public/intake/{workspaceSlug}/{formId}/email` with `Authorization: Bearer <derived credential>`. Through the web reverse proxy prepend `/api` to that path. Use HTTPS for external relay traffic. The JSON has three string properties and an optional sender.
 
 | Property    | Contract                                                                                                                                                               |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `messageId` | Stable, printable ASCII identifier, 1–512 characters, reused with the same payload on every delivery retry. Use a provider identifier or normalized header Message-ID. |
 | `subject`   | Up to 512 characters, mapped to the required task title.                                                                                                               |
 | `text`      | Decoded plain-text body, up to 10,000 characters, mapped only if the form includes Description.                                                                        |
+| `from`      | Optional `{ "address", "name" }` for the sender the relay verified. Used only as the requester when the receiving team has a [service desk](service-desk.md) queue.    |
 
 Use the same relay delivery identifier for every retry. Handle 202 as accepted, back off on 429, and investigate a persistent 4xx before replaying. An email-enabled form can require title and description, since those are the only email mappings. The API accepts normalized JSON. Parsing MIME, converting HTML-only mail to text, message size policy, attachment handling and mailbox hosting belong to the relay. Knotworking stores the submitted text as validated document text and never executes or renders it as HTML. Public and relay tasks have a null creator and record their source as `form` or `email`.
 

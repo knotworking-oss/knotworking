@@ -2,7 +2,9 @@ import { z } from "zod";
 
 const id = z.uuid().toLowerCase();
 const taskTargets = ["title", "description", "priority", "startDate", "dueDate", "estimateMinutes"] as const;
-export const intakeTargetSchema = z.union([z.enum(taskTargets), id]);
+/** Who is asking. Kept on the service desk ticket, never on the task; needs an enabled queue. */
+export const intakeRequesterTargets = ["requesterEmail", "requesterName"] as const;
+export const intakeTargetSchema = z.union([z.enum(taskTargets), z.enum(intakeRequesterTargets), id]);
 export const intakeFieldSchema = z.strictObject({
   target: intakeTargetSchema,
   label: z.string().trim().min(1).max(100),
@@ -65,7 +67,16 @@ export const intakeEmailSchema = z.strictObject({
     .regex(/^[!-~]+$/),
   subject: z.string().max(512),
   text: z.string().max(10_000),
+  /** The sender, as the relay verified it. Used only as a service desk requester. */
+  from: z
+    .strictObject({
+      address: z.string().trim().toLowerCase().max(254).pipe(z.email()),
+      name: z.string().trim().max(200).optional(),
+    })
+    .optional(),
 });
+
+export type IntakeEmailInput = z.infer<typeof intakeEmailSchema>;
 
 export const intakeQueueSchema = z.object({
   teamId: id,

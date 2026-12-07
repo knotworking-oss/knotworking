@@ -1,5 +1,6 @@
 import { AssistantHub } from "./assistant-hub";
 import { startNotificationEmailWorker } from "./services/notifications";
+import { startServiceDeskEmailWorker } from "./services/service-desk";
 import { randomBytes } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { createDb } from "@knotworking/db";
@@ -75,6 +76,9 @@ const stopCycles = config.activeModules.includes("cycles")
   ? startCycleSweep(handle.db, config.activeModules)
   : async () => {};
 const stopEmails = startNotificationEmailWorker(handle.db);
+const stopServiceDeskEmails = config.activeModules.includes("service_desk")
+  ? startServiceDeskEmailWorker(handle.db)
+  : async () => {};
 const stopAutomation = config.activeModules.includes("automation")
   ? startTaskAutomation(handle.db, config.activeModules, deriveAutomationKey(config.secret))
   : async () => {};
@@ -126,6 +130,7 @@ const shutdown = async () => {
   await stopCycles();
   await stopAutomation();
   await stopEmails();
+  await stopServiceDeskEmails();
   server.close();
   await handle.close();
   process.exit(0);

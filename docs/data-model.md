@@ -217,6 +217,8 @@ Analytic queries never write: they run read-only under the analytic guard (`apps
 
 `intake_forms` stores the published form revision, field mappings and workspace routing. `intake_submissions` stores a unique hashed delivery key per form, payload hash, task ID, default acceptance state and first acceptance time. Receipts survive task deletion. `intake_triage` stores the most recent decision, reviewer and snooze deadline. Tasks record the form or email source and use a regular workflow state in the Triage category. See [Intake and triage](intake.md).
 
+`service_desk_queues` holds one queue per team with its response and resolution targets per priority. `service_desk_tickets` marks a task as a ticket: queue, requester email and name, optional customer, the status-link nonce and the first response time. Due times are not stored; they derive from the ticket's creation time, the task's current priority and the queue's current targets. `service_desk_messages` is the requester-visible conversation and the durable outbox for requester email. See [Service desk](service-desk.md).
+
 ## Roadmap
 
 `initiatives` holds a workspace initiative's name, description, optional member owner, project-style

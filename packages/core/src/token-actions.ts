@@ -33,6 +33,8 @@ export const tokenActionIds = [
   "bi.board_packs",
   "tasks.custom_fields",
   "intake.manage_forms",
+  "service_desk.manage_queues",
+  "service_desk.reply",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -54,6 +56,21 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     label: "Manage intake forms",
     description: "Tokens may configure, publish and disable intake forms and email routes.",
     level: "manage",
+  },
+  "service_desk.manage_queues": {
+    id: "service_desk.manage_queues",
+    module: "service_desk",
+    label: "Manage service desk queues",
+    description: "Tokens may create, edit and disable service desk queues and their response targets.",
+    level: "manage",
+  },
+  "service_desk.reply": {
+    id: "service_desk.reply",
+    module: "service_desk",
+    label: "Reply to requesters",
+    description:
+      "Tokens may open tickets, change requesters and post replies that are emailed to a ticket's requester.",
+    level: "write",
   },
   "purchasing.send": {
     id: "purchasing.send",
@@ -324,6 +341,7 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   // Safety and security.
   personOnly("attendance", "Run roll calls", "safety"),
   personOnly("attendance", "Manage kiosk devices and pairing codes", "safety"),
+  personOnly("service_desk", "Copy or rotate requester status links", "safety"),
   personOnly("attendance", "Issue or revoke kiosk badges", "safety"),
   personOnly("attendance", "Dismiss refused kiosk events", "safety"),
   personOnly("people", "Set or clear staff PINs and unlock them", "safety"),

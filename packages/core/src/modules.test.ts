@@ -70,6 +70,7 @@ describe("parseActiveModules", () => {
         id !== "invoicing" &&
         id !== "automation" &&
         id !== "intake" &&
+        id !== "service_desk" &&
         id !== "roadmap" &&
         id !== "cycles" &&
         id !== "food_diary" &&
@@ -275,6 +276,7 @@ describe("resolveModuleAccess", () => {
       invoicing: "none",
       automation: "none",
       intake: "none",
+      service_desk: "none",
       roadmap: "none",
       cycles: "none",
       food_diary: "none",

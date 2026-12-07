@@ -1,8 +1,49 @@
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sortKeyBetween } from "@knotworking/core";
+import { DrizzleQueryError } from "drizzle-orm";
 import { makeApp, SETUP_TOKEN, signIn, type TestCtx } from "./test-utils";
 
 type Ctx = TestCtx;
+
+it("logs route patterns without URL parameter values or query strings", async () => {
+  const ctx = await makeApp({ seed: false, log: true });
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    const pathValue = "synthetic-attachment-link";
+    const queryValue = "synthetic-query-value";
+    await ctx.req(`/v1/public/attachment-links/${pathValue}?value=${queryValue}`);
+    expect(log).toHaveBeenCalledWith(
+      "GET",
+      "/v1/public/attachment-links/:token",
+      expect.any(Number),
+      expect.any(Number),
+    );
+    expect(JSON.stringify(log.mock.calls)).not.toContain(pathValue);
+    expect(JSON.stringify(log.mock.calls)).not.toContain(queryValue);
+  } finally {
+    log.mockRestore();
+    await ctx.handle.close();
+  }
+}, 60_000);
+
+it("keeps SQL text, bind values and row details out of database error logs", async () => {
+  const ctx = await makeApp({ seed: false });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const cause = Object.assign(new Error("synthetic row detail"), { code: "23514" });
+    ctx.app.get("/test-database-error", () => {
+      throw new DrizzleQueryError("synthetic SQL text", ["synthetic bind value"], cause);
+    });
+    const response = await ctx.req("/test-database-error");
+    expect(response.status).toBe(500);
+    expect(log.mock.calls).toEqual([
+      ["Database query failed", "GET", "/test-database-error", { sqlState: "23514" }],
+    ]);
+  } finally {
+    log.mockRestore();
+    await ctx.handle.close();
+  }
+}, 60_000);
 
 describe("API (seeded workspace)", () => {
   let ctx: Ctx;

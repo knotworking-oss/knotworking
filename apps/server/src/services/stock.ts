@@ -63,7 +63,7 @@ import { ApiError, badRequest, notFound } from "../errors";
 import { workspaceTimeZone, workspaceToday } from "./time-zone";
 import { deliverNotifications, type NotificationRow } from "./notifications";
 import { notifyReservedLotStatus } from "./reservation-alerts";
-import { forReader, gatherReleaseFacts, recordRelease } from "./lot-release";
+import { forReader, gatherReleaseFacts, recordRelease, releaseRuleRow } from "./lot-release";
 
 /**
  * Stock module: locations, lots and the movement ledger.
@@ -591,9 +591,9 @@ export async function getLot(db: Executor, workspaceId: string, id: string) {
   const [statusChanger] = lot.statusChangedBy
     ? await db.select({ name: users.name }).from(users).where(eq(users.id, lot.statusChangedBy))
     : [];
-  const balances = (await balancesFor(db, workspaceId, [id])).get(id) ?? [];
+  const balances = (await balancesFor(db, workspaceId, [lot.id])).get(lot.id) ?? [];
   const movements = await movementQuery(db)
-    .where(eq(stockMovements.lotId, id))
+    .where(and(eq(stockMovements.lotId, lot.id), eq(stockMovements.workspaceId, workspaceId)))
     .orderBy(asc(stockMovements.occurredAt), asc(stockMovements.id));
   const reversed = new Set(movements.map((m) => m.movement.reversesMovementId).filter(Boolean));
   const [origin] = await db
@@ -698,6 +698,11 @@ export async function createLot(
     }
   }
 
+  // Hold incoming lots that require evidence so a receipt cannot substitute for QA sign-off.
+  const rule = input.status === "available" ? await releaseRuleRow(tx, workspaceId, item.id) : undefined;
+  const needsRelease = rule?.requirePassingTest || rule?.requireApprovedSpecification;
+  const status = needsRelease ? "quarantine" : input.status;
+
   const [lot] = await tx
     .insert(stockLots)
     .values({
@@ -709,10 +714,16 @@ export async function createLot(
       receivedOn: input.receivedOn,
       expiresOn,
       expiryType,
-      status: input.status,
+      status,
       notes: input.notes ?? null,
-      ...(input.status === "quarantine"
-        ? { statusChangedAt: input.now, statusChangedBy: actorId, statusNote: input.statusNote }
+      ...(status === "quarantine"
+        ? {
+            statusChangedAt: input.now,
+            statusChangedBy: actorId,
+            statusNote: needsRelease
+              ? "Received into quarantine under the item's release rule"
+              : input.statusNote,
+          }
         : {}),
     })
     .returning();
@@ -872,6 +883,7 @@ export async function transferStock(
     const { lot, item } = await findLot(tx, workspaceId, input.lotId);
     const from = await findLocation(tx, workspaceId, input.fromLocationId);
     const to = await findActiveLocation(tx, workspaceId, input.toLocationId);
+    if (from.id === to.id) throw badRequest("Choose a different location to move the stock to");
     const quantity = toBase(input.quantity, input.unit, item);
     await assertAvailable(tx, lot.id, from, item, quantity);
     const transferId = newId();
@@ -1055,11 +1067,15 @@ export async function postStocktake(
     const variances = [];
     const toInsert: Omit<typeof stockMovements.$inferInsert, "workspaceId">[] = [];
     const itemsById = new Map<string, ItemRow>();
+    const countedLocations = new Set<string>();
     for (const count of input.counts) {
       const { lot, item } = await findLot(tx, workspaceId, count.lotId);
       const location = await findLocation(tx, workspaceId, count.locationId);
+      const key = `${lot.id}:${location.id}`;
+      if (countedLocations.has(key)) throw badRequest("A lot is counted twice at the same location");
+      countedLocations.add(key);
       itemsById.set(item.id, item);
-      const counted = toBase(count.countedQuantity, count.unit, item, { allowZero: true });
+      const counted = toBase(count.countedQuantity, count.unit, item);
       const expected = await balanceAt(tx, lot.id, location.id);
       const variance = roundQuantity(counted - expected);
       if (variance < 0) await assertAvailable(tx, lot.id, location, item, -variance);
@@ -1132,7 +1148,11 @@ export async function reverseMovement(
           .select()
           .from(stockMovements)
           .where(
-            and(eq(stockMovements.transferId, target.transferId), isNull(stockMovements.reversesMovementId)),
+            and(
+              eq(stockMovements.workspaceId, workspaceId),
+              eq(stockMovements.transferId, target.transferId),
+              isNull(stockMovements.reversesMovementId),
+            ),
           )
       : [target];
     const already = await tx

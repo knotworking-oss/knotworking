@@ -27,6 +27,7 @@ import { sql } from "drizzle-orm";
 import {
   check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -35,7 +36,6 @@ import {
   text,
   uniqueIndex,
   uuid,
-  type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
@@ -51,16 +51,14 @@ export const purchaseOrders = pgTable(
     id: pk(),
     workspaceId: workspaceRef(),
     reference: text("reference").notNull(),
-    supplierId: uuid("supplier_id")
-      .notNull()
-      .references(() => suppliers.id),
+    supplierId: uuid("supplier_id").notNull(),
     status: text("status").$type<PurchaseOrderStatus>().notNull().default("draft"),
     /** Set when sent. */
     orderedOn: date("ordered_on"),
     /** Requested delivery date (lines may override it). */
     expectedOn: date("expected_on"),
     /** The default location in the receive form. */
-    deliveryLocationId: uuid("delivery_location_id").references(() => stockLocations.id),
+    deliveryLocationId: uuid("delivery_location_id"),
     /** The supplier's order confirmation number. */
     supplierReference: text("supplier_reference"),
     notes: text("notes"),
@@ -88,6 +86,17 @@ export const purchaseOrders = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("purchase_orders_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      name: "purchase_orders_supplier_id_workspace_fk",
+      columns: [t.workspaceId, t.supplierId],
+      foreignColumns: [suppliers.workspaceId, suppliers.id],
+    }),
+    foreignKey({
+      name: "purchase_orders_delivery_location_id_workspace_fk",
+      columns: [t.workspaceId, t.deliveryLocationId],
+      foreignColumns: [stockLocations.workspaceId, stockLocations.id],
+    }),
     uniqueIndex("purchase_orders_reference_key").on(t.workspaceId, t.reference),
     index("purchase_orders_status_idx").on(t.workspaceId, t.status),
     index("purchase_orders_supplier_idx").on(t.supplierId),
@@ -106,14 +115,12 @@ export const purchaseOrderLines = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    purchaseOrderId: uuid("purchase_order_id")
-      .notNull()
-      .references(() => purchaseOrders.id, { onDelete: "cascade" }),
+    purchaseOrderId: uuid("purchase_order_id").notNull(),
     /** 1..n: the order of lines on the order. */
     lineNo: integer("line_no").notNull(),
     kind: text("kind").$type<PurchaseOrderLineKind>().notNull().default("stock"),
     /** Stock lines: the item (required). Non-stock lines: an optional reference. */
-    itemId: uuid("item_id").references(() => items.id),
+    itemId: uuid("item_id"),
     /** Stock lines: ordered, in the item's base unit. Non-stock lines: as entered, in `unitLabel`. */
     quantity: quantity("quantity").notNull(),
     /** Stock lines: the unit the line was entered and is shown in (required). Null on non-stock lines. */
@@ -141,6 +148,17 @@ export const purchaseOrderLines = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("purchase_order_lines_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      name: "purchase_order_lines_purchase_order_id_workspace_fk",
+      columns: [t.workspaceId, t.purchaseOrderId],
+      foreignColumns: [purchaseOrders.workspaceId, purchaseOrders.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "purchase_order_lines_item_id_workspace_fk",
+      columns: [t.workspaceId, t.itemId],
+      foreignColumns: [items.workspaceId, items.id],
+    }),
     index("purchase_order_lines_order_idx").on(t.purchaseOrderId, t.lineNo),
     index("purchase_order_lines_item_idx").on(t.workspaceId, t.itemId),
     check("purchase_order_lines_kind_check", sql`${t.kind} in ('stock', 'non_stock')`),
@@ -166,14 +184,10 @@ export const purchaseReceipts = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    purchaseOrderId: uuid("purchase_order_id")
-      .notNull()
-      .references(() => purchaseOrders.id),
-    lineId: uuid("line_id")
-      .notNull()
-      .references(() => purchaseOrderLines.id),
+    purchaseOrderId: uuid("purchase_order_id").notNull(),
+    lineId: uuid("line_id").notNull(),
     /** The order line's item; null for a non-stock line without one. */
-    itemId: uuid("item_id").references(() => items.id),
+    itemId: uuid("item_id"),
     /** Shared by every row of one delivery. */
     deliveryId: uuid("delivery_id").notNull(),
     outcome: text("outcome").$type<PurchaseReceiptOutcome>().notNull(),
@@ -184,8 +198,8 @@ export const purchaseReceipts = pgTable(
     quantity: quantity("quantity").notNull(),
     receivedOn: date("received_on").notNull(),
     /** Set for accepted rows of stock lines; null for rejected ones and non-stock lines. */
-    lotId: uuid("lot_id").references(() => stockLots.id),
-    stockMovementId: uuid("stock_movement_id").references(() => stockMovements.id),
+    lotId: uuid("lot_id"),
+    stockMovementId: uuid("stock_movement_id"),
     /**
      * Per base unit, what costing reads; per the line's own unit on a non-stock line. Null when
      * unknown. 14 places (`BASE_PRICE_DECIMALS`): a price per mm² is tiny, and £2.994/m² held to
@@ -211,6 +225,31 @@ export const purchaseReceipts = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "purchase_receipts_purchase_order_id_workspace_fk",
+      columns: [t.workspaceId, t.purchaseOrderId],
+      foreignColumns: [purchaseOrders.workspaceId, purchaseOrders.id],
+    }),
+    foreignKey({
+      name: "purchase_receipts_line_id_workspace_fk",
+      columns: [t.workspaceId, t.lineId],
+      foreignColumns: [purchaseOrderLines.workspaceId, purchaseOrderLines.id],
+    }),
+    foreignKey({
+      name: "purchase_receipts_item_id_workspace_fk",
+      columns: [t.workspaceId, t.itemId],
+      foreignColumns: [items.workspaceId, items.id],
+    }),
+    foreignKey({
+      name: "purchase_receipts_lot_id_workspace_fk",
+      columns: [t.workspaceId, t.lotId],
+      foreignColumns: [stockLots.workspaceId, stockLots.id],
+    }),
+    foreignKey({
+      name: "purchase_receipts_stock_movement_id_workspace_fk",
+      columns: [t.workspaceId, t.stockMovementId],
+      foreignColumns: [stockMovements.workspaceId, stockMovements.id],
+    }),
     index("purchase_receipts_line_idx").on(t.lineId),
     index("purchase_receipts_order_idx").on(t.purchaseOrderId),
     index("purchase_receipts_received_idx").on(t.workspaceId, t.receivedOn),
@@ -237,14 +276,12 @@ export const purchaseInvoices = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    supplierId: uuid("supplier_id")
-      .notNull()
-      .references(() => suppliers.id),
+    supplierId: uuid("supplier_id").notNull(),
     invoiceNumber: text("invoice_number").notNull(),
     /** 1, then one more for each correction. */
     version: integer("version").notNull().default(1),
     /** The approved version this one corrects. */
-    supersedesId: uuid("supersedes_id").references((): AnyPgColumn => purchaseInvoices.id),
+    supersedesId: uuid("supersedes_id"),
     status: text("status").$type<PurchaseInvoiceStatus>().notNull().default("draft"),
     invoiceDate: date("invoice_date").notNull(),
     dueDate: date("due_date"),
@@ -264,10 +301,26 @@ export const purchaseInvoices = pgTable(
     /** Why a mismatch was approved (required then). */
     approvalReason: text("approval_reason"),
     supersededAt: ts("superseded_at"),
-    supersededById: uuid("superseded_by_id").references((): AnyPgColumn => purchaseInvoices.id),
+    supersededById: uuid("superseded_by_id"),
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("purchase_invoices_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      name: "purchase_invoices_supplier_id_workspace_fk",
+      columns: [t.workspaceId, t.supplierId],
+      foreignColumns: [suppliers.workspaceId, suppliers.id],
+    }),
+    foreignKey({
+      name: "purchase_invoices_supersedes_id_workspace_fk",
+      columns: [t.workspaceId, t.supersedesId],
+      foreignColumns: [t.workspaceId, t.id],
+    }),
+    foreignKey({
+      name: "purchase_invoices_superseded_by_id_workspace_fk",
+      columns: [t.workspaceId, t.supersededById],
+      foreignColumns: [t.workspaceId, t.id],
+    }),
     uniqueIndex("purchase_invoices_number_key")
       .on(t.workspaceId, t.supplierId, sql`lower(${t.invoiceNumber})`, t.version)
       .where(sql`${t.deletedAt} is null`),
@@ -285,16 +338,14 @@ export const purchaseInvoiceLines = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    invoiceId: uuid("invoice_id")
-      .notNull()
-      .references(() => purchaseInvoices.id, { onDelete: "cascade" }),
+    invoiceId: uuid("invoice_id").notNull(),
     /** 1..n: the order of lines on the invoice. */
     lineNo: integer("line_no").notNull(),
     kind: text("kind").$type<PurchaseInvoiceLineKind>().notNull(),
     /** `order` lines: the order line invoiced, and its order and item. */
-    orderLineId: uuid("order_line_id").references(() => purchaseOrderLines.id),
-    purchaseOrderId: uuid("purchase_order_id").references(() => purchaseOrders.id),
-    itemId: uuid("item_id").references(() => items.id),
+    orderLineId: uuid("order_line_id"),
+    purchaseOrderId: uuid("purchase_order_id"),
+    itemId: uuid("item_id"),
     /** In `unit` (the order line's), or a count for charges. */
     quantity: quantity("quantity").notNull(),
     /** The order line's unit; null for charges. */
@@ -311,6 +362,27 @@ export const purchaseInvoiceLines = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("purchase_invoice_lines_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      name: "purchase_invoice_lines_invoice_id_workspace_fk",
+      columns: [t.workspaceId, t.invoiceId],
+      foreignColumns: [purchaseInvoices.workspaceId, purchaseInvoices.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "purchase_invoice_lines_order_line_id_workspace_fk",
+      columns: [t.workspaceId, t.orderLineId],
+      foreignColumns: [purchaseOrderLines.workspaceId, purchaseOrderLines.id],
+    }),
+    foreignKey({
+      name: "purchase_invoice_lines_purchase_order_id_workspace_fk",
+      columns: [t.workspaceId, t.purchaseOrderId],
+      foreignColumns: [purchaseOrders.workspaceId, purchaseOrders.id],
+    }),
+    foreignKey({
+      name: "purchase_invoice_lines_item_id_workspace_fk",
+      columns: [t.workspaceId, t.itemId],
+      foreignColumns: [items.workspaceId, items.id],
+    }),
     index("purchase_invoice_lines_invoice_idx").on(t.invoiceId, t.lineNo),
     index("purchase_invoice_lines_order_line_idx").on(t.orderLineId),
     index("purchase_invoice_lines_order_idx").on(t.workspaceId, t.purchaseOrderId),
@@ -341,9 +413,7 @@ export const purchaseOrderEmails = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    purchaseOrderId: uuid("purchase_order_id")
-      .notNull()
-      .references(() => purchaseOrders.id),
+    purchaseOrderId: uuid("purchase_order_id").notNull(),
     toEmail: text("to_email").notNull(),
     subject: text("subject").notNull(),
     status: text("status").$type<PurchaseOrderEmailStatus>().notNull(),
@@ -352,7 +422,14 @@ export const purchaseOrderEmails = pgTable(
     sentBy: uuid("sent_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps(),
   },
-  (t) => [index("purchase_order_emails_order_idx").on(t.purchaseOrderId)],
+  (t) => [
+    foreignKey({
+      name: "purchase_order_emails_purchase_order_id_workspace_fk",
+      columns: [t.workspaceId, t.purchaseOrderId],
+      foreignColumns: [purchaseOrders.workspaceId, purchaseOrders.id],
+    }),
+    index("purchase_order_emails_order_idx").on(t.purchaseOrderId),
+  ],
 );
 
 /**
@@ -365,12 +442,8 @@ export const purchaseSupplierPrices = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    supplierId: uuid("supplier_id")
-      .notNull()
-      .references(() => suppliers.id),
-    itemId: uuid("item_id")
-      .notNull()
-      .references(() => items.id),
+    supplierId: uuid("supplier_id").notNull(),
+    itemId: uuid("item_id").notNull(),
     unit: text("unit").$type<UnitCode>().notNull(),
     /** Per `unit` (8 places, like order line prices). */
     unitPrice: numeric("unit_price", { precision: 18, scale: 8, mode: "number" }).notNull(),
@@ -381,6 +454,16 @@ export const purchaseSupplierPrices = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "purchase_supplier_prices_supplier_id_workspace_fk",
+      columns: [t.workspaceId, t.supplierId],
+      foreignColumns: [suppliers.workspaceId, suppliers.id],
+    }),
+    foreignKey({
+      name: "purchase_supplier_prices_item_id_workspace_fk",
+      columns: [t.workspaceId, t.itemId],
+      foreignColumns: [items.workspaceId, items.id],
+    }),
     uniqueIndex("purchase_supplier_prices_key")
       .on(t.workspaceId, t.supplierId, t.itemId, t.effectiveFrom)
       .where(sql`${t.deletedAt} is null`),
@@ -400,13 +483,9 @@ export const purchaseCreditNotes = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    supplierId: uuid("supplier_id")
-      .notNull()
-      .references(() => suppliers.id),
+    supplierId: uuid("supplier_id").notNull(),
     /** The invoice credited. */
-    invoiceId: uuid("invoice_id")
-      .notNull()
-      .references(() => purchaseInvoices.id),
+    invoiceId: uuid("invoice_id").notNull(),
     creditNoteNumber: text("credit_note_number").notNull(),
     status: text("status").$type<PurchaseCreditNoteStatus>().notNull().default("draft"),
     creditDate: date("credit_date").notNull(),
@@ -422,6 +501,17 @@ export const purchaseCreditNotes = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("purchase_credit_notes_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      name: "purchase_credit_notes_supplier_id_workspace_fk",
+      columns: [t.workspaceId, t.supplierId],
+      foreignColumns: [suppliers.workspaceId, suppliers.id],
+    }),
+    foreignKey({
+      name: "purchase_credit_notes_invoice_id_workspace_fk",
+      columns: [t.workspaceId, t.invoiceId],
+      foreignColumns: [purchaseInvoices.workspaceId, purchaseInvoices.id],
+    }),
     uniqueIndex("purchase_credit_notes_number_key")
       .on(t.workspaceId, t.supplierId, sql`lower(${t.creditNoteNumber})`)
       .where(sql`${t.deletedAt} is null and ${t.status} <> 'voided'`),
@@ -436,14 +526,12 @@ export const purchaseCreditNoteLines = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
-    creditNoteId: uuid("credit_note_id")
-      .notNull()
-      .references(() => purchaseCreditNotes.id, { onDelete: "cascade" }),
+    creditNoteId: uuid("credit_note_id").notNull(),
     lineNo: integer("line_no").notNull(),
     kind: text("kind").$type<PurchaseCreditLineKind>().notNull(),
     /** `invoice_line`: the invoice line credited, and the order line it is on (what costing reads). */
-    invoiceLineId: uuid("invoice_line_id").references(() => purchaseInvoiceLines.id),
-    orderLineId: uuid("order_line_id").references(() => purchaseOrderLines.id),
+    invoiceLineId: uuid("invoice_line_id"),
+    orderLineId: uuid("order_line_id"),
     reason: text("reason").$type<PurchaseCreditLineReason>(),
     /** In the invoice line's unit, or a count for charges. */
     quantity: quantity("quantity").notNull(),
@@ -453,6 +541,21 @@ export const purchaseCreditNoteLines = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "purchase_credit_note_lines_credit_note_id_workspace_fk",
+      columns: [t.workspaceId, t.creditNoteId],
+      foreignColumns: [purchaseCreditNotes.workspaceId, purchaseCreditNotes.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "purchase_credit_note_lines_invoice_line_id_workspace_fk",
+      columns: [t.workspaceId, t.invoiceLineId],
+      foreignColumns: [purchaseInvoiceLines.workspaceId, purchaseInvoiceLines.id],
+    }),
+    foreignKey({
+      name: "purchase_credit_note_lines_order_line_id_workspace_fk",
+      columns: [t.workspaceId, t.orderLineId],
+      foreignColumns: [purchaseOrderLines.workspaceId, purchaseOrderLines.id],
+    }),
     index("purchase_credit_note_lines_note_idx").on(t.creditNoteId, t.lineNo),
     index("purchase_credit_note_lines_order_line_idx").on(t.orderLineId),
     index("purchase_credit_note_lines_invoice_line_idx").on(t.invoiceLineId),

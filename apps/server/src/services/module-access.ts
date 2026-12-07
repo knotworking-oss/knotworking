@@ -13,6 +13,7 @@ import { memberModuleAccess, recordChanges, users, workspaceMembers, type Databa
 import type { Executor } from "@knotworking/db";
 import { and, asc, eq, isNull } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { lockMemberAdministration } from "./members";
 
 /** Explicit grants of one member (rows of modules this build doesn't know are ignored). */
 export async function loadGrants(
@@ -109,28 +110,29 @@ export async function setModuleAccess(
 ) {
   if (!isModuleId(target.moduleId) || !active.includes(target.moduleId)) throw notFound("Module");
   const moduleId = target.moduleId;
-  const [member] = await db
-    .select({ role: workspaceMembers.role })
-    .from(workspaceMembers)
-    .where(
-      and(
-        eq(workspaceMembers.workspaceId, workspaceId),
-        eq(workspaceMembers.userId, target.userId),
-        isNull(workspaceMembers.deletedAt),
-      ),
-    );
-  if (!member) throw notFound("Member");
-  if (member.role === "owner" || member.role === "admin") {
-    throw new ApiError(
-      409,
-      "always_full_access",
-      "Owners and admins always have full access to every module",
-    );
-  }
-  if (member.role === "guest" && level && hasModuleLevel(level, "write")) {
-    throw new ApiError(409, "guest_read_only", "Guests can be given read access at most");
-  }
   return db.transaction(async (tx) => {
+    await lockMemberAdministration(tx, { id: workspaceId, userId: actorId });
+    const [member] = await tx
+      .select({ role: workspaceMembers.role })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.userId, target.userId),
+          isNull(workspaceMembers.deletedAt),
+        ),
+      );
+    if (!member) throw notFound("Member");
+    if (member.role === "owner" || member.role === "admin") {
+      throw new ApiError(
+        409,
+        "always_full_access",
+        "Owners and admins always have full access to every module",
+      );
+    }
+    if (member.role === "guest" && level && hasModuleLevel(level, "write")) {
+      throw new ApiError(409, "guest_read_only", "Guests can be given read access at most");
+    }
     const now = new Date();
     const [row] = await tx
       .insert(memberModuleAccess)

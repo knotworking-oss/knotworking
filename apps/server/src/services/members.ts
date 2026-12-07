@@ -8,6 +8,8 @@ import {
   workspaceMembers,
   workspaces,
   type Database,
+  type Executor,
+  type Transaction,
 } from "@knotworking/db";
 import { and, asc, eq, isNull, max, ne, sql } from "drizzle-orm";
 import type { Auth } from "../auth";
@@ -54,7 +56,7 @@ export async function listMembers(db: Database, workspaceId: string) {
   return rows;
 }
 
-async function getMember(db: Database, workspaceId: string, userId: string) {
+async function getMember(db: Executor, workspaceId: string, userId: string) {
   const [member] = await db
     .select()
     .from(workspaceMembers)
@@ -63,7 +65,7 @@ async function getMember(db: Database, workspaceId: string, userId: string) {
   return member;
 }
 
-async function otherOwnerCount(db: Database, workspaceId: string, userId: string) {
+async function otherOwnerCount(db: Executor, workspaceId: string, userId: string) {
   const [row] = await db
     .select({ n: sql<number>`count(*)::int` })
     .from(workspaceMembers)
@@ -79,11 +81,25 @@ async function otherOwnerCount(db: Database, workspaceId: string, userId: string
 }
 
 /** Admins manage members and admins; only owners can touch owners. */
-function assertCanManage(actor: CurrentWorkspace, target: { role: WorkspaceRole }, nextRole?: WorkspaceRole) {
+function assertCanManage(
+  actor: { role: WorkspaceRole },
+  target: { role: WorkspaceRole },
+  nextRole?: WorkspaceRole,
+) {
   if (!isAdmin(actor.role)) throw new ApiError(403, "forbidden", "Only owners and admins can manage members");
   const touchesOwner = target.role === "owner" || nextRole === "owner";
   if (touchesOwner && actor.role !== "owner")
     throw new ApiError(403, "forbidden", "Only owners can manage owners");
+}
+
+/** Recheck administrative authority after serializing membership changes for the workspace. */
+export async function lockMemberAdministration(tx: Transaction, actor: { id: string; userId: string }) {
+  await lockWorkspaceLog(tx, actor.id);
+  const member = await getMember(tx, actor.id, actor.userId);
+  if (member.deletedAt || !isAdmin(member.role)) {
+    throw new ApiError(403, "forbidden", "Only owners and admins can manage members");
+  }
+  return member;
 }
 
 export async function changeRole(
@@ -92,12 +108,18 @@ export async function changeRole(
   userId: string,
   role: WorkspaceRole,
 ) {
-  const member = await getMember(db, actor.id, userId);
-  assertCanManage(actor, member, role);
-  if (member.role === "owner" && role !== "owner" && (await otherOwnerCount(db, actor.id, userId)) === 0) {
-    throw new ApiError(409, "last_owner", "A workspace needs at least one owner");
-  }
   return db.transaction(async (tx) => {
+    const currentActor = await lockMemberAdministration(tx, actor);
+    const member = await getMember(tx, actor.id, userId);
+    assertCanManage(currentActor, member, role);
+    if (
+      !member.deletedAt &&
+      member.role === "owner" &&
+      role !== "owner" &&
+      (await otherOwnerCount(tx, actor.id, member.userId)) === 0
+    ) {
+      throw new ApiError(409, "last_owner", "A workspace needs at least one owner");
+    }
     const [row] = await tx
       .update(workspaceMembers)
       .set({ role })
@@ -116,11 +138,13 @@ export async function deactivateMember(
   actor: CurrentWorkspace & { userId: string },
   userId: string,
 ) {
-  if (userId === actor.userId) throw new ApiError(409, "self", "You can't deactivate yourself");
-  const member = await getMember(db, actor.id, userId);
-  assertCanManage(actor, member);
-  if (member.deletedAt) return member;
   return db.transaction(async (tx) => {
+    const currentActor = await lockMemberAdministration(tx, actor);
+    const member = await getMember(tx, actor.id, userId);
+    if (member.userId === currentActor.userId)
+      throw new ApiError(409, "self", "You can't deactivate yourself");
+    assertCanManage(currentActor, member);
+    if (member.deletedAt) return member;
     const [row] = await tx
       .update(workspaceMembers)
       .set({ deletedAt: new Date() })
@@ -144,9 +168,10 @@ export async function reactivateMember(
   actor: CurrentWorkspace & { userId: string },
   userId: string,
 ) {
-  const member = await getMember(db, actor.id, userId);
-  assertCanManage(actor, member);
   return db.transaction(async (tx) => {
+    const currentActor = await lockMemberAdministration(tx, actor);
+    const member = await getMember(tx, actor.id, userId);
+    assertCanManage(currentActor, member);
     const [row] = await tx
       .update(workspaceMembers)
       .set({ deletedAt: null })
@@ -223,10 +248,8 @@ export async function setMemberProfile(
   userId: string,
   input: MemberProfileInput,
 ) {
-  if (!isAdmin(actor.role))
-    throw new ApiError(403, "forbidden", "Only owners and admins can edit the org chart");
   return db.transaction(async (tx) => {
-    await lockWorkspaceLog(tx, actor.id);
+    await lockMemberAdministration(tx, actor);
     const [member] = await tx
       .select()
       .from(workspaceMembers)

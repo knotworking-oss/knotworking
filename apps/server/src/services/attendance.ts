@@ -827,7 +827,8 @@ async function getOpenRollCall(db: Executor, workspaceId: string, id: string) {
   const [call] = await db
     .select()
     .from(attendanceRollCalls)
-    .where(and(eq(attendanceRollCalls.id, id), eq(attendanceRollCalls.workspaceId, workspaceId)));
+    .where(and(eq(attendanceRollCalls.id, id), eq(attendanceRollCalls.workspaceId, workspaceId)))
+    .for("update");
   if (!call) throw notFound("Roll call");
   if (call.endedAt) throw new ApiError(409, "roll_call_ended", "This roll call has ended");
   return call;
@@ -1353,11 +1354,17 @@ export async function kioskClock(
   clientId?: string,
 ) {
   return db.transaction(async (tx) => {
+    if (clientId) await lockKioskClientId(tx, device.workspaceId, clientId);
     // One clock at a time per person.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${staffId}, 1))`);
     if (clientId) {
       const prior = await eventByClientId(tx, device.workspaceId, clientId);
-      if (prior) return { id: prior.id, kind: prior.kind, at: prior.at, repeated: true };
+      if (prior) {
+        if (prior.staffId !== staffId || prior.kind !== kind) {
+          throw new ApiError(409, "clock_id_conflict", "This clock request id was already used");
+        }
+        return { id: prior.id, kind: prior.kind, at: prior.at, repeated: true };
+      }
     }
     const last = await lastClockEvent(tx, staffId);
     if (last && last.kind === kind && Date.now() - last.at.getTime() < 2 * 60_000) {
@@ -1379,9 +1386,21 @@ export async function kioskClock(
   });
 }
 
-export async function eventByClientId(db: Executor, workspaceId: string, clientId: string) {
+/** Use the workspace/client lock before the staff lock in live and replayed clock writes. */
+export async function lockKioskClientId(tx: Executor, workspaceId: string, clientId: string) {
+  await tx.execute(
+    sql`select pg_advisory_xact_lock(hashtextextended(${`${workspaceId}:${clientId.toLowerCase()}`}, 3))`,
+  );
+}
+
+async function eventByClientId(db: Executor, workspaceId: string, clientId: string) {
   const [row] = await db
-    .select({ id: attendanceEvents.id, kind: attendanceEvents.kind, at: attendanceEvents.at })
+    .select({
+      id: attendanceEvents.id,
+      staffId: attendanceEvents.staffId,
+      kind: attendanceEvents.kind,
+      at: attendanceEvents.at,
+    })
     .from(attendanceEvents)
     .where(and(eq(attendanceEvents.workspaceId, workspaceId), eq(attendanceEvents.clientId, clientId)));
   return row ?? null;

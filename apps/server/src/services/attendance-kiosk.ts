@@ -48,6 +48,7 @@ import { ApiError, notFound } from "../errors";
 import {
   addOfflineClockEvent,
   getAttendanceSettings,
+  lockKioskClientId,
   signInVisitor,
   signOutVisitorByName,
   type KioskDevice,
@@ -744,20 +745,19 @@ export async function replayOfflineEvents(
     .sort((a, b) => a.at.getTime() - b.at.getTime() || a.i - b.i);
   const results = new Map<string, ReplayResult>();
   for (const { e, at, opened } of ordered) {
-    if (results.has(e.clientId)) continue; // The same id twice in one batch.
+    const clientId = e.clientId.toLowerCase();
+    if (results.has(clientId)) continue; // The same id twice in one batch.
     results.set(
-      e.clientId,
+      clientId,
       // One replay of a client id at a time (two tabs, or a retry racing a slow first attempt):
       // the second waits, then finds the first one's outcome, so a wrong PIN counts once.
       await db.transaction(async (tx) => {
-        await tx.execute(
-          sql`select pg_advisory_xact_lock(hashtextextended(${`${workspaceId}:${e.clientId}`}, 3))`,
-        );
+        await lockKioskClientId(tx, workspaceId, clientId);
         return replayOne({ ...ctx, db: tx as unknown as Database }, guard, settings, e, at, now, opened);
       }),
     );
   }
-  return input.events.map((e) => results.get(e.clientId)!);
+  return input.events.map((e) => ({ ...results.get(e.clientId.toLowerCase())!, clientId: e.clientId }));
 }
 
 async function replayOne(

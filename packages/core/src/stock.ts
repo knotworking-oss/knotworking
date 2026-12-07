@@ -353,7 +353,7 @@ export const stockTransferSchema = z
     reason: optionalText(500).optional(),
     reference: optionalText(120).optional(),
   })
-  .refine((v) => v.fromLocationId !== v.toLocationId, {
+  .refine((v) => v.fromLocationId.toLowerCase() !== v.toLocationId.toLowerCase(), {
     path: ["toLocationId"],
     message: "Choose a different location to move the stock to",
   });
@@ -409,7 +409,7 @@ export const stocktakeSchema = z.object({
     .min(1)
     .max(500)
     .refine(
-      (list) => new Set(list.map((c) => `${c.lotId}:${c.locationId}`)).size === list.length,
+      (list) => new Set(list.map((c) => `${c.lotId}:${c.locationId}`.toLowerCase())).size === list.length,
       "A lot is counted twice at the same location",
     ),
   /** Shared by the movements this stocktake posts; generated when left out. */

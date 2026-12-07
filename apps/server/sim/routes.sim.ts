@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { createPasswordUser, workspaceMembers, workspaces } from "@knotworking/db";
 import { newId } from "@knotworking/core";
@@ -135,5 +135,19 @@ describe("route sweep", () => {
       JSON.stringify(Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length]))),
     );
     for (const [k, v] of Object.entries(out)) for (const line of v.slice(0, 40)) console.log("  ", k, line);
+
+    for (const key of ["unauth_2xx", "cross_tenant_2xx", "server_500", "empty_body_500", "garbage_body_500"])
+      expect(out[key], key).toEqual([]);
+    // Reading personal notifications does not change shared workspace data.
+    const personalNotification = "POST /notifications/read-all 200";
+    expect(out.guest_write_2xx!.filter((hit) => hit !== personalNotification)).toEqual([]);
+    // Workspace members get Docs write access by role, without an explicit module grant.
+    const roleWrites = new Set([
+      personalNotification,
+      "POST /documents 201",
+      "PATCH /documents/:id 200",
+      "DELETE /documents/:id 204",
+    ]);
+    expect(out.plain_member_write_2xx!.filter((hit) => !roleWrites.has(hit))).toEqual([]);
   }, 3_000_000);
 });

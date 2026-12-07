@@ -23,7 +23,9 @@ a real, **empty** Postgres database instead (it migrates and seeds it, so recrea
 Only real Postgres can show lock races that PGlite's single connection hides.
 
 `SIM_SEED` makes a run repeatable. `SIM_END` sets the last simulated day (default 2026-11-13); the run
-starts `SIM_WEEKS` weeks before it. Results are written to `sim/out/` (ignored by git).
+starts `SIM_WEEKS` weeks before it. Results and four-week checkpoints are written to `sim/out/`
+(ignored by git). The full simulation fails if a data invariant breaks or an API call returns a
+server error. Check the report for scenario and status findings as well.
 
 ## Large-ledger scale test (real Postgres only)
 

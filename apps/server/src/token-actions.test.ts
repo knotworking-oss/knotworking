@@ -106,29 +106,31 @@ describe("API access toggles (token actions)", () => {
       allowedForToken: null,
     });
     expect(list.personOnly).toEqual(personOnlyActions);
-    expect(list.personOnly[0]).toMatchObject({
-      module: "workforce",
-      kind: "attestation",
-      reason: expect.any(String),
-    });
+    expect(list.personOnly).toContainEqual(
+      expect.objectContaining({
+        module: "workforce",
+        kind: "attestation",
+        reason: expect.any(String),
+      }),
+    );
 
     const viaToken = await ok(await via(adaToken.token).get("/token-actions"));
     expect(viaToken.canManage).toBe(false);
     // A token also sees whether its own allowlist lets it use each action.
     expect(viaToken.actions).toEqual(list.actions.map((a: object) => ({ ...a, allowedForToken: true })));
 
-    // A member sees only the modules they can read (purchasing and the rest are opt-in; dashboards
-    // follow the role, so their publishing toggle is listed).
+    // This member has only role-based access, including all role-based modules in the test app.
     const member = await ok(await as(marcus.cookie).get("/token-actions"));
     expect(member.canManage).toBe(false);
     expect(member.actions.map((a: { id: string }) => a.id)).toEqual([
       "bi.publish",
       "bi.board_packs",
       "tasks.custom_fields",
+      "intake.manage_forms",
     ]);
-    expect(
-      member.personOnly.every((a: { module: string }) => ["items", "purchase_requests"].includes(a.module)),
-    ).toBe(true);
+    expect(member.personOnly).toEqual(
+      personOnlyActions.filter((a) => ["cycles", "automation", "purchase_requests"].includes(a.module)),
+    );
   });
 
   it("refuses a token by default, naming the action and where to allow it", async () => {

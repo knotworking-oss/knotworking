@@ -225,6 +225,35 @@ describe("demand: units of sale, forecast and coverage", () => {
       expect(totalMode.skipped[0].reason).toMatch(/Customers already have demand/);
     });
 
+    it("does not combine an unnamed total with named forecasts for the same week", async () => {
+      const item = await ok(
+        await as(ada).send("POST", "/items", {
+          code: "FORECAST-MIXED",
+          name: "Forecast comparison",
+          type: "finished",
+          unit: "each",
+        }),
+        201,
+      );
+      const lines = [1, 2].flatMap((i) => [
+        { itemId: item.id.toUpperCase(), period: addWeeks(W0, -i), quantity: 100 },
+        { itemId: item.id, period: addWeeks(W0, -i), quantity: 20, customer: "Asda" },
+      ]);
+      await ok(await as(ada).send("PUT", "/demand/lines", { lines }));
+      const applied = await ok(
+        await as(ada).send("POST", "/demand/forecast/apply", {
+          from: W0,
+          to: W0,
+          window: 2,
+          byCustomer: true,
+          itemId: item.id,
+        }),
+      );
+      expect(applied.created).toBe(1);
+      expect(applied.lines[0].line).toMatchObject({ customer: "Asda", amount: { base: 20 } });
+      expect(applied.skipped).toEqual([expect.objectContaining({ customer: null })]);
+    });
+
     it("needs demand write to copy", async () => {
       await grant("items", "read");
       await grant("demand", "read");

@@ -20,6 +20,7 @@ export type Res = Omit<Response, "json"> & { json(): Promise<any> };
 
 export async function makeApp(options: {
   seed: boolean;
+  log?: boolean;
   calendar?: (db: DbHandle["db"]) => Omit<CalendarDeps, "db">;
   auth?: Partial<Pick<AuthConfig, "google" | "microsoft" | "github">>;
   /** Replace the in-memory mailer (e.g. one that throws). `ctx.mailer` stays the in-memory mailer, which then stays empty. */
@@ -63,6 +64,7 @@ export async function makeApp(options: {
     auth,
     mailer,
     appUrl: APP_URL,
+    log: options.log,
     calendar,
     setupToken: SETUP_TOKEN,
     intakeEmailSecret: options.intakeEmailSecret,

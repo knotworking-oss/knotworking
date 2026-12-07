@@ -98,39 +98,28 @@ export class Compliance {
       );
       for (const c of ap.body?.ccps ?? []) this.ccpIds[c.code] = c.id;
     }
-    for (const [i, name] of ["Line 1", "Line 2", "Packing hall"].entries())
-      this.assets.push({
-        id: (
-          await this.w.call(
-            qa,
-            "POST",
-            "/haccp/assets",
-            { kind: "area", code: `AR${i}`, name, cleaningFrequency: { every: 1, unit: "day" } },
-            [201],
-          )
-        ).body?.id,
-        kind: "area",
+    if (CCPS.some(({ code }) => !this.ccpIds[code])) {
+      throw new Error(`Simulation HACCP plan did not activate all checks: ${JSON.stringify(plan.body)}`);
+    }
+    const addAsset = async (kind: string, code: string, name: string, schedule: object) => {
+      const asset = await this.w.call(qa, "POST", "/assets", { kind, code, name }, [201]);
+      if (!asset.ok)
+        throw new Error(`Could not create simulation asset ${code}: ${JSON.stringify(asset.body)}`);
+      const result = await this.w.call(qa, "PATCH", `/haccp/assets/${asset.body.id}`, schedule, [200]);
+      if (!result.ok)
+        throw new Error(`Could not schedule simulation asset ${code}: ${JSON.stringify(result.body)}`);
+      this.assets.push({ id: asset.body.id, kind });
+    };
+    for (const [i, name] of ["Line 1", "Line 2", "Packing hall"].entries()) {
+      await addAsset("area", `AR${i}`, name, { cleaningFrequency: { every: 1, unit: "day" } });
+    }
+    for (const [i, name] of ["Probe 1", "Probe 2"].entries()) {
+      await addAsset("equipment", `PRB${i}`, name, {
+        calibrationFrequency: { every: 1, unit: "month" },
+        calibrationTolerance: 0.5,
+        measurementUnit: "°C",
       });
-    for (const [i, name] of ["Probe 1", "Probe 2"].entries())
-      this.assets.push({
-        id: (
-          await this.w.call(
-            qa,
-            "POST",
-            "/haccp/assets",
-            {
-              kind: "equipment",
-              code: `PRB${i}`,
-              name,
-              calibrationFrequency: { every: 1, unit: "month" },
-              calibrationTolerance: 0.5,
-              measurementUnit: "°C",
-            },
-            [201],
-          )
-        ).body?.id,
-        kind: "equipment",
-      });
+    }
     // Staff records for everyone, linked to their login, and the courses they need.
     for (const person of this.w.people.values()) {
       const [first, ...rest] = person.name.split(" ");
@@ -205,7 +194,7 @@ export class Compliance {
           "POST",
           "/haccp/logs",
           { ccpId: id, value: v, batchId: b.batchId },
-          [201, 400, 409],
+          [201],
         );
         if (!r.ok) continue;
         this.readingsLogged++;
@@ -221,31 +210,33 @@ export class Compliance {
         }
         if (!inLimits) {
           this.deviations++;
-          const ca = await this.w.call(
-            this.p("qaMgr"),
-            "POST",
-            "/haccp/corrective-actions",
-            { title: `${code} deviation ${v}`, logId: r.body.id, lotId: undefined },
-            [201, 400],
-          );
-          if (ca.body?.id) {
+          const action = r.body.correctiveActions?.[0];
+          if (!action) {
+            this.w.findings.record({
+              kind: "invariant",
+              day: today,
+              who: "compliance",
+              what: "Out-of-limit CCP reading did not open a corrective action",
+              detail: { code, logId: r.body.id },
+            });
+          } else {
             await this.w.call(
               this.p("qaMgr"),
               "PATCH",
-              `/haccp/corrective-actions/${ca.body.id}`,
+              `/haccp/corrective-actions/${action.id}`,
               {
                 rootCause: "Equipment drift",
                 actionTaken: "Reprocessed and re-checked",
                 preventiveAction: "Added to calibration schedule",
               },
-              [200, 400],
+              [200],
             );
             await this.w.call(
               this.p("md"),
               "POST",
-              `/haccp/corrective-actions/${ca.body.id}/close`,
-              { verificationNote: "Re-test within limits" },
-              [200, 400, 404],
+              `/haccp/corrective-actions/${action.id}/close`,
+              { note: "Re-test within limits" },
+              [200],
             );
           }
         }
@@ -253,11 +244,11 @@ export class Compliance {
     }
     // Metal detector test once a day.
     if (this.ccpIds.CCP3)
-      await this.w.call(qaTech, "POST", "/haccp/logs", { ccpId: this.ccpIds.CCP3, passed: true }, [201, 400]);
+      await this.w.call(qaTech, "POST", "/haccp/logs", { ccpId: this.ccpIds.CCP3, passed: true }, [201]);
     // Clean each area; a different person verifies (four-eyes).
     for (const a of this.assets.filter((x) => x.kind === "area" && x.id)) {
       const op = this.p(this.rng.pick(["op1", "op2", "op3"]));
-      const c = await this.w.call(op, "POST", "/haccp/cleaning", { assetId: a.id }, [201, 403]);
+      const c = await this.w.call(op, "POST", "/haccp/cleaning", { assetId: a.id }, [201]);
       if (!c.body?.id) continue;
       this.bump("cleaning");
       const self = await this.w.call(op, "POST", `/haccp/cleaning/${c.body.id}/verify`, {}, [403]);
@@ -268,7 +259,7 @@ export class Compliance {
           who: "compliance",
           what: "cleaning verified by the same person who did it (four-eyes broken)",
         });
-      await this.w.call(qaTech, "POST", `/haccp/cleaning/${c.body.id}/verify`, {}, [200, 403]);
+      await this.w.call(qaTech, "POST", `/haccp/cleaning/${c.body.id}/verify`, {}, [200]);
     }
   }
 

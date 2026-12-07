@@ -6,7 +6,6 @@ import {
   purchaseCreditNoteStatusLabels,
   purchaseInvoiceTotals,
   roundQuantity,
-  type ApprovedCreditTotals,
   type PurchaseCreditLineInput,
   type PurchaseCreditNoteCreateInput,
   type PurchaseCreditNoteListQuery,
@@ -292,33 +291,32 @@ export async function listCreditNotes(db: Executor, workspaceId: string, query: 
 
 // ─── Caps ────────────────────────────────────────────────────────────────────
 
-/** Credited per invoice line by approved credit notes (other than `exceptNoteId`). */
-async function creditedByInvoiceLine(db: Executor, invoiceLineIds: string[], exceptNoteId?: string) {
-  const map = new Map<string, ApprovedCreditTotals>();
-  if (!invoiceLineIds.length) return map;
-  const rows = await db
-    .select({ line: purchaseCreditNoteLines })
-    .from(purchaseCreditNoteLines)
-    .innerJoin(purchaseCreditNotes, eq(purchaseCreditNotes.id, purchaseCreditNoteLines.creditNoteId))
+/**
+ * Every live version of `invoice` (the same supplier invoice number, the one in force included).
+ * A credit note approved against an earlier version still counts: it was money back on the same
+ * supplier invoice, and costing still nets it off the order line.
+ */
+async function invoiceVersionIds(tx: Executor, workspaceId: string, invoice: InvoiceRow) {
+  const rows = await tx
+    .select({ id: purchaseInvoices.id })
+    .from(purchaseInvoices)
     .where(
       and(
-        inArray(purchaseCreditNoteLines.invoiceLineId, invoiceLineIds),
-        isNull(purchaseCreditNoteLines.deletedAt),
-        eq(purchaseCreditNotes.status, "approved"),
-        isNull(purchaseCreditNotes.deletedAt),
-        exceptNoteId ? ne(purchaseCreditNotes.id, exceptNoteId) : undefined,
+        eq(purchaseInvoices.workspaceId, workspaceId),
+        eq(purchaseInvoices.supplierId, invoice.supplierId),
+        sql`lower(${purchaseInvoices.invoiceNumber}) = lower(${invoice.invoiceNumber})`,
+        isNull(purchaseInvoices.deletedAt),
       ),
     );
-  const by = new Map<string, NoteLineRow[]>();
-  for (const { line } of rows) by.set(line.invoiceLineId!, [...(by.get(line.invoiceLineId!) ?? []), line]);
-  for (const [id, list] of by) map.set(id, creditTotals(list));
-  return map;
+  return [...new Set([invoice.id, ...rows.map((r) => r.id)])];
 }
 
 /**
  * A credit note can't credit more than the invoice billed: per invoice line (value and returned
  * quantity, with what approved credit notes already took) and over the invoice's net (charges
- * included). `409 over_credited` otherwise.
+ * included) and VAT. Approved credit notes against earlier versions of the same supplier invoice
+ * count too (per line through the order line they credited), so revising an invoice never frees
+ * up room to credit it again. `409 over_credited` otherwise.
  */
 async function assertWithinInvoice(
   tx: Executor,
@@ -332,29 +330,67 @@ async function assertWithinInvoice(
     quantity: number;
     unitPrice: number;
   }[],
+  vat: number,
 ) {
   const invLines = await tx
     .select()
     .from(purchaseInvoiceLines)
-    .where(and(eq(purchaseInvoiceLines.invoiceId, invoice.id), isNull(purchaseInvoiceLines.deletedAt)));
+    .where(
+      and(
+        eq(purchaseInvoiceLines.workspaceId, workspaceId),
+        eq(purchaseInvoiceLines.invoiceId, invoice.id),
+        isNull(purchaseInvoiceLines.deletedAt),
+      ),
+    );
   const byId = new Map(invLines.map((l) => [l.id, l]));
-  const already = await creditedByInvoiceLine(
+  // Approved credit notes on any version of this invoice, other than the one being checked.
+  const versionIds = await invoiceVersionIds(tx, workspaceId, invoice);
+  const others = await tx
+    .select({
+      id: purchaseCreditNotes.id,
+      invoiceId: purchaseCreditNotes.invoiceId,
+      vat: purchaseCreditNotes.vat,
+    })
+    .from(purchaseCreditNotes)
+    .where(
+      and(
+        eq(purchaseCreditNotes.workspaceId, workspaceId),
+        inArray(purchaseCreditNotes.invoiceId, versionIds),
+        eq(purchaseCreditNotes.status, "approved"),
+        isNull(purchaseCreditNotes.deletedAt),
+        noteId ? ne(purchaseCreditNotes.id, noteId) : undefined,
+      ),
+    );
+  const otherLines = await liveNoteLines(
     tx,
-    invLines.map((l) => l.id),
-    noteId ?? undefined,
+    others.map((o) => o.id),
   );
+  // Already credited per line of this version: its own lines, and earlier versions' lines for the
+  // same order line.
+  const byOrderLine = new Map<string, NoteLineRow[]>();
+  const byInvoiceLine = new Map<string, NoteLineRow[]>();
+  for (const l of otherLines) {
+    if (l.kind !== "invoice_line") continue;
+    if (l.invoiceLineId && byId.has(l.invoiceLineId)) {
+      byInvoiceLine.set(l.invoiceLineId, [...(byInvoiceLine.get(l.invoiceLineId) ?? []), l]);
+    } else if (l.orderLineId) {
+      byOrderLine.set(l.orderLineId, [...(byOrderLine.get(l.orderLineId) ?? []), l]);
+    }
+  }
+  const alreadyFor = (invLine: (typeof invLines)[number]) =>
+    creditTotals([
+      ...(byInvoiceLine.get(invLine.id) ?? []),
+      ...(invLine.orderLineId ? (byOrderLine.get(invLine.orderLineId) ?? []) : []),
+    ]);
   const adding = new Map<string, NoteLineRow[]>();
   for (const l of lines) {
     if (l.kind !== "invoice_line") continue;
     adding.set(l.invoiceLineId!, [...(adding.get(l.invoiceLineId!) ?? []), l as unknown as NoteLineRow]);
   }
   for (const [lineId, list] of adding) {
-    const invLine = byId.get(lineId)!;
-    const excess = creditExcess(
-      invLine,
-      already.get(lineId) ?? { value: 0, returnedQuantity: 0 },
-      creditTotals(list),
-    );
+    const invLine = byId.get(lineId);
+    if (!invLine) throw badRequest("A credited line isn't an order line of the invoice");
+    const excess = creditExcess(invLine, alreadyFor(invLine), creditTotals(list));
     if (excess) {
       throw new ApiError(
         409,
@@ -366,22 +402,6 @@ async function assertWithinInvoice(
       );
     }
   }
-  // Over the whole invoice: its net, less what other approved credit notes took, covers this one.
-  const others = await tx
-    .select({ id: purchaseCreditNotes.id })
-    .from(purchaseCreditNotes)
-    .where(
-      and(
-        eq(purchaseCreditNotes.invoiceId, invoice.id),
-        eq(purchaseCreditNotes.status, "approved"),
-        isNull(purchaseCreditNotes.deletedAt),
-        noteId ? ne(purchaseCreditNotes.id, noteId) : undefined,
-      ),
-    );
-  const otherLines = await liveNoteLines(
-    tx,
-    others.map((o) => o.id),
-  );
   const invoiceNet = purchaseInvoiceTotals(invLines, 0).net;
   const credited = roundQuantity(creditTotals(otherLines).value + creditTotals(lines).value, 4);
   if (credited > invoiceNet) {
@@ -390,6 +410,15 @@ async function assertWithinInvoice(
       "over_credited",
       `Invoice ${invoice.invoiceNumber} totals ${invoiceNet} net; the credit notes would credit ${credited}`,
       { invoiceNet, credited },
+    );
+  }
+  const vatCredited = roundQuantity(others.reduce((sum, o) => sum + o.vat, 0) + vat, 4);
+  if (vatCredited > roundQuantity(invoice.vat, 4)) {
+    throw new ApiError(
+      409,
+      "over_credited",
+      `Invoice ${invoice.invoiceNumber} charged ${invoice.vat} VAT; the credit notes would credit ${vatCredited}`,
+      { invoiceVat: invoice.vat, vatCredited, excess: "vat" },
     );
   }
   return invLines;
@@ -503,7 +532,7 @@ export async function createCreditNote(
       assertCreditable(invoice);
       await assertNumberFree(tx, workspaceId, invoice.supplierId, input.creditNoteNumber);
       const values = await lineValues(tx, invoice, input.lines);
-      await assertWithinInvoice(tx, workspaceId, invoice, null, values);
+      await assertWithinInvoice(tx, workspaceId, invoice, null, values, input.vat);
       const [note] = await tx
         .insert(purchaseCreditNotes)
         .values({
@@ -554,7 +583,7 @@ export async function updateCreditNote(
     if (lineInput) {
       assertCreditable(invoice);
       const values = await lineValues(tx, invoice, lineInput);
-      await assertWithinInvoice(tx, workspaceId, invoice, id, values);
+      await assertWithinInvoice(tx, workspaceId, invoice, id, values, header.vat ?? current.vat);
       const existing = await liveNoteLines(tx, [id]);
       if (existing.length) {
         await tx
@@ -628,7 +657,7 @@ export async function approveCreditNote(db: Database, workspaceId: string, actor
     if (!lines.length) throw badRequest("A credit note needs at least one line to be approved");
     const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
     assertCreditable(invoice);
-    await assertWithinInvoice(tx, workspaceId, invoice, id, lines);
+    await assertWithinInvoice(tx, workspaceId, invoice, id, lines, current.vat);
     const now = new Date();
     const [row] = await tx
       .update(purchaseCreditNotes)

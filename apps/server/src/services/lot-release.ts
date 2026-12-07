@@ -14,6 +14,7 @@ import {
   haccpCcpLogs,
   haccpCorrectiveActions,
   items,
+  lockWorkspaceLog,
   lotReleaseRules,
   lotReleases,
   productionBatches,
@@ -347,13 +348,19 @@ export async function listLotReleases(
 
 // ─── Rules ───────────────────────────────────────────────────────────────────
 
-export async function listReleaseRules(db: Database, workspaceId: string) {
+export async function listReleaseRules(db: Executor, workspaceId: string, itemId?: string) {
   const rows = await db
     .select({ rule: lotReleaseRules, itemCode: items.code, itemName: items.name, updatedByName: users.name })
     .from(lotReleaseRules)
     .innerJoin(items, eq(items.id, lotReleaseRules.itemId))
     .leftJoin(users, eq(users.id, lotReleaseRules.updatedBy))
-    .where(and(eq(lotReleaseRules.workspaceId, workspaceId), isNull(lotReleaseRules.deletedAt)))
+    .where(
+      and(
+        eq(lotReleaseRules.workspaceId, workspaceId),
+        isNull(lotReleaseRules.deletedAt),
+        itemId ? eq(lotReleaseRules.itemId, itemId) : undefined,
+      ),
+    )
     .orderBy(asc(items.code));
   return {
     rules: rows.map(({ rule, itemCode, itemName, updatedByName }) => {
@@ -371,13 +378,22 @@ export async function setReleaseRule(
   itemId: string,
   input: LotReleaseRuleInput,
 ) {
-  await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     const [item] = await tx
       .select({ id: items.id })
       .from(items)
       .where(and(eq(items.id, itemId), eq(items.workspaceId, workspaceId), isNull(items.deletedAt)));
     if (!item) throw badRequest("That item doesn't exist");
     const existing = await liveRule(tx, workspaceId, itemId);
+    const [previous] = existing
+      ? []
+      : await tx
+          .select({ version: lotReleaseRules.version })
+          .from(lotReleaseRules)
+          .where(and(eq(lotReleaseRules.workspaceId, workspaceId), eq(lotReleaseRules.itemId, item.id)))
+          .orderBy(desc(lotReleaseRules.version))
+          .limit(1);
     const fields = {
       requirePassingTest: input.requirePassingTest,
       requiredAnalytes: input.requiredAnalytes,
@@ -385,25 +401,23 @@ export async function setReleaseRule(
       requireCcpReviewed: input.requireCcpReviewed,
       note: input.note ?? null,
       updatedBy: actorId,
+      version: (existing?.version ?? previous?.version ?? 0) + 1,
     };
     const [row] = existing
-      ? await tx
-          .update(lotReleaseRules)
-          .set({ ...fields, version: existing.version + 1 })
-          .where(eq(lotReleaseRules.id, existing.id))
-          .returning()
+      ? await tx.update(lotReleaseRules).set(fields).where(eq(lotReleaseRules.id, existing.id)).returning()
       : await tx
           .insert(lotReleaseRules)
-          .values({ workspaceId, itemId, ...fields })
+          .values({ workspaceId, itemId: item.id, ...fields })
           .returning();
     await recordChanges(tx, workspaceId, actorId, [ruleChange(row!)]);
+    return (await listReleaseRules(tx, workspaceId, item.id)).rules[0]!;
   });
-  return (await listReleaseRules(db, workspaceId)).rules.find((r) => r.itemId === itemId)!;
 }
 
 /** Removes an item's rule: its lots then need only the checks that always apply. */
 export async function deleteReleaseRule(db: Database, workspaceId: string, actorId: string, itemId: string) {
   await db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     const existing = await liveRule(tx, workspaceId, itemId);
     if (!existing) return;
     await tx

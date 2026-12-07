@@ -399,7 +399,7 @@ describe("evidence-based lot release", () => {
     expect(v1).toMatchObject({ version: 1, requirePassingTest: true, item: { code: "FLR" } });
 
     const lot = await receive();
-    await ok(await hold(lot));
+    expect(await ok(await as(ada).get(`/stock/lots/${lot}`))).toMatchObject({ status: "quarantine" });
     let check = await ok(await as(ada).get(`/stock/lots/${lot}/release-check`));
     expect(check.ruleVersion).toBe(1);
     expect(
@@ -463,5 +463,47 @@ describe("evidence-based lot release", () => {
     await ok(await release(lot));
     expect((await as(ada).send("DELETE", `/stock/release-rules/${flour}`)).status).toBe(204);
     expect((await ok(await as(ada).get("/stock/release-rules"))).rules).toEqual([]);
+  });
+
+  it("versions concurrent rule edits and continues the sequence after deleting a rule", async () => {
+    const route = `/stock/release-rules/${flour}`;
+    const first = await ok(await as(ada).send("PUT", route, { requirePassingTest: true }));
+    const edits = await Promise.all([
+      as(ada).send("PUT", route, { requirePassingTest: true, note: "Test incoming goods" }),
+      as(ada).send("PUT", route, { requireApprovedSpecification: true, note: "Limit specifications" }),
+    ]);
+    const versions = await Promise.all(edits.map(async (res) => (await ok(res)).version as number));
+    expect(versions.sort((a, b) => a - b)).toEqual([first.version + 1, first.version + 2]);
+    expect((await as(ada).send("DELETE", route)).status).toBe(204);
+    const recreated = await ok(await as(ada).send("PUT", route, { requirePassingTest: true }));
+    expect(recreated.version).toBe(first.version + 3);
+  });
+
+  it("holds accepted purchase receipts under the same rule as direct goods-in", async () => {
+    const supplier = await ok(await as(ada).send("POST", "/suppliers", { name: "QA Mill" }), 201);
+    await ok(await as(ada).send("POST", `/suppliers/${supplier.id}/approval`, { status: "approved" }));
+    const order = await ok(
+      await as(ada).send("POST", "/purchasing/orders", {
+        supplierId: supplier.id,
+        expectedOn: today,
+        deliveryLocationId: store,
+        lines: [{ itemId: flour, quantity: 1, unit: "kg" }],
+      }),
+      201,
+    );
+    await ok(await as(ada).send("POST", `/purchasing/orders/${order.id}/send`, {}));
+    const delivery = await ok(
+      await as(ada).send("POST", `/purchasing/orders/${order.id}/receipts`, {
+        receivedOn: today,
+        lines: [{ lineId: order.lines[0].id, outcome: "accepted", quantity: 1, unit: "kg" }],
+      }),
+      201,
+    );
+    const lot = delivery.receipts[0].lotId;
+    expect(await ok(await as(ada).get(`/stock/lots/${lot}`))).toMatchObject({
+      status: "quarantine",
+      onHand: { base: 1000 },
+    });
+    await fails(await release(lot), 409, "release_blocked");
   });
 });

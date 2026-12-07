@@ -112,7 +112,7 @@ export class Events {
             currency: "GBP",
             unitPrice: 2.25,
             validFrom: today,
-            validTo: null,
+            validTo: addDays(today, 181),
             contractReference: "FY contract",
             terms: "",
           },
@@ -246,8 +246,8 @@ export class Events {
         this.p("hr"),
         "PATCH",
         `/people/staff/${rec.id}`,
-        { status: "left", endDate: today },
-        [200, 400],
+        { status: "leaver", endDate: today },
+        [200],
       );
     // Joiner takes the leaver's role.
     const email = `sim.joiner${++this.joiner}@example.test`;
@@ -268,18 +268,15 @@ export class Events {
       await this.w.call(md, "PUT", `/members/${mem.userId}/module-access/${mod}`, { level });
     const joiner: Persona = {
       ...person,
-      key: `joiner${this.joiner}`,
+      key: leaver,
       email,
       name: `New Starter ${this.joiner}`,
       userId: mem.userId,
       cookie: "",
       password: PASSWORD,
     };
-    this.w.people.set(joiner.key, joiner);
-    // The joiner now does the leaver's job: swap the key so the daily routines keep working.
-    const old = this.w.people.get(leaver)!;
-    this.w.people.set(`left_${leaver}`, old);
-    this.w.people.set(leaver, { ...joiner, key: leaver });
+    // Replace the active persona so later weekly sign-ins only include current staff.
+    this.w.people.set(leaver, joiner);
     this.bump("joiners");
   }
 

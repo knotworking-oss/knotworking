@@ -7,6 +7,7 @@ import {
   roundQuantity,
   itemBaseUnit,
   stockAmount,
+  STORED_QUANTITY_LIMIT,
   toBaseQuantity,
   unitsForItem,
   type UnitCode,
@@ -21,7 +22,7 @@ import {
   type Executor,
   type Transaction,
 } from "@knotworking/db";
-import { and, eq, isNull, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 type ItemRow = typeof items.$inferSelect;
 type LocationRow = typeof stockLocations.$inferSelect;
@@ -149,17 +150,18 @@ export async function findLocation(db: Executor, workspaceId: string, id: string
 /** A location stock may be put into: it must not be archived. */
 export async function findActiveLocation(db: Executor, workspaceId: string, id: string) {
   const row = await findLocation(db, workspaceId, id);
-  if (row.status !== "active") {
-    throw new ApiError(409, "location_archived", `${row.name} is archived; choose another location`);
-  }
+  if (row.status !== "active") throw archivedLocation(row.name);
   return row;
 }
+
+const archivedLocation = (name: string) =>
+  new ApiError(409, "location_archived", `${name} is archived; choose another location`);
 
 export async function findLot(db: Executor, workspaceId: string, id: string) {
   const [row] = await db
     .select({ lot: stockLots, item: items })
     .from(stockLots)
-    .innerJoin(items, eq(items.id, stockLots.itemId))
+    .innerJoin(items, and(eq(items.id, stockLots.itemId), eq(items.workspaceId, workspaceId)))
     .where(and(eq(stockLots.id, id), eq(stockLots.workspaceId, workspaceId), isNull(stockLots.deletedAt)));
   if (!row) throw notFound("Lot");
   return row;
@@ -185,6 +187,9 @@ export function toBase(
   }
   if (base === 0 && !allowZero && quantity !== 0) {
     throw badRequest("The quantity is too small to record (below 0.0001 of the base unit)");
+  }
+  if (!(Math.abs(base) < STORED_QUANTITY_LIMIT)) {
+    throw badRequest(`The quantity of ${item.name} is too large to record in ${itemBaseUnit(item)}`);
   }
   if (max !== undefined && Math.abs(base) > max) {
     throw badRequest(
@@ -242,6 +247,25 @@ export async function insertMovements(
   workspaceId: string,
   rows: Omit<typeof stockMovements.$inferInsert, "workspaceId">[],
 ) {
+  if (rows.some((row) => !(Math.abs(row.quantity) < STORED_QUANTITY_LIMIT))) {
+    throw badRequest("A stock movement's quantity is too large to record in its base unit");
+  }
+  // Corrections and counts can credit locations that were archived after the original posting.
+  const destinations = [...new Set(rows.filter((row) => row.quantity > 0).map((row) => row.locationId))];
+  if (destinations.length) {
+    const [archived] = await tx
+      .select({ name: stockLocations.name })
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.workspaceId, workspaceId),
+          inArray(stockLocations.id, destinations),
+          eq(stockLocations.status, "archived"),
+        ),
+      )
+      .limit(1);
+    if (archived) throw archivedLocation(archived.name);
+  }
   const movements = await tx
     .insert(stockMovements)
     .values(rows.map((r) => ({ ...r, workspaceId })))
@@ -250,7 +274,7 @@ export async function insertMovements(
     tx,
     workspaceId,
     "stock.received",
-    movements.filter((row) => row.type === "receipt").map((row) => row.lotId),
+    movements.filter((row) => row.type === "receipt" && !row.reversesMovementId).map((row) => row.lotId),
     () => workspaceToday(tx, workspaceId),
   );
   return movements;

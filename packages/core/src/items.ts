@@ -85,6 +85,9 @@ export function convertQuantity(
 /** Decimal places quantities are stored with (`numeric(18,4)`) in recipes and the stock ledger. */
 export const QUANTITY_DECIMALS = 4;
 
+/** Exclusive magnitude limit for a value stored in a `numeric(18,4)` quantity column. */
+export const STORED_QUANTITY_LIMIT = 10 ** (18 - QUANTITY_DECIMALS);
+
 /** Rounds a quantity to the stored precision (sign-safe; never returns `-0`). */
 export const roundQuantity = (quantity: number, decimals = QUANTITY_DECIMALS): number => {
   const factor = 10 ** decimals;

@@ -206,6 +206,9 @@ describe("attendance kiosk extras", () => {
       expect(first.repeated).toBe(false);
       const retry = await ok(await kiosk("POST", "/clock", { staffNumber, pin, kind: "in", clientId }), 201);
       expect(retry).toMatchObject({ repeated: true, at: first.at });
+      const differentDirection = await kiosk("POST", "/clock", { staffNumber, pin, kind: "out", clientId });
+      expect(differentDirection.status).toBe(409);
+      expect(await differentDirection.json()).toMatchObject({ error: { code: "clock_id_conflict" } });
       expect((await shifts(people.Lin!.id)).filter((e) => e.kind === "in")).toHaveLength(1);
     });
   });

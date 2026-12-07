@@ -1,6 +1,12 @@
 import { addDays, DEFAULT_TIME_ZONE, newId, todayInZone } from "@knotworking/core";
-import { createDb, migrationsFolder, seed, workspaces } from "@knotworking/db";
-import { eq, sql } from "drizzle-orm";
+import {
+  createDb,
+  createPasswordUser,
+  migrationsFolder,
+  workspaceMembers,
+  type DbHandle,
+} from "@knotworking/db";
+import { sql } from "drizzle-orm";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
@@ -15,6 +21,7 @@ const today = todayInZone(DEFAULT_TIME_ZONE);
 
 describe("food workspace upgraded to the Food items extension", () => {
   let ctx: TestCtx;
+  let handle: DbHandle | undefined;
   let cookie: string;
   const ids = { flour: newId(), butter: newId(), biscuit: newId(), recipe: newId(), version: newId() };
   const ok = async (method: string, path: string, json?: unknown, status = 200) => {
@@ -25,7 +32,7 @@ describe("food workspace upgraded to the Food items extension", () => {
   };
 
   beforeAll(async () => {
-    const handle = createDb("memory://");
+    handle = createDb("memory://");
     const { db } = handle;
     const migrations = readMigrationFiles({ migrationsFolder });
     const from = migrations.findIndex((m) => m.sql.some((s) => s.includes('CREATE TABLE "food_items"')));
@@ -35,11 +42,9 @@ describe("food workspace upgraded to the Food items extension", () => {
         for (const statement of statements) await tx.execute(sql.raw(statement));
       });
     for (const migration of migrations.slice(0, from)) await apply(migration.sql);
-    await seed(db);
-
     // Old-shape catalogue and an approved recipe version with its allergen snapshot.
-    const [workspace] = await db.select().from(workspaces).where(eq(workspaces.slug, "acme"));
-    const w = workspace!.id;
+    const w = newId();
+    await db.execute(sql`insert into workspaces (id, slug, name) values (${w}, 'acme', 'Acme Inc')`);
     await db.execute(sql`
       insert into items (id, workspace_id, code, name, type, unit, allergens, may_contain, storage, shelf_life_days, standard_cost)
       values
@@ -64,10 +69,16 @@ describe("food workspace upgraded to the Food items extension", () => {
     `);
 
     for (const migration of migrations.slice(from)) await apply(migration.sql);
+    const owner = await createPasswordUser(db, {
+      email: "ada@knotworking.dev",
+      name: "Ada",
+      password: "knotworking-demo",
+    });
+    await db.insert(workspaceMembers).values({ workspaceId: w, userId: owner.id, role: "owner" });
     ctx = await makeApp({ seed: false, handle });
     cookie = (await signIn(ctx, "ada@knotworking.dev")).cookie;
   }, 120_000);
-  afterAll(async () => ctx?.handle.close());
+  afterAll(async () => handle?.close());
 
   it("keeps declarations, allergen snapshots and label allergens", async () => {
     expect(await ok("GET", `/items/${ids.flour}`)).toMatchObject({

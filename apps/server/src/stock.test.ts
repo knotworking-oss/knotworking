@@ -156,6 +156,19 @@ describe("stock module", () => {
       expect(lot.movements).toMatchObject([
         { type: "receipt", quantity: 25000, reference: "DN-1001", actorId: marcus.userId },
       ]);
+      expect(await balance(lot.id.toUpperCase())).toEqual({ [store]: 25_000 });
+    });
+
+    it("refuses a quantity outside the ledger range after unit conversion", async () => {
+      const refused = await as(ada).send("POST", "/stock/receipts", {
+        itemId: flour,
+        quantity: 100_000_000_000,
+        unit: "kg",
+        locationId: store,
+        receivedOn: today,
+      });
+      expect(refused.status).toBe(400);
+      expect((await refused.json()).error.message).toContain("too large to record");
     });
 
     it("crosses dimensions with the item's density, and refuses units it can't convert", async () => {
@@ -555,6 +568,24 @@ describe("stock module", () => {
       const full = await as(ada).send("PATCH", `/stock/locations/${store}`, { status: "archived" });
       expect(full.status).toBe(409);
       expect((await full.json()).error.code).toBe("location_not_empty");
+      const lot = await created(
+        await as(ada).send("POST", "/stock/receipts", {
+          itemId: flour,
+          quantity: 1,
+          unit: "kg",
+          locationId: empty.id,
+          receivedOn: today,
+        }),
+      );
+      const withdrawal = await created(
+        await as(ada).send("POST", "/stock/waste", {
+          lotId: lot.id,
+          quantity: 1,
+          unit: "kg",
+          locationId: empty.id,
+          reason: "Spill",
+        }),
+      );
       const archived = await created(
         await as(ada).send("PATCH", `/stock/locations/${empty.id}`, { status: "archived" }),
         200,
@@ -568,6 +599,17 @@ describe("stock module", () => {
         receivedOn: today,
       });
       expect((await into.json()).error.code).toBe("location_archived");
+      const stocktake = await as(ada).send("POST", "/stock/stocktakes", {
+        counts: [{ lotId: lot.id, locationId: empty.id, unit: "kg", countedQuantity: 1 }],
+      });
+      const reversal = await as(ada).send("POST", `/stock/movements/${withdrawal.id}/reverse`, {
+        reason: "Recount",
+      });
+      for (const refusal of [stocktake, reversal]) {
+        expect(refusal.status).toBe(409);
+        expect((await refusal.json()).error.code).toBe("location_archived");
+      }
+      expect(await balance(lot.id)).toEqual({});
       expect((await (await as(ada).get("/stock/locations?status=all")).json()).locations).toHaveLength(3);
       expect((await (await as(ada).get("/stock/locations")).json()).locations).toHaveLength(2);
     });

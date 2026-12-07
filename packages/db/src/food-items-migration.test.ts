@@ -20,14 +20,11 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       });
     for (const earlier of migrations.slice(0, migrations.indexOf(migration))) await apply(earlier.sql);
 
-    const [workspace] = await db
-      .insert(workspaces)
-      .values({
-        slug: "synthetic-food",
-        name: "Synthetic food",
-        enabledModules: ["items", "recipes", "stock", "production"],
-      })
-      .returning();
+    const workspaceId = newId();
+    await db.execute(sql`
+      insert into workspaces (id, slug, name, enabled_modules)
+      values (${workspaceId}, 'synthetic-food', 'Synthetic food', ARRAY['items', 'recipes', 'stock', 'production'])
+    `);
     const [member] = await db
       .insert(users)
       .values({
@@ -36,7 +33,7 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       })
       .returning();
     await db.insert(memberModuleAccess).values({
-      workspaceId: workspace!.id,
+      workspaceId,
       userId: member!.id,
       moduleId: "items",
       level: "write",
@@ -50,17 +47,17 @@ it("moves legacy food declarations in place and preserves their recipe versions 
     await db.execute(sql`
       insert into items (id, workspace_id, code, name, type, unit, allergens, may_contain, storage, shelf_life_days, deleted_at)
       values
-        (${ingredientId}, ${workspace!.id}, 'DAIRY', 'Synthetic dairy', 'ingredient', 'l', '["milk"]', '["eggs"]', 'chilled', 4, null),
-        (${productId}, ${workspace!.id}, 'PRODUCT', 'Synthetic product', 'finished', 'each', '["milk"]', '["eggs"]', 'chilled', 2, null),
-        (${archivedId}, ${workspace!.id}, 'ARCHIVED', 'Old sample', 'ingredient', 'kg', '["soybeans"]', '[]', 'frozen', 200, now())
+        (${ingredientId}, ${workspaceId}, 'DAIRY', 'Synthetic dairy', 'ingredient', 'l', '["milk"]', '["eggs"]', 'chilled', 4, null),
+        (${productId}, ${workspaceId}, 'PRODUCT', 'Synthetic product', 'finished', 'each', '["milk"]', '["eggs"]', 'chilled', 2, null),
+        (${archivedId}, ${workspaceId}, 'ARCHIVED', 'Old sample', 'ingredient', 'kg', '["soybeans"]', '[]', 'frozen', 200, now())
     `);
     await db.execute(sql`
       insert into recipes (id, workspace_id, code, name, output_item_id)
-      values (${recipeId}, ${workspace!.id}, 'FORMULA', 'Synthetic formula', ${productId})
+      values (${recipeId}, ${workspaceId}, 'FORMULA', 'Synthetic formula', ${productId})
     `);
     await db.execute(sql`
       insert into recipe_versions (id, workspace_id, recipe_id, version_number, status, yield_quantity, yield_unit, approved_allergens)
-      values (${versionId}, ${workspace!.id}, ${recipeId}, 1, 'approved', 1, 'each', '{"contains":["milk"],"mayContain":["eggs"]}')
+      values (${versionId}, ${workspaceId}, ${recipeId}, 1, 'approved', 1, 'each', '{"contains":["milk"],"mayContain":["eggs"]}')
     `);
 
     await apply(migration.sql);
@@ -71,7 +68,7 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       expect.arrayContaining([
         {
           itemId: ingredientId,
-          workspaceId: workspace!.id,
+          workspaceId,
           allergens: ["milk"],
           mayContain: ["eggs"],
           storage: "chilled",
@@ -79,7 +76,7 @@ it("moves legacy food declarations in place and preserves their recipe versions 
         },
         {
           itemId: productId,
-          workspaceId: workspace!.id,
+          workspaceId,
           allergens: ["milk"],
           mayContain: ["eggs"],
           storage: "chilled",
@@ -87,7 +84,7 @@ it("moves legacy food declarations in place and preserves their recipe versions 
         },
         {
           itemId: archivedId,
-          workspaceId: workspace!.id,
+          workspaceId,
           allergens: ["soybeans"],
           mayContain: [],
           storage: "frozen",
@@ -105,12 +102,17 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       },
     );
     expect(
-      (await db.select().from(workspaces).where(eq(workspaces.id, workspace!.id)))[0]?.enabledModules,
+      (
+        await db
+          .select({ enabledModules: workspaces.enabledModules })
+          .from(workspaces)
+          .where(eq(workspaces.id, workspaceId))
+      )[0]?.enabledModules,
     ).toContain("food_items");
     expect(
       (await db.select().from(memberModuleAccess).where(eq(memberModuleAccess.moduleId, "food_items")))[0],
     ).toMatchObject({
-      workspaceId: workspace!.id,
+      workspaceId,
       userId: member!.id,
       level: "write",
     });

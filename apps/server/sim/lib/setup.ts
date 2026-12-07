@@ -215,7 +215,8 @@ export async function createMaster(w: World, rng: Rng): Promise<Master> {
       { code, name, type: "finished", unit: "each", unitWeightG: g, shelfLifeDays: shelfDays },
       [201],
     );
-    if (!item.body?.id) continue;
+    if (!item.body?.id)
+      throw new Error(`Could not create simulation item ${code}: ${JSON.stringify(item.body)}`);
     const yieldQty = 100 + i * 20;
     const main = ingredients.find((x) => x.code === key)!;
     const others = [...ingredients]
@@ -248,8 +249,11 @@ export async function createMaster(w: World, rng: Rng): Promise<Master> {
       },
       [201],
     );
-    if (!rec.body?.id) continue;
-    await w.call(mgr, "POST", `/recipes/${rec.body.id}/draft/approve`);
+    if (!rec.body?.id)
+      throw new Error(`Could not create simulation recipe ${code}: ${JSON.stringify(rec.body)}`);
+    const approved = await w.call(mgr, "POST", `/recipes/${rec.body.id}/draft/approve`);
+    if (!approved.ok)
+      throw new Error(`Could not approve simulation recipe ${code}: ${JSON.stringify(approved.body)}`);
     products.push({
       id: item.body.id,
       code,

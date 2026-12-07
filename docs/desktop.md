@@ -87,3 +87,4 @@ The web app and API build separately with `pnpm build`.
 - **File downloads** (attachments, the time-report CSV) haven't been tested in the app. The webview's default download behaviour differs by OS and may need an `on_download` handler.
 - **Self-hosted SSO** beyond GitHub, Google and Microsoft would need its host added to `SIGN_IN_HOSTS`.
 - Not yet signed, notarized or auto-updating.
+- **Linux GTK bindings:** Tauri's Linux stack (`gtk`, `webkit2gtk`, `muda`) pins `glib` 0.18, which carries advisory GHSA-wrw7-89jp-8q8g (unsound `VariantStrIter` iterators). The app doesn't call that API, and the fix in `glib` 0.20 needs Tauri to move to the newer GTK bindings. Update `tauri` when it does.

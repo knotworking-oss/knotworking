@@ -1,0 +1,187 @@
+"use client";
+
+import { createApiClient, unwrap, type ApiClient, type InferResponseType } from "@knotworking/api-client";
+import { Badge } from "@knotworking/ui/components/badge";
+import { Button } from "@knotworking/ui/components/button";
+import { Card } from "@knotworking/ui/components/card";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+
+type Endpoint = ApiClient["v1"]["public"]["service-desk"][":slug"][":taskId"];
+type View = InferResponseType<Endpoint["$get"], 200>;
+
+const statusLabels: Record<View["status"], string> = {
+  received: "Received",
+  in_progress: "In progress",
+  resolved: "Resolved",
+  closed: "Closed",
+};
+const unavailable = "This link is unavailable. Use the link in the latest email about your request.";
+const endpoint = (slug: string, taskId: string) =>
+  createApiClient(`${window.location.origin}/api`).v1.public["service-desk"][":slug"][":taskId"];
+// The token lives in the URL fragment, which browsers never send: it travels only in this header.
+const requestOptions = (token: string) => ({
+  headers: { Authorization: `Bearer ${token}` },
+  init: { credentials: "omit" as const, cache: "no-store" as const },
+});
+const when = (value: string) =>
+  new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(value));
+
+export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }) {
+  const [view, setView] = useState<View>();
+  const [token, setToken] = useState("");
+  const [message, setMessage] = useState("");
+  const [body, setBody] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState(false);
+  // Bumped on every credential change; results of requests from an earlier one are dropped.
+  const generation = useRef(0);
+
+  const load = useCallback(
+    async (credential: string) => {
+      const run = generation.current;
+      try {
+        const data = await unwrap(
+          endpoint(slug, taskId).$get({ param: { slug, taskId } }, requestOptions(credential)),
+        );
+        if (run === generation.current) setView(data);
+      } catch {
+        if (run === generation.current) {
+          setView(undefined);
+          setMessage(unavailable);
+        }
+      }
+    },
+    [slug, taskId],
+  );
+
+  useEffect(() => {
+    const read = () => {
+      const credential = window.location.hash.slice(1);
+      // A different link is a different credential: nothing typed under the old one carries over.
+      generation.current++;
+      setView(undefined);
+      setToken(credential);
+      setMessage("");
+      setSent(false);
+      setBody("");
+      setBusy(false);
+      if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) {
+        setMessage(unavailable);
+        return;
+      }
+      void load(credential);
+    };
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, [load]);
+
+  async function reply(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!body.trim()) return;
+    const website = String(new FormData(event.currentTarget).get("website") ?? "");
+    const run = generation.current;
+    const stale = () => run !== generation.current;
+    setBusy(true);
+    setMessage("");
+    try {
+      const res = await endpoint(slug, taskId).replies.$post(
+        { param: { slug, taskId }, json: { body, website } },
+        requestOptions(token),
+      );
+      if (stale()) return;
+      // The typed client only knows the success status.
+      const status: number = res.status;
+      if (status === 404) {
+        setView(undefined);
+        setMessage(unavailable);
+        return;
+      }
+      if (status === 429) {
+        setMessage("You've sent a lot of replies in the last hour. Try again later.");
+        return;
+      }
+      if (!res.ok) throw new Error();
+      setBody("");
+      setSent(true);
+      await load(token);
+    } catch {
+      if (!stale()) setMessage("Your reply could not be sent. Try again.");
+    } finally {
+      if (!stale()) setBusy(false);
+    }
+  }
+
+  if (!view) return <p role={message ? "alert" : "status"}>{message || "Loading your request…"}</p>;
+  const open = view.status === "received" || view.status === "in_progress";
+  return (
+    <>
+      <div className="space-y-1">
+        <p className="text-sm text-muted-foreground">{view.workspaceName}</p>
+        <h1 className="text-2xl font-semibold break-words">
+          {view.reference && <span className="mr-2 text-muted-foreground">{view.reference}</span>}
+          {view.title}
+        </h1>
+        <p className="flex flex-wrap items-center gap-2 text-sm text-muted-foreground">
+          <Badge variant={open ? "secondary" : "outline"}>{statusLabels[view.status]}</Badge>
+          Opened {when(view.openedAt)} · Updated {when(view.updatedAt)}
+        </p>
+      </div>
+      <Card className="gap-4 p-5 sm:p-6">
+        <h2 className="font-medium">Conversation</h2>
+        {view.messages.length ? (
+          <ol className="grid gap-3">
+            {view.messages.map((m) => (
+              <li
+                key={m.id}
+                className={m.direction === "inbound" ? "rounded-md bg-muted/50 p-3" : "rounded-md border p-3"}
+              >
+                <p className="mb-1 text-xs text-muted-foreground">
+                  <span className="font-medium text-foreground">
+                    {m.direction === "inbound" ? "You" : view.workspaceName}
+                  </span>{" "}
+                  · {when(m.createdAt)}
+                </p>
+                <p className="text-sm break-words whitespace-pre-wrap">{m.body}</p>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="text-sm text-muted-foreground">No replies yet.</p>
+        )}
+        <form className="grid gap-3 border-t pt-4" onSubmit={reply}>
+          <label className="grid gap-1.5 text-sm font-medium">
+            Add a reply
+            <textarea
+              className="min-h-24 rounded-md border bg-background px-3 py-2 text-sm font-normal"
+              maxLength={10000}
+              value={body}
+              onChange={(event) => {
+                setBody(event.target.value);
+                setSent(false);
+              }}
+            />
+          </label>
+          <label className="absolute left-[-9999px]" aria-hidden>
+            Leave this empty
+            <input name="website" tabIndex={-1} autoComplete="off" />
+          </label>
+          {!open && (
+            <p className="text-sm text-muted-foreground">
+              This request is {statusLabels[view.status].toLowerCase()}. The team will still see your reply.
+            </p>
+          )}
+          {message && (
+            <p role="alert" className="text-sm text-destructive">
+              {message}
+            </p>
+          )}
+          {sent && <p role="status">Your reply was sent.</p>}
+          <Button className="justify-self-start" type="submit" disabled={busy || !body.trim()}>
+            {busy ? "Sending…" : "Send reply"}
+          </Button>
+        </form>
+      </Card>
+    </>
+  );
+}

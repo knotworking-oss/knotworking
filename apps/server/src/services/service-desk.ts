@@ -401,6 +401,7 @@ function present(row: TicketRow, now: Date) {
   });
   const {
     accessNonce: _nonce,
+    requesterVersion: _version,
     targets: _targets,
     completedAt: _c,
     canceledAt: _x,
@@ -465,12 +466,19 @@ export async function replyToTicket(
   actorId: string,
   taskId: string,
   text: string,
+  expectedRequesterEmail?: string | null,
 ) {
   const body = cleanIntakeText(text);
   if (!body) throw badRequest("Write a reply");
   const message = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const ticket = await liveTicket(tx, workspaceId, taskId);
+    if (expectedRequesterEmail !== undefined && expectedRequesterEmail !== ticket.requesterEmail)
+      throw new ApiError(
+        409,
+        "requester_changed",
+        "The ticket's requester changed. Check who the reply goes to.",
+      );
     const [saved] = await tx
       .insert(serviceDeskMessages)
       .values({

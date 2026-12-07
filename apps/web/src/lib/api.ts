@@ -1876,6 +1876,15 @@ export const getIntakeTriage = (
   slug: string,
   query: { teamId: string; before?: string; snoozed?: "true" | "false" },
 ) => load((api) => unwrap(ws(api).intake.triage.$get({ param: { slug }, query })));
+export const getServiceDeskQueues = (slug: string) =>
+  load((api) => unwrap(ws(api)["service-desk"].queues.$get({ param: { slug } })));
+export const getServiceDeskTickets = (
+  slug: string,
+  query: { queueId?: string; status?: "open" | "breached" | "resolved"; before?: string },
+) => load((api) => unwrap(ws(api)["service-desk"].tickets.$get({ param: { slug }, query })));
+export type ServiceDeskQueue = Awaited<ReturnType<typeof getServiceDeskQueues>>["queues"][number];
+export type ServiceDeskTicketRow = Awaited<ReturnType<typeof getServiceDeskTickets>>["items"][number];
+
 export const getRoadmap = (slug: string) => load((api) => unwrap(ws(api).roadmap.$get({ param: { slug } })));
 export const getRoadmapGoals = (slug: string) =>
   load((api) => unwrap(ws(api).roadmap.goals.$get({ param: { slug } })));

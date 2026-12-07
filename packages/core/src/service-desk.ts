@@ -66,7 +66,14 @@ export const serviceDeskTicketUpdateSchema = z
   .refine((v) => Object.keys(v).length > 0, "Change at least one field");
 
 export const serviceDeskMessageBodySchema = z.string().max(10_000);
-export const serviceDeskReplySchema = z.strictObject({ body: serviceDeskMessageBodySchema });
+export const serviceDeskReplySchema = z.strictObject({
+  body: serviceDeskMessageBodySchema,
+  /**
+   * The requester email the author saw (null: none). When given, the reply is refused with 409
+   * `requester_changed` if the ticket's requester has changed since, so it never reaches someone else.
+   */
+  expectedRequesterEmail: serviceDeskEmailSchema.nullable().optional(),
+});
 export const serviceDeskPublicReplySchema = z.strictObject({
   body: serviceDeskMessageBodySchema,
   website: z

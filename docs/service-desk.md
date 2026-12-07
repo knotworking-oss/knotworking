@@ -9,6 +9,17 @@ the workspace's module selection. The service desk is off by default. Apply the 
 migrations before running the new API. Requester email needs `SMTP_URL`. Without it, replies still
 appear on the status page and are marked as not emailed.
 
+## In the app
+
+- **Service desk** (sidebar, Work group) lists tickets by queue: open, missed targets or resolved,
+  newest first, with their first-response and resolution targets in words. Managers create and edit
+  queues there, with targets entered in hours.
+- **On a ticket's task page**, a Service desk panel shows the targets, the requester and the public
+  conversation, with a reply box and, for managers, **Copy status link** and **New link**. A task in
+  a team with an enabled queue offers **Track in {queue}** to open a ticket by hand.
+- **Intake forms** can map Requester email and Requester name questions while the service desk is on.
+- **The requester's page** is `/public/service-desk/{workspaceSlug}/{taskId}#{token}`.
+
 ## Queues and targets
 
 Each team can have one queue (`POST /v1/workspaces/{slug}/service-desk/queues`, with service desk
@@ -46,7 +57,9 @@ changed back.
 
 ## Replies and internal notes
 
-`POST /service-desk/tickets/{taskId}/replies` posts a public reply. It appears on the status page
+`POST /service-desk/tickets/{taskId}/replies` posts a public reply. Pass
+`expectedRequesterEmail` (the address you wrote it for, or `null`) to have it refused with 409
+`requester_changed` if the requester changed meanwhile; the web app always does. It appears on the status page
 and, when the ticket has a requester email, is queued for email with the status link. A worker
 sends queued email outside the request with at-least-once delivery, so a crash at the wrong moment
 can send a reply twice. It retries with backoff and marks a message `failed` after ten attempts.

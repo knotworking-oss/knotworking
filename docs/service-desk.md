@@ -93,6 +93,12 @@ Personal API tokens can read tickets. Opening tickets, changing requesters and r
 (`service_desk.reply`) and managing queues (`service_desk.manage_queues`) are API access switches that
 are off by default, because they choose who receives external email. Copying or rotating a status link is always done by a person.
 
+## MCP
+
+Agents read queues and tickets with `list_service_desk_queues`, `list_service_desk_tickets` and
+`get_service_desk_ticket`. `reply_to_service_desk_ticket` appears only while `service_desk.reply` is
+allowed, and always names the requester it was written for. See [MCP](mcp.md).
+
 ## Notifications
 
 `service_desk_sla_breached` (from the sweep, once per ticket and target) and

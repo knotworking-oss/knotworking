@@ -58,6 +58,9 @@ const READ_TOOLS = [
   "list_task_activity",
   "list_intake_forms",
   "list_intake_triage",
+  "list_service_desk_queues",
+  "list_service_desk_tickets",
+  "get_service_desk_ticket",
   "list_views",
   "list_milestones",
   "list_initiatives",
@@ -234,6 +237,7 @@ const GATED_TOOLS = [
   "adjust_stock",
   "post_stocktake",
   "cancel_production_batch",
+  "reply_to_service_desk_ticket",
 ];
 const WRITE_TOOLS = [
   "bulk_update_tasks",

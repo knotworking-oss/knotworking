@@ -72,5 +72,5 @@ describe("0037 workspace time zone migration", () => {
     } finally {
       await handle.close();
     }
-  }, 60_000);
+  });
 });

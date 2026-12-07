@@ -47,5 +47,5 @@ describe("information-flow migration", () => {
     } finally {
       await handle.close();
     }
-  }, 60_000);
+  });
 });

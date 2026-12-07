@@ -22,7 +22,7 @@
   "dependencies": {
     "@electric-sql/pglite": "^0.5.15",
     "@knotworking/core": "workspace:*",
-    "better-auth": "^1.7.18",
+    "better-auth": "^1.7.30",
     "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.9"
   },
@@ -31,6 +31,6 @@
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",
     "typescript": "~6.0.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

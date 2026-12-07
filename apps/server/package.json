@@ -13,7 +13,7 @@
     "dev": "tsx watch --env-file-if-exists=../../.env src/index.ts",
     "build": "tsup",
     "start": "node --env-file-if-exists=../../.env dist/index.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc --noEmit",
     "test": "vitest run"
   },
   "dependencies": {
@@ -26,16 +26,16 @@
     "@ai-sdk/openai": "4.0.121",
     "@ai-sdk/xai": "5.0.47",
     "@electric-sql/pglite": "^0.5.15",
-    "@hono/node-server": "^2.1.6",
+    "@hono/node-server": "^2.1.11",
     "@hono/zod-validator": "^0.9.1",
     "@knotworking/core": "workspace:*",
     "@knotworking/db": "workspace:*",
     "ai": "7.0.177",
-    "better-auth": "^1.7.18",
+    "better-auth": "^1.7.30",
     "busboy": "^1.6.0",
     "drizzle-orm": "^0.45.4",
     "fractional-indexing": "^4.0.0",
-    "hono": "^4.13.17",
+    "hono": "^4.13.23",
     "nodemailer": "^10.4.0",
     "pdfkit": "^0.21.0",
     "postgres": "^3.4.9",
@@ -50,6 +50,6 @@
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
     "typescript": "~6.0.3",
-    "vitest": "^5.1.0"
+    "vitest": "^5.1.2"
   }
 }

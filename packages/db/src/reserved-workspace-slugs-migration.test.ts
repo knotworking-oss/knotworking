@@ -85,7 +85,7 @@ describe("reserved-slug migrations", () => {
     } finally {
       await handle.close();
     }
-  }, 60_000);
+  });
 });
 
 describe(`migration ${FILE}`, () => {
@@ -145,7 +145,7 @@ describe(`migration ${FILE}`, () => {
     } finally {
       await handle.close();
     }
-  }, 60_000);
+  });
 
   it("is a no-op when nothing is reserved", async () => {
     const handle = await dbBefore0007();
@@ -161,5 +161,5 @@ describe(`migration ${FILE}`, () => {
     } finally {
       await handle.close();
     }
-  }, 60_000);
+  });
 });

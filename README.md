@@ -4,16 +4,16 @@ Tasks, projects, meetings and a team wiki in one workspace for any kind of team:
 
 Use Knotworking in a browser or through the [Tauri desktop app](#desktop-app). The desktop app loads the web interface from your server.
 
-|                   |                                                                                                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Tasks**         | Teams with custom workflows, priorities, labels, estimates, subtasks; list and board views                                                                                                                          |
-| **Projects**      | Cross-team projects with status, health, lead, dates and live progress                                                                                                                                              |
-| **Calendar**      | Team meetings with two-way Google Calendar and Outlook / Microsoft 365 sync, RSVPs, video links and linked notes                                                                                                    |
-| **Docs**          | Nested wiki pages with block-based rich content                                                                                                                                                                     |
-| **Manufacturing** | Opt-in modules: items and suppliers, recipes, SOPs, stock, demand, production, HACCP, quality, purchasing and invoices, costing, site programmes, and labels and nutrition (see [docs/modules.md](docs/modules.md)) |
-| **Workforce**     | Opt-in modules: the staff register, training matrix and sign-off, and attendance with a tablet kiosk, payroll export and roll calls                                                                                 |
-| **Business operations** | Projects from onboarding and client kickoff templates, internal purchase approvals, and fixed-fee or hourly service quotes with delivery projects and draft billing exports |
-| **UI**            | [shadcn/ui](https://ui.shadcn.com) (Radix + Tailwind) with ⌘K search (titles and doc and task text), dark mode — browse it at `/design`                                                                             |
+|                         |                                                                                                                                                                                                                     |
+| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tasks**               | Teams with custom workflows, priorities, labels, estimates, subtasks; list and board views                                                                                                                          |
+| **Projects**            | Cross-team projects with status, health, lead, dates and live progress                                                                                                                                              |
+| **Calendar**            | Team meetings with two-way Google Calendar and Outlook / Microsoft 365 sync, RSVPs, video links and linked notes                                                                                                    |
+| **Docs**                | Nested wiki pages with block-based rich content                                                                                                                                                                     |
+| **Manufacturing**       | Opt-in modules: items and suppliers, recipes, SOPs, stock, demand, production, HACCP, quality, purchasing and invoices, costing, site programmes, and labels and nutrition (see [docs/modules.md](docs/modules.md)) |
+| **Workforce**           | Opt-in modules: the staff register, training matrix and sign-off, and attendance with a tablet kiosk, payroll export and roll calls                                                                                 |
+| **Business operations** | Projects from onboarding and client kickoff templates, internal purchase approvals, and fixed-fee or hourly service quotes with delivery projects and draft billing exports                                         |
+| **UI**                  | [shadcn/ui](https://ui.shadcn.com) (Radix + Tailwind) with ⌘K search (titles and doc and task text), dark mode — browse it at `/design`                                                                             |
 
 ## Quick start
 
@@ -103,6 +103,7 @@ docs/           Architecture, data model and design system guides
 | `pnpm typecheck`                           | Type-check everything                                                                                            |
 | `pnpm test`                                | Run unit and API integration tests (in-memory Postgres)                                                          |
 | `pnpm format`                              | Format with Prettier (sorts Tailwind classes)                                                                    |
+| `pnpm preflight`                           | Local pre-PR checks: lockfile, Prettier, migrations, typecheck, tests, audit, secret scan (`--full` for all)     |
 | `pnpm db:generate`                         | Generate a SQL migration after editing `packages/db/src/schema/<module>.ts` (or `schema.ts` for platform tables) |
 | `pnpm db:migrate` / `db:seed` / `db:setup` | Apply migrations / seed demo data / both                                                                         |
 | `pnpm db:reset`                            | Drop the local database and set it up again                                                                      |

@@ -119,4 +119,4 @@ it("moves legacy food declarations in place and preserves their recipe versions 
   } finally {
     await handle.close();
   }
-}, 60_000);
+});

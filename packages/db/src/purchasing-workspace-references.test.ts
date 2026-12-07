@@ -66,4 +66,4 @@ it("enforces purchasing workspace references in the database", async () => {
   } finally {
     await handle.close();
   }
-}, 60_000);
+});

@@ -1,5 +1,5 @@
 import { mkdirSync, writeFileSync } from "node:fs";
-import { afterAll, beforeAll, describe, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { addDays, modules as moduleDefs, moduleIds, type SyncChange } from "@knotworking/core";
 import { World, PASSWORD } from "./lib/world";
 import { createMaster, createPeople } from "./lib/setup";
@@ -40,7 +40,15 @@ describe("authorization probes on a populated workspace", () => {
     w.setDay("2026-11-04");
     const md = w.people.get("md")!,
       hr = w.people.get("hr")!;
-    // staff data with sensitive references exists from the people setup; add a payroll reference.
+    const payrollReference = "SIM-PRIVATE-PAYROLL";
+    const privateStaff = await w.call(
+      md,
+      "POST",
+      "/people/staff",
+      { firstName: "Audit", lastName: "Fixture", payrollReference },
+      [201],
+    );
+    expect(privateStaff.body?.payrollReference).toBe(payrollReference);
     const mkUser = async (email: string, role: string) => {
       const inv = await w.call(md, "POST", "/invitations", { email, role });
       await w.call(
@@ -96,6 +104,7 @@ describe("authorization probes on a populated workspace", () => {
       const boot = (await w.call(u, "GET", "/bootstrap")).body ?? {};
       const types = new Map<string, number>();
       const grants: SyncChange[] = [];
+      let hasPrivateStaffData = false;
       for await (const c of replaySync(async (after) => {
         const page = await w.call(u, "GET", `/sync?after=${after}&limit=500`);
         if (!page.ok) throw new Error(`Sync replay failed: ${page.status}`);
@@ -103,8 +112,15 @@ describe("authorization probes on a populated workspace", () => {
       })) {
         types.set(c.entity, (types.get(c.entity) ?? 0) + 1);
         if (c.entity === "module_access") grants.push(c);
+        if (c.entity === "staff" || JSON.stringify(c.data ?? null).includes(payrollReference))
+          hasPrivateStaffData = true;
       }
-      return { summary: { bootKeys: Object.keys(boot), syncTypes: Object.fromEntries(types) }, grants };
+      return {
+        summary: { bootKeys: Object.keys(boot), syncTypes: Object.fromEntries(types) },
+        grants,
+        boot,
+        hasPrivateStaffData,
+      };
     };
     const mdScan = await scan(md),
       plainScan = await scan(plain),
@@ -129,10 +145,21 @@ describe("authorization probes on a populated workspace", () => {
           `a guest can read ${others.length} module-access grants belonging to other people through /sync (${sensitive.length} on people/accounting/costing/workforce_hr)`,
         );
     }
-    const wsSecret = ["payrollReference", "staffNumber", "unitPrice", "email"];
-    const bootPlain = JSON.stringify((await w.call(plain, "GET", "/bootstrap")).body);
-    for (const k of wsSecret)
-      if (bootPlain.includes(`"${k}"`)) flag(`bootstrap for a member with no grants contains '${k}'`);
+    expect(mdScan.hasPrivateStaffData).toBe(true);
+    for (const [who, result] of [
+      ["member", plainScan],
+      ["guest", guestScan],
+    ] as const) {
+      const boot = JSON.stringify(result.boot);
+      for (const key of ["payrollReference", "staffNumber", "unitPrice"])
+        if (boot.includes(`"${key}"`)) flag(`bootstrap for a ${who} with no grants contains '${key}'`);
+      if (result.hasPrivateStaffData) flag(`sync for a ${who} without People access contains staff data`);
+    }
+    // Members share a workspace directory. Guests get the same shape with email values removed.
+    if (guestScan.boot.users?.some((user: { email?: string }) => user.email))
+      flag("bootstrap exposes workspace directory emails to a guest");
+    if (guestScan.boot.meetingAttendees?.some((attendee: { email?: string }) => attendee.email))
+      flag("bootstrap exposes attendee emails to a guest");
 
     // C. Role escalation and last-owner protection.
     const sole = await w.call(md, "PATCH", `/members/${md.userId}`, { role: "admin" }, [200, 400, 403, 409]);
@@ -258,5 +285,6 @@ describe("authorization probes on a populated workspace", () => {
     mkdirSync("sim/out", { recursive: true });
     writeFileSync("sim/out/authz.json", JSON.stringify(out, null, 2));
     console.log("AUTHZ", JSON.stringify({ issues: bad.length, ...out }).slice(0, 6000));
+    expect(bad).toEqual([]);
   }, 1_800_000);
 });

@@ -21,6 +21,7 @@ import {
   parseDemandCsv,
   resolveDemandEntries,
   stockAmount,
+  STORED_QUANTITY_LIMIT,
   type DemandAction,
   type DemandEntry,
   type DemandImportInput,
@@ -156,7 +157,7 @@ function invalidRows(errors: DemandRowError[], what: "row" | "line") {
 
 /** The items a batch names (by id or code, case-insensitive), as a lookup for `resolveDemandEntries`. */
 async function itemLookup(db: Executor, workspaceId: string, entries: readonly DemandEntry[]) {
-  const ids = [...new Set(entries.flatMap((e) => (e.itemId ? [e.itemId] : [])))];
+  const ids = [...new Set(entries.flatMap((e) => (e.itemId ? [e.itemId.toLowerCase()] : [])))];
   const codes = [...new Set(entries.flatMap((e) => (e.itemCode ? [e.itemCode.toLowerCase()] : [])))];
   const rows: ItemRow[] = [];
   for (const [idChunk = [], codeChunk = []] of zipChunks(ids, codes)) {
@@ -184,7 +185,9 @@ async function itemLookup(db: Executor, workspaceId: string, entries: readonly D
   return {
     rows: byId,
     find: ({ itemId, itemCode }: { itemId?: string | undefined; itemCode?: string | undefined }) =>
-      withPacks(itemId ? byId.get(itemId) : itemCode ? byCode.get(itemCode.toLowerCase()) : undefined),
+      withPacks(
+        itemId ? byId.get(itemId.toLowerCase()) : itemCode ? byCode.get(itemCode.toLowerCase()) : undefined,
+      ),
   };
 }
 
@@ -437,34 +440,45 @@ export async function setDemandLines(
   input: DemandLinesSetInput,
   source: Exclude<DemandSource, "import">,
 ) {
-  const entries = demandEntriesFromInput(input);
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const lookup = await itemLookup(tx, workspaceId, entries);
-    const { resolved, errors } = resolveDemandEntries(entries, lookup.find);
-    if (errors.length) throw invalidRows(errors, "line");
-    const plan = await planEntries(tx, workspaceId, resolved);
-    const written = await applyPlan(tx, workspaceId, actorId, plan, { source, importId: null });
-    const byKey = new Map(
-      written.map((w) => [demandKey(w.row.itemId, w.row.periodStart, w.row.customer), w.row]),
-    );
-    const counts = countActions(plan);
-    return {
-      created: counts.create,
-      updated: counts.update,
-      removed: counts.remove,
-      unchanged: counts.unchanged,
-      /** One per request line, in order: the line as it now is (`null` once removed, or never there). */
-      lines: plan.map(({ entry, current, action }) => {
-        const line = byKey.get(demandKey(entry.item.id, entry.periodStart, entry.customer)) ?? current;
-        return {
-          row: entry.row,
-          action,
-          line: line && !line.deletedAt ? lineView(line, lookup.rows.get(entry.item.id)!) : null,
-        };
-      }),
-    };
+    return writeDemandLines(tx, workspaceId, actorId, input, source);
   });
+}
+
+/** Writes demand and its history while holding the workspace lock. */
+async function writeDemandLines(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string,
+  input: DemandLinesSetInput,
+  source: Exclude<DemandSource, "import">,
+) {
+  const entries = demandEntriesFromInput(input);
+  const lookup = await itemLookup(tx, workspaceId, entries);
+  const { resolved, errors } = resolveDemandEntries(entries, lookup.find);
+  if (errors.length) throw invalidRows(errors, "line");
+  const plan = await planEntries(tx, workspaceId, resolved);
+  const written = await applyPlan(tx, workspaceId, actorId, plan, { source, importId: null });
+  const byKey = new Map(
+    written.map((w) => [demandKey(w.row.itemId, w.row.periodStart, w.row.customer), w.row]),
+  );
+  const counts = countActions(plan);
+  return {
+    created: counts.create,
+    updated: counts.update,
+    removed: counts.remove,
+    unchanged: counts.unchanged,
+    /** One per request line, in order: the line as it now is (`null` once removed, or never there). */
+    lines: plan.map(({ entry, current, action }) => {
+      const line = byKey.get(demandKey(entry.item.id, entry.periodStart, entry.customer)) ?? current;
+      return {
+        row: entry.row,
+        action,
+        line: line && !line.deletedAt ? lineView(line, lookup.rows.get(entry.item.id)!) : null,
+      };
+    }),
+  };
 }
 
 /** Removes one line (kept in the history). */
@@ -919,6 +933,10 @@ export async function setPackUnits(
           });
           continue;
         }
+        if (!(size < STORED_QUANTITY_LIMIT)) {
+          errors.push({ row: e.row, message: `${item.code}: the pack size is too large to record` });
+          continue;
+        }
       }
       const key = `${item.id}|${packUnitKey(e.name)}`;
       if (seen.has(key)) {
@@ -1121,11 +1139,23 @@ export async function applyDemandForecast(
   actorId: string,
   input: DemandForecastApplyInput,
 ) {
-  const forecast = await getDemandForecast(db, workspaceId, input);
+  return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
+    return writeDemandForecast(tx, workspaceId, actorId, input);
+  });
+}
+
+async function writeDemandForecast(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string,
+  input: DemandForecastApplyInput,
+) {
+  const forecast = await getDemandForecast(tx, workspaceId, input);
   const lines: DemandLinesSetInput["lines"] = [];
   const skipped: { item: string; week: string; customer: string | null; reason: string }[] = [];
   if (forecast.rows.length) {
-    const existing = await db
+    const existing = await tx
       .select({
         itemId: demandLines.itemId,
         periodStart: demandLines.periodStart,
@@ -1141,36 +1171,45 @@ export async function applyDemandForecast(
           inArray(demandLines.itemId, [...new Set(forecast.rows.map((r) => r.item.id))]),
         ),
       );
-    const at = (itemId: string, periodStart: string) =>
-      existing.filter((l) => l.itemId === itemId && l.periodStart === periodStart);
+    const byItemWeek = new Map<string, (typeof existing)[number][]>();
+    for (const line of existing) {
+      const key = demandKey(line.itemId, line.periodStart, null);
+      const bucket = byItemWeek.get(key) ?? [];
+      bucket.push(line);
+      byItemWeek.set(key, bucket);
+    }
+    const namedForecastWeeks = new Set(
+      forecast.rows.flatMap((row) =>
+        row.customer === null
+          ? []
+          : row.periods
+              .filter((p) => p.quantity.base > 0)
+              .map((p) => demandKey(row.item.id, p.periodStart, null)),
+      ),
+    );
     for (const row of forecast.rows) {
       for (const p of row.periods) {
         const skip = (reason: string) =>
           skipped.push({ item: row.item.code, week: p.week, customer: row.customer, reason });
         if (p.quantity.base <= 0) continue;
-        const here = at(row.item.id, p.periodStart);
+        const key = demandKey(row.item.id, p.periodStart, null);
+        const here = byItemWeek.get(key) ?? [];
         const sameKey = here.some((l) => customerKey(l.customer) === customerKey(row.customer));
-        const customerLines = here.some((l) => l.customer !== null);
-        if (!forecast.byCustomer) {
-          // An item total: never alongside customer lines (it would be counted twice).
-          if (customerLines) {
-            skip("Customers already have demand this week; forecast by customer to fill them");
-            continue;
-          }
-          if (sameKey && !input.overwrite) {
-            skip("Already has demand");
-            continue;
-          }
-        } else {
-          // A customer's forecast: never alongside a total entered for the item without customer.
-          if (row.customer !== null && here.some((l) => l.customer === null)) {
-            skip("The week already has a total without a customer");
-            continue;
-          }
-          if (sameKey && !input.overwrite) {
-            skip("Already has demand");
-            continue;
-          }
+        if (row.customer === null && here.some((l) => l.customer !== null)) {
+          skip("Customers already have demand this week; forecast by customer to fill them");
+          continue;
+        }
+        if (row.customer !== null && here.some((l) => l.customer === null)) {
+          skip("The week already has a total without a customer");
+          continue;
+        }
+        if (row.customer === null && !sameKey && namedForecastWeeks.has(key)) {
+          skip("This forecast has customer demand for the week");
+          continue;
+        }
+        if (sameKey && !input.overwrite) {
+          skip("Already has demand");
+          continue;
         }
         lines.push({
           itemId: row.item.id,
@@ -1185,7 +1224,7 @@ export async function applyDemandForecast(
   if (lines.length === 0) {
     return { created: 0, updated: 0, removed: 0, unchanged: 0, lines: [], skipped };
   }
-  const result = await setDemandLines(db, workspaceId, actorId, { lines }, "forecast");
+  const result = await writeDemandLines(tx, workspaceId, actorId, { lines }, "forecast");
   return { ...result, skipped };
 }
 

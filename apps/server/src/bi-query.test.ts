@@ -147,12 +147,21 @@ describe("BI query engine", () => {
     await order(ids.sweetCo, daysAgo(3), [[ids.sugar, 1000, 9]], { deletedAt: new Date() });
     await order(ids.sweetCo, daysAgo(800), [[ids.sugar, 7, 1]]);
 
-    // Another workspace whose rows must never appear, including one pointing at Acme's item.
+    // Another workspace whose rows must never appear, even when it uses the same item code.
     otherWorkspaceId = newId();
     await db
       .insert(workspaces)
       .values({ id: otherWorkspaceId, slug: `other-${otherWorkspaceId.slice(-6)}`, name: "Other" });
     const otherSupplier = newId();
+    const otherItem = newId();
+    await db.insert(items).values({
+      id: otherItem,
+      workspaceId: otherWorkspaceId,
+      code: "FLR",
+      name: "Flour",
+      type: "ingredient",
+      unit: "kg",
+    });
     await db
       .insert(suppliers)
       .values({ id: otherSupplier, workspaceId: otherWorkspaceId, name: "Elsewhere" });
@@ -169,7 +178,7 @@ describe("BI query engine", () => {
       workspaceId: otherWorkspaceId,
       purchaseOrderId: otherOrder,
       lineNo: 1,
-      itemId: ids.flour,
+      itemId: otherItem,
       quantity: 5_000_000,
       unit: "kg" as const,
       unitPrice: 10,

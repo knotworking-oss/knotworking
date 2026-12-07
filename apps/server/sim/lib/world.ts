@@ -1,19 +1,6 @@
 import { vi } from "vitest";
 import { createDb, migrateDb, seed } from "@knotworking/db";
-import { AssistantHub } from "../../src/assistant-hub";
-import { createApp } from "../../src/app";
-import { createAuth } from "../../src/auth";
-import { createMemoryMailer } from "../../src/mailer";
-import { MemoryStorage } from "../../src/storage";
-import {
-  APP_URL,
-  SETUP_TOKEN,
-  TEST_SECRET,
-  makeApp,
-  signIn,
-  type Res as TestRes,
-  type TestCtx,
-} from "../../src/test-utils";
+import { makeApp, signIn, type TestCtx } from "../../src/test-utils";
 import { Findings } from "./findings";
 
 export const WS = "/v1/workspaces/acme";
@@ -57,38 +44,14 @@ export class World {
       return;
     }
     const handle = createDb(url);
-    await migrateDb(handle);
-    await seed(handle.db);
-    const mailer = createMemoryMailer();
-    const auth = createAuth({ db: handle.db, appUrl: APP_URL, secret: TEST_SECRET, mailer });
-    const storage = new MemoryStorage();
-    const calendar = { db: handle.db, providers: {}, getAccessToken: async () => "unused" };
-    const app = createApp({
-      db: handle.db,
-      auth,
-      mailer,
-      appUrl: APP_URL,
-      calendar: calendar as never,
-      setupToken: SETUP_TOKEN,
-      storage,
-      secret: TEST_SECRET,
-      assistantHub: new AssistantHub(handle.db, { sweepMs: 0 }),
-    } as never);
-    const req = (
-      path: string,
-      init: RequestInit & { json?: unknown; cookie?: string } = {},
-    ): Promise<TestRes> =>
-      app.request(path, {
-        ...init,
-        headers: {
-          "content-type": "application/json",
-          origin: APP_URL,
-          ...(init.cookie ? { cookie: init.cookie } : {}),
-          ...init.headers,
-        },
-        body: init.json === undefined ? init.body : JSON.stringify(init.json),
-      }) as Promise<TestRes>;
-    this.ctx = { handle, mailer, req, calendar, app, storage } as unknown as TestCtx;
+    try {
+      await migrateDb(handle);
+      await seed(handle.db);
+      this.ctx = await makeApp({ seed: false, handle });
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
   }
 
   /** Move the application clock to noon on a simulated day. */

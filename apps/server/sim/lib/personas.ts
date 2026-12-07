@@ -1,6 +1,14 @@
 import type { PersonaSpec } from "./world";
 
-const ops = { items: "read", recipes: "read", stock: "write", production: "write", demand: "read" } as const;
+const ops = {
+  items: "read",
+  recipes: "read",
+  stock: "write",
+  production: "write",
+  demand: "read",
+  haccp: "write",
+  assets: "read",
+} as const;
 
 /** Twenty people at a mid-sized food manufacturer. The first five are the seeded demo accounts. */
 export const PERSONAS: PersonaSpec[] = [
@@ -20,6 +28,7 @@ export const PERSONAS: PersonaSpec[] = [
     role: "member",
     access: {
       items: "write",
+      assets: "read",
       recipes: "manage",
       stock: "manage",
       production: "manage",
@@ -43,6 +52,8 @@ export const PERSONAS: PersonaSpec[] = [
     role: "member",
     access: {
       items: "manage",
+      food_items: "write",
+      assets: "write",
       recipes: "manage",
       stock: "manage",
       production: "write",
@@ -168,6 +179,7 @@ export const PERSONAS: PersonaSpec[] = [
       items: "read",
       stock: "write",
       haccp: "write",
+      assets: "read",
       quality: "write",
       testing: "write",
       production: "read",
@@ -224,6 +236,7 @@ export const PERSONAS: PersonaSpec[] = [
       training: "write",
       site: "write",
       haccp: "read",
+      assets: "read",
       people: "read",
       items: "read",
       recipes: "read",

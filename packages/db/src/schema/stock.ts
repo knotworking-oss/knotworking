@@ -46,6 +46,7 @@ export const stockLocations = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("stock_locations_workspace_id_key").on(t.workspaceId, t.id),
     index("stock_locations_workspace_idx").on(t.workspaceId, t.name),
     uniqueIndex("stock_locations_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
@@ -82,6 +83,7 @@ export const stockLots = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("stock_lots_workspace_id_key").on(t.workspaceId, t.id),
     uniqueIndex("stock_lots_item_code_key")
       .on(t.itemId, sql`lower(${t.lotCode})`)
       .where(sql`${t.deletedAt} is null`),
@@ -130,6 +132,7 @@ export const stockMovements = pgTable(
   // References use the default `no action`: a lot, location or movement that the ledger names can't
   // be hard-deleted, while deleting a whole workspace still cascades through every table.
   (t) => [
+    uniqueIndex("stock_movements_workspace_id_key").on(t.workspaceId, t.id),
     index("stock_movements_workspace_item_idx").on(t.workspaceId, t.itemId),
     index("stock_movements_lot_location_idx").on(t.lotId, t.locationId),
     index("stock_movements_workspace_occurred_idx").on(t.workspaceId, t.occurredAt),

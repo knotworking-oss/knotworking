@@ -184,6 +184,25 @@ describe("supplier invoices: integrity of the match and costing", () => {
       expect(refused.details).toMatchObject({ lineNo: 1, purchaseOrderId: po.id });
       expect((await ok(await get(`/purchasing/invoices/${draft.id}`))).status).toBe("draft");
     });
+
+    it("keeps a billed order from being cancelled out from under its approved invoice", async () => {
+      const malt = await item({ code: "MLT", name: "Malt", type: "ingredient", unit: "kg", standardCost: 2 });
+      const po = await sentOrder([{ itemId: malt, quantity: 10, unit: "kg", unitPrice: 2 }]);
+      // Billed in advance, before anything arrives.
+      const draft = await invoice([
+        { kind: "order", orderLineId: po.lines[0].id, quantity: 10, unitPrice: 2 },
+      ]);
+      await ok(await send("POST", `/purchasing/invoices/${draft.id}/approve`, { reason: "Pro forma" }));
+      const refused = await error(
+        await send("POST", `/purchasing/orders/${po.id}/cancel`, { reason: "Not needed" }),
+        409,
+      );
+      expect(refused.code).toBe("order_invoiced");
+      expect((await ok(await get(`/purchasing/orders/${po.id}`))).status).toBe("sent");
+      // Closing it short is still possible.
+      const closed = await ok(await send("POST", `/purchasing/orders/${po.id}/close`, { reason: "Short" }));
+      expect(closed.status).toBe("closed");
+    });
   });
 
   describe("the match of an approved invoice", () => {

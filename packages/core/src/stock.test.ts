@@ -251,6 +251,14 @@ describe("stock schemas", () => {
   it("refuses a transfer to the same location and a zero adjustment", () => {
     const transfer = { lotId: ID(1), fromLocationId: ID(2), toLocationId: ID(2), quantity: 1, unit: "kg" };
     expect(stockTransferSchema.safeParse(transfer).success).toBe(false);
+    const location = "00000000-0000-7000-8000-00000000000a";
+    expect(
+      stockTransferSchema.safeParse({
+        ...transfer,
+        fromLocationId: location,
+        toLocationId: location.toUpperCase(),
+      }).success,
+    ).toBe(false);
     expect(stockTransferSchema.safeParse({ ...transfer, toLocationId: ID(3) }).success).toBe(true);
     const adjustment = { lotId: ID(1), locationId: ID(2), unit: "kg", reason: "Recount" };
     expect(stockAdjustmentSchema.safeParse({ ...adjustment, quantity: 0 }).success).toBe(false);
@@ -259,8 +267,16 @@ describe("stock schemas", () => {
   });
 
   it("refuses a stocktake that counts the same lot twice at one location", () => {
-    const count = { lotId: ID(1), locationId: ID(2), countedQuantity: 3, unit: "kg" };
+    const count = {
+      lotId: "00000000-0000-7000-8000-00000000000a",
+      locationId: ID(2),
+      countedQuantity: 3,
+      unit: "kg",
+    };
     expect(stocktakeSchema.safeParse({ counts: [count, count] }).success).toBe(false);
+    expect(
+      stocktakeSchema.safeParse({ counts: [count, { ...count, lotId: count.lotId.toUpperCase() }] }).success,
+    ).toBe(false);
     expect(stocktakeSchema.safeParse({ counts: [count, { ...count, locationId: ID(3) }] }).success).toBe(
       true,
     );

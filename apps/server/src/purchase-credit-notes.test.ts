@@ -145,6 +145,7 @@ describe("supplier credit notes and discount lines", () => {
           supplierId: mill,
           invoiceNumber: "INV-1",
           invoiceDate: today,
+          vat: 18,
           lines: [
             { kind: "order", orderLineId: orderLine, quantity: 100, unitPrice: 0.8 },
             { kind: "charge", description: "Carriage", unitPrice: 10 },
@@ -340,6 +341,43 @@ describe("supplier credit notes and discount lines", () => {
       ).toBe("invoice_not_creditable");
       // The approved credits stay on the order line: costing still nets them off.
       expect(await unitCost()).toBeLessThan(0.72);
+    });
+
+    it("still count against the revision, so a correction never frees room to credit the invoice again", async () => {
+      const versions = await ok(await as(ada).get(`/purchasing/invoices?status=approved&q=INV-1`));
+      const current = versions.invoices.find((i: any) => i.invoiceNumber === "INV-1");
+      expect(current.version).toBe(2);
+      const detail = await ok(await as(ada).get(`/purchasing/invoices/${current.id}`));
+      const line = detail.lines.find((l: any) => l.kind === "order").id;
+      const credit = (number: string, unitPrice: number, extra: object = {}) =>
+        as(ada).send("POST", "/purchasing/credit-notes", {
+          invoiceId: current.id,
+          creditNoteNumber: number,
+          creditDate: today,
+          lines: [{ kind: "invoice_line", invoiceLineId: line, reason: "price", quantity: 1, unitPrice }],
+          ...extra,
+        });
+      // Version 1's approved credits (8 + 40 on the line, 10 carriage, 1.60 VAT) carry over: the
+      // 80.00 line has 32.00 left, the 90.00 net 32.00 and the 18.00 VAT 16.40.
+      const line80 = await error(await credit("CN-12", 32.01), 409);
+      expect(line80).toMatchObject({ code: "over_credited", details: { excess: "value" } });
+      const vat = await error(await credit("CN-12", 1, { vat: 16.41 }), 409);
+      expect(vat).toMatchObject({ code: "over_credited", details: { excess: "vat" } });
+      const rest = await ok(await credit("CN-12", 32, { vat: 16.4 }), 201);
+      await ok(await as(ada).send("POST", `/purchasing/credit-notes/${rest.id}/approve`));
+      expect(
+        (
+          await error(
+            await as(ada).send("POST", "/purchasing/credit-notes", {
+              invoiceId: current.id,
+              creditNoteNumber: "CN-13",
+              creditDate: today,
+              lines: [{ kind: "charge", description: "Goodwill", unitPrice: 0.01 }],
+            }),
+            409,
+          )
+        ).code,
+      ).toBe("over_credited");
     });
   });
 });

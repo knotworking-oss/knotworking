@@ -232,9 +232,19 @@ describe("validation", () => {
   });
 
   it("refuses the same lot twice at one location in one consumption", () => {
-    const line = { lotId: ID(1), locationId: ID(2), quantity: 1, unit: "kg" };
+    const line = {
+      lotId: ID(1),
+      locationId: "00000000-0000-7000-8000-00000000000a",
+      quantity: 1,
+      unit: "kg",
+    };
     expect(productionConsumptionSchema.safeParse({ lines: [line] }).success).toBe(true);
     expect(productionConsumptionSchema.safeParse({ lines: [line, line] }).success).toBe(false);
+    expect(
+      productionConsumptionSchema.safeParse({
+        lines: [line, { ...line, locationId: line.locationId.toUpperCase() }],
+      }).success,
+    ).toBe(false);
     expect(productionConsumptionSchema.safeParse({ lines: [] }).success).toBe(false);
   });
 

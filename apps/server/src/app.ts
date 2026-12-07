@@ -1,9 +1,10 @@
 import { DEFAULT_UPLOAD_MAX_BYTES, moduleIds, type ModuleId } from "@knotworking/core";
 import type { Database } from "@knotworking/db";
+import { DrizzleQueryError } from "drizzle-orm";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
-import { logger } from "hono/logger";
+import { routePath } from "hono/route";
 import { AssistantHub } from "./assistant-hub";
 import { deriveAssistantKeyKey } from "./services/assistant-crypto";
 import { createProviderRegistry } from "./services/assistant-providers";
@@ -48,7 +49,6 @@ import { hseRoutes, hseIncidentRoutes } from "./routes/hse";
 import { workforceRoutes } from "./routes/workforce";
 import { biRoutes } from "./routes/bi";
 import { xeroCallbackRoutes } from "./routes/xero";
-import { xeroCallbackPath } from "./accounting/xero-http";
 import type { XeroConnectionService } from "./accounting/xero-connection";
 import { accountingRoutes } from "./routes/accounting";
 import { salesRoutes } from "./routes/sales";
@@ -193,8 +193,12 @@ export function createApp({
   registerNotificationDelivery(db, { mailer, appUrl, activeModules });
 
   if (log) {
-    const logRequest = logger();
-    app.use("*", (c, next) => (c.req.path === xeroCallbackPath ? next() : logRequest(c, next)));
+    app.use("*", async (c, next) => {
+      const startedAt = performance.now();
+      await next();
+      // Public links and OAuth callbacks can put credentials in both the path and query.
+      console.log(c.req.method, routePath(c, -1), c.res.status, Math.round(performance.now() - startedAt));
+    });
   }
   app.use("*", cors({ origin: [appUrl, ...trustedOrigins], credentials: true }));
   app.use("*", async (c, next) => {
@@ -235,7 +239,16 @@ export function createApp({
     if (isPrimaryKeyViolation(err)) {
       return c.json({ error: { code: "id_conflict", message: "An item with this id already exists" } }, 409);
     }
-    console.error(err);
+    if (err instanceof DrizzleQueryError) {
+      const cause = err.cause;
+      const code = cause && "code" in cause ? cause.code : undefined;
+      // Query errors include bind values and their causes can include the offending row.
+      console.error("Database query failed", c.req.method, routePath(c, -1), {
+        sqlState: typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? code : undefined,
+      });
+    } else {
+      console.error(err);
+    }
     return c.json({ error: { code: "internal", message: "Internal server error" } }, 500);
   });
   app.notFound((c) => c.json({ error: { code: "not_found", message: "Route not found" } }, 404));

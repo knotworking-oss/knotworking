@@ -624,7 +624,7 @@ export const productionConsumptionSchema = z.object({
     .min(1)
     .max(100)
     .refine(
-      (list) => new Set(list.map((l) => `${l.lotId}:${l.locationId}`)).size === list.length,
+      (list) => new Set(list.map((l) => `${l.lotId}:${l.locationId}`.toLowerCase())).size === list.length,
       "A lot is listed twice at the same location",
     ),
 });

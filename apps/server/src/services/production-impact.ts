@@ -96,11 +96,11 @@ export async function traceForwardProduction(
 ) {
   const root = await findLot(db, workspaceId, rootLotId);
   if (root.item.workspaceId !== workspaceId) throw notFound("Lot");
-  const lots = new Map([[rootLotId, 0]]);
+  const lots = new Map([[root.lot.id, 0]]);
   const batches = new Map<string, ImpactBatch>();
   const reasons = new Set<ImpactReason>();
   const returnLinks: { id: string; originalLotId: string; lotId: string; lotCode: string }[] = [];
-  let frontier = [rootLotId];
+  let frontier = [root.lot.id];
   let links = 0;
   let bounded = false;
   for (let step = 0; step < depth && frontier.length; step++) {

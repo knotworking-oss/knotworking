@@ -2,6 +2,7 @@ import { z } from "zod";
 import { parseCsv } from "./csv";
 import {
   roundQuantity,
+  STORED_QUANTITY_LIMIT,
   unitCodes,
   unitsForItem,
   type ItemStatus,
@@ -672,6 +673,10 @@ export function resolveDemandEntries(
       }
       if (quantity === 0 && entry.quantity !== 0) {
         fail("quantity", "The quantity is too small to record (below 0.0001 of the base unit)");
+        continue;
+      }
+      if (!(quantity < STORED_QUANTITY_LIMIT)) {
+        fail("quantity", "The quantity is too large to record in the item's base unit");
         continue;
       }
     }

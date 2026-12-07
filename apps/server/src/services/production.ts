@@ -25,6 +25,7 @@ import {
   recordMovementType,
   roundQuantity,
   stockAmount,
+  STORED_QUANTITY_LIMIT,
   type BatchMaterial,
   type PlanningRecipe,
   type ExpiryType,
@@ -326,6 +327,7 @@ function plannedBase(version: VersionRow, output: ItemRow, input: Parameters<typ
     );
   }
   if (!(base > 0)) throw badRequest("The batch is too small to record");
+  if (!(base < STORED_QUANTITY_LIMIT)) throw badRequest("The batch is too large to record in its base unit");
   return base;
 }
 
@@ -1072,6 +1074,7 @@ export async function recordConsumption(
       const day = await workspaceToday(tx, workspaceId);
       const movements: (Omit<typeof stockMovements.$inferInsert, "workspaceId"> & { id: string })[] = [];
       const records: (typeof productionRecords.$inferInsert)[] = [];
+      const consumedLocations = new Set<string>();
       for (const line of input.lines) {
         const { lot, item } = await findLot(tx, workspaceId, line.lotId);
         if (!ingredients.has(item.id)) {
@@ -1096,6 +1099,9 @@ export async function recordConsumption(
           );
         }
         const location = await findLocation(tx, workspaceId, line.locationId);
+        const key = lotLocationKey(lot.id, location.id);
+        if (consumedLocations.has(key)) throw badRequest("A lot is listed twice at the same location");
+        consumedLocations.add(key);
         const quantity = toBase(line.quantity, line.unit, item);
         await assertAvailable(tx, lot.id, location, item, quantity);
         const movementId = newId();
@@ -1777,11 +1783,18 @@ export async function getMaterialRequirements(
  * adjusted. Fully reversed records drop out (their net is zero).
  */
 export async function traceLot(db: Database, workspaceId: string, lotId: string, query: LotTraceQuery) {
+  return db.transaction((tx) => readLotTrace(tx, workspaceId, lotId, query), {
+    isolationLevel: "repeatable read",
+    accessMode: "read only",
+  });
+}
+
+async function readLotTrace(db: Executor, workspaceId: string, lotId: string, query: LotTraceQuery) {
   const { lot, item } = await findLot(db, workspaceId, lotId);
   const movements = await db
     .select({ type: stockMovements.type, quantity: stockMovements.quantity })
     .from(stockMovements)
-    .where(eq(stockMovements.lotId, lotId));
+    .where(and(eq(stockMovements.workspaceId, workspaceId), eq(stockMovements.lotId, lot.id)));
   const balance = lotMassBalance(movements);
 
   type Edge = { batchId: string; lotId: string; total: number };
@@ -1789,7 +1802,7 @@ export async function traceLot(db: Database, workspaceId: string, lotId: string,
   const backward: { depth: number; batchId: string; produced: Edge; inputs: Edge[] }[] = [];
 
   // Forward: lots → batches that consumed them → their output lots.
-  let frontier = [lotId];
+  let frontier = [lot.id];
   const seenForward = new Set<string>();
   for (let depth = 1; depth <= query.depth && frontier.length; depth++) {
     const used = (
@@ -1806,7 +1819,11 @@ export async function traceLot(db: Database, workspaceId: string, lotId: string,
     const batchIds = [...new Set(used.map((e) => e.batchId))];
     const outputs = await netRecords(
       db,
-      and(inArray(productionRecords.batchId, batchIds), eq(productionRecords.kind, "output"))!,
+      and(
+        eq(productionRecords.workspaceId, workspaceId),
+        inArray(productionRecords.batchId, batchIds),
+        eq(productionRecords.kind, "output"),
+      )!,
     );
     for (const e of used) {
       forward.push({
@@ -1821,7 +1838,7 @@ export async function traceLot(db: Database, workspaceId: string, lotId: string,
   }
 
   // Backward: lots → batches that produced them → the lots they consumed.
-  frontier = [lotId];
+  frontier = [lot.id];
   const seenBackward = new Set<string>();
   for (let depth = 1; depth <= query.depth && frontier.length; depth++) {
     const made = (
@@ -1838,7 +1855,11 @@ export async function traceLot(db: Database, workspaceId: string, lotId: string,
     const batchIds = [...new Set(made.map((e) => e.batchId))];
     const inputs = await netRecords(
       db,
-      and(inArray(productionRecords.batchId, batchIds), eq(productionRecords.kind, "consumption"))!,
+      and(
+        eq(productionRecords.workspaceId, workspaceId),
+        inArray(productionRecords.batchId, batchIds),
+        eq(productionRecords.kind, "consumption"),
+      )!,
     );
     for (const e of made) {
       backward.push({
@@ -1864,13 +1885,13 @@ export async function traceLot(db: Database, workspaceId: string, lotId: string,
         .select({ lot: stockLots, supplierName: suppliers.name })
         .from(stockLots)
         .leftJoin(suppliers, eq(suppliers.id, stockLots.supplierId))
-        .where(inArray(stockLots.id, lotIds))
+        .where(and(eq(stockLots.workspaceId, workspaceId), inArray(stockLots.id, lotIds)))
     : [];
   const onHand = lotIds.length
     ? await db
         .select({ lotId: stockMovements.lotId, total: sql<string>`sum(${stockMovements.quantity})` })
         .from(stockMovements)
-        .where(inArray(stockMovements.lotId, lotIds))
+        .where(and(eq(stockMovements.workspaceId, workspaceId), inArray(stockMovements.lotId, lotIds)))
         .groupBy(stockMovements.lotId)
     : [];
   const onHandOf = new Map(onHand.map((r) => [r.lotId, num(r.total)]));
@@ -1913,7 +1934,7 @@ export async function traceLot(db: Database, workspaceId: string, lotId: string,
         .from(productionBatches)
         .innerJoin(recipes, eq(recipes.id, productionBatches.recipeId))
         .innerJoin(recipeVersions, eq(recipeVersions.id, productionBatches.recipeVersionId))
-        .where(inArray(productionBatches.id, batchIds))
+        .where(and(eq(productionBatches.workspaceId, workspaceId), inArray(productionBatches.id, batchIds)))
     : [];
   const batchMap = new Map(
     batchRows.map((r) => [

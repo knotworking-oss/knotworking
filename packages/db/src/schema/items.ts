@@ -59,6 +59,7 @@ export const suppliers = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("suppliers_workspace_id_key").on(t.workspaceId, t.id),
     index("suppliers_workspace_idx").on(t.workspaceId, t.name),
     uniqueIndex("suppliers_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
@@ -92,6 +93,7 @@ export const items = pgTable(
     ...timestamps(),
   },
   (t) => [
+    uniqueIndex("items_workspace_id_key").on(t.workspaceId, t.id),
     uniqueIndex("items_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
       .where(sql`${t.deletedAt} is null`),

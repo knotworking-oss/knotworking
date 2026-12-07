@@ -1423,7 +1423,8 @@ export async function closeOrder(
 
 /**
  * Draft or sent → cancelled, while nothing has been accepted against it (a reversed receipt
- * doesn't count). Once goods have arrived the order is closed instead.
+ * doesn't count) and no approved supplier invoice in force bills it. Once goods have arrived or
+ * been billed the order is closed instead.
  */
 export async function cancelOrder(
   db: Database,
@@ -1448,6 +1449,19 @@ export async function cancelOrder(
         409,
         "has_receipts",
         `Goods have been received against ${current.reference}; close it instead of cancelling`,
+      );
+    }
+    // An approved supplier invoice in force bills it: the commitment was paid for, so it is closed
+    // (a short close) rather than cancelled out from under the invoice.
+    const invoiced = await invoicedLines(
+      tx,
+      lines.map((l) => l.id),
+    );
+    if ([...invoiced.values()].some((i) => i.approvedQuantity > 0)) {
+      throw new ApiError(
+        409,
+        "order_invoiced",
+        `An approved supplier invoice bills ${current.reference}; close it instead of cancelling`,
       );
     }
     const [row] = await tx

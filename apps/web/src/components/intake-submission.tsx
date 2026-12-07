@@ -173,6 +173,10 @@ export function IntakeQuestionInput({ field }: { field: Question }) {
           <option value="yes">Yes</option>
           <option value="no">No</option>
         </select>
+      ) : field.target === "requesterEmail" ? (
+        <input {...props} type="email" maxLength={254} autoComplete="email" />
+      ) : field.target === "requesterName" ? (
+        <input {...props} type="text" maxLength={200} autoComplete="name" />
       ) : (
         <input
           {...props}

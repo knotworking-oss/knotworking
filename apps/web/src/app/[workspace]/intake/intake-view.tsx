@@ -27,6 +27,10 @@ const builtins = [
   { id: "startDate", name: "Start date" },
   { id: "dueDate", name: "Due date" },
 ];
+const requesterTargets = [
+  { id: "requesterEmail", name: "Requester email" },
+  { id: "requesterName", name: "Requester name" },
+];
 const openTypes = ["backlog", "unstarted", "started"];
 
 export function IntakeView({
@@ -308,7 +312,7 @@ function FormEditor({
   definitions: Definitions;
   close: () => void;
 }) {
-  const { idx, slug } = useWorkspace();
+  const { idx, slug, can } = useWorkspace();
   const router = useRouter();
   const config = form?.configuration;
   const [baseRevision] = useState(config?.revision);
@@ -346,6 +350,8 @@ function FormEditor({
   const states = idx.boot.workflowStates.filter((state) => state.teamId === draft.teamId);
   const targets = [
     ...builtins,
+    // Requester fields open service desk tickets with someone to reply to.
+    ...(can("service_desk") ? requesterTargets : []),
     ...definitions.filter(
       (field) =>
         field.target === "task" &&

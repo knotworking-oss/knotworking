@@ -32,6 +32,12 @@ describe("module read-model invalidation", () => {
     expect(shouldRefreshModulePage("/acme/stock/lots/one", change("despatch"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/despatch/new", change("production_reservation"))).toBe(true);
   });
+  it("refreshes the service desk when tickets, queues or their tasks change", () => {
+    expect(shouldRefreshModulePage("/acme/service-desk", change("service_desk_ticket"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/service-desk", change("service_desk_queue"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/service-desk", change("task"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/service-desk", change("stock_lot"))).toBe(false);
+  });
   it("refreshes a module's views when a soft dependency (`enhancedBy`) changes", () => {
     expect(shouldRefreshModulePage("/acme/haccp/deviations", change("production_batch"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/quality/complaints", change("stock_lot"))).toBe(true);

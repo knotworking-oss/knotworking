@@ -15,6 +15,7 @@ import { Backlinks } from "@/components/backlinks";
 import { PageHeader } from "@/components/page-header";
 import { TaskAttachments } from "@/components/task-attachments";
 import { TaskActivity } from "@/components/task-activity";
+import { ServiceDeskTicket } from "@/components/service-desk-ticket";
 import { TaskComments } from "@/components/task-comments";
 import { TaskFollowing } from "@/components/task-following";
 import { TaskLinks } from "@/components/task-links";
@@ -68,6 +69,7 @@ export default async function TaskPage({ params }: Props) {
     ? (idx.tasks.get(task.parentId) ?? context?.tasks.find((i) => i.id === task.parentId))
     : undefined;
   const initial: TaskSummary = summary;
+  const serviceDesk = boot.modules.some((m) => m.id === "service_desk" && m.access !== "none");
 
   return (
     <>
@@ -119,6 +121,9 @@ export default async function TaskPage({ params }: Props) {
               <TaskProperties initial={initial} stacked />
             </section>
             <TaskDescription key={task.id} taskId={task.id} initial={description} />
+            {serviceDesk && (
+              <ServiceDeskTicket key={`ticket:${task.id}`} taskId={task.id} teamId={task.teamId} />
+            )}
             <CustomFieldValues key={`fields:${task.id}`} target="task" id={task.id} />
             <Subtasks key={task.id} initial={initial} initialChildren={children} />
             <TaskDependencies key={task.id} initial={initial} context={context} />

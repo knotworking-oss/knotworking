@@ -19,6 +19,7 @@ import {
   FileText,
   FlaskConical,
   FolderKanban,
+  Headset,
   Funnel,
   GraduationCap,
   IdCard,
@@ -169,6 +170,15 @@ export const navAreas: readonly NavArea[] = [
     group: "Work",
     visible: (access) => access.can("intake") && access.can("tasks"),
     sections: [{ items: [{ label: "Intake", path: "intake", icon: Funnel }] }],
+  },
+  {
+    id: "service_desk",
+    label: "Service desk",
+    description: "Tickets, response targets and requester replies",
+    icon: Headset,
+    group: "Work",
+    visible: (access) => access.can("service_desk") && access.can("tasks"),
+    sections: [{ items: [{ label: "Service desk", path: "service-desk", icon: Headset }] }],
   },
   {
     id: "roadmap",

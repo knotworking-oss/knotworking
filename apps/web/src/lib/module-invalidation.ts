@@ -39,6 +39,7 @@ export function affectedModules(changes: readonly SyncChange[]): Set<ModuleId> {
 
 const pages: Record<string, ModuleId> = {
   intake: "intake",
+  "service-desk": "service_desk",
   items: "items",
   recipes: "recipes",
   stock: "stock",

@@ -1,6 +1,7 @@
 "use client";
 
 import { IntakeQuestionInput } from "@/components/intake-submission";
+import { TargetBadge, TargetsEditor } from "@/components/service-desk";
 
 import {
   assetKinds,
@@ -43,6 +44,7 @@ import {
   type Priority,
   localIsoDate,
   type TagColorName,
+  defaultServiceDeskTargets,
 } from "@knotworking/core";
 import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
 import { Badge } from "@knotworking/ui/components/badge";
@@ -306,6 +308,7 @@ const sections = [
   ["display", "Badges & avatars"],
   ["sales", "Sales documents"],
   ["hse", "HSE attention"],
+  ["service-desk", "Service desk"],
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
@@ -663,6 +666,30 @@ export function Showcase() {
                   </p>
                   <p className="text-sm text-muted-foreground">The light above the visitor desk flickers.</p>
                 </div>
+              </div>
+            </Demo>
+          </Section>
+
+          <Section
+            id="service-desk"
+            title="Service desk"
+            description="Ticket targets say their state in words; queues set targets per priority in hours."
+          >
+            <Demo>
+              <div className="grid gap-4 md:grid-cols-2">
+                <div className="flex flex-wrap content-start gap-1.5">
+                  <TargetBadge
+                    label="First response"
+                    clock={{ dueAt: new Date(Date.now() + 5 * 3_600_000).toISOString(), state: "on_track" }}
+                  />
+                  <TargetBadge
+                    label="Resolution"
+                    clock={{ dueAt: new Date(Date.now() + 40 * 60_000).toISOString(), state: "at_risk" }}
+                  />
+                  <TargetBadge label="First response" clock={{ dueAt: null, state: "met" }} />
+                  <TargetBadge label="Resolution" clock={{ dueAt: null, state: "breached" }} />
+                </div>
+                <TargetsEditor value={defaultServiceDeskTargets} onChange={() => {}} />
               </div>
             </Demo>
           </Section>

@@ -295,6 +295,19 @@ describe("service desk", () => {
       .where(eq(serviceDeskMessages.id, queued!.id));
     expect(after!.emailState).toBe("skipped");
     expect(ctx.mailer.sent.some((m) => m.text.includes("Queued for the first requester"))).toBe(false);
+
+    // A reply written for another requester is refused rather than sent to the current one.
+    const stale = await call(`/service-desk/tickets/${taskId}/replies`, "POST", {
+      body: "Written for the second requester",
+      expectedRequesterEmail: "second@example.com",
+    });
+    expect(stale.status).toBe(409);
+    expect((await stale.json()).error.code).toBe("requester_changed");
+    const current = await call(`/service-desk/tickets/${taskId}/replies`, "POST", {
+      body: "Written for the first requester",
+      expectedRequesterEmail: "first@example.com",
+    });
+    expect(current.status, await current.clone().text()).toBe(201);
   });
 
   it("notifies missed targets once and stops counting resolved tickets", async () => {

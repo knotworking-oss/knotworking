@@ -6,16 +6,16 @@ The goal is to make the planner feel like Linear for fast issue work and like As
 
 ## 1. Where we are
 
-| Area | Today |
-| --- | --- |
-| Tasks | Team-scoped; title, rich description, one assignee, priority 0–4, estimate, start and due date, labels, parent/subtasks, manual sort key. No numeric identifiers: migration `0004` removed `ENG-42` on purpose, tasks are addressed by ID. |
-| Workflow | Per-team workflow states in five fixed categories (`backlog`, `unstarted`, `started`, `completed`, `canceled`). Started/completed/canceled timestamps follow the category. |
-| Dependencies | `task_relations`: "blocks / blocked by" only, cycle-checked, in the bootstrap and the sync log. |
-| Projects | Name, description, icon, colour, status, health, lead, start and target date, several teams. Templates (onboarding, client kickoff, and module-aware steps). No milestones, updates, members or custom data. |
-| Views | List, Board, and a project Timeline (Gantt with drag rescheduling). A "Display" menu holds ordering only, kept in the URL. My tasks. No saved views, no filters UI beyond team/project/assignee, no grouping choice, no calendar view, no bulk edit. |
-| Collaboration | Threaded comments with mentions, attachments, `task_assigned` / `task_status_changed` / `task_commented` notifications. No followers, no activity history on a task. |
-| Time | Timers, manual entries, estimate vs logged, time reports (module `time`). |
-| Platform hooks | MCP task and project tools, task search, BI `tasks` dataset, task descriptions that link module records. |
+| Area             | Today                                                                                                                                                                                                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tasks            | Team-scoped; title, rich description, one assignee, priority 0–4, estimate, start and due date, labels, parent/subtasks, manual sort key. No numeric identifiers: migration `0004` removed `ENG-42` on purpose, tasks are addressed by ID.                                                |
+| Workflow         | Per-team workflow states in five fixed categories (`backlog`, `unstarted`, `started`, `completed`, `canceled`). Started/completed/canceled timestamps follow the category.                                                                                                                |
+| Dependencies     | `task_relations`: "blocks / blocked by" only, cycle-checked, in the bootstrap and the sync log.                                                                                                                                                                                           |
+| Projects         | Name, description, icon, colour, status, health, lead, start and target date, several teams. Templates (onboarding, client kickoff, and module-aware steps). No milestones, updates, members or custom data.                                                                              |
+| Views            | List, Board, and a project Timeline (Gantt with drag rescheduling). A "Display" menu holds ordering only, kept in the URL. My tasks. No saved views, no filters UI beyond team/project/assignee, no grouping choice, no calendar view, no bulk edit.                                      |
+| Collaboration    | Threaded comments with mentions, attachments, `task_assigned` / `task_status_changed` / `task_commented` notifications. No followers, no activity history on a task.                                                                                                                      |
+| Time             | Timers, manual entries, estimate vs logged, time reports (module `time`).                                                                                                                                                                                                                 |
+| Platform hooks   | MCP task and project tools, task search, BI `tasks` dataset, task descriptions that link module records.                                                                                                                                                                                  |
 | Missing entirely | Custom fields, saved views and filters, cycles/sprints, milestones, project updates, initiatives/roadmap, recurring tasks, automation rules, webhooks, intake forms and triage, multiple assignees/followers, task activity log, duplicate/related relations, bulk edit, workload, goals. |
 
 Two properties of the current design shape every phase below:
@@ -27,33 +27,33 @@ Two properties of the current design shape every phase below:
 
 Priority: **A** = needed to be credible against either tool, **B** = strong differentiator, **C** = later.
 
-| Capability | Linear | Asana | Us | Priority | Phase |
-| --- | --- | --- | --- | --- | --- |
-| Saved views with filters, grouping, sub-grouping, display properties | yes | yes (saved searches, custom views) | no | A | 1 |
-| Filter query shared by UI, API, MCP and automations | yes | yes | no | A | 0/1 |
-| Calendar view of tasks | yes | yes | no | A | 1 |
-| Bulk select and edit, multi-select keyboard | yes | yes | no | A | 1 |
-| Task activity history (who changed what) | yes | yes | no | A | 0 |
-| Followers / subscribers | yes | yes (collaborators) | no | A | 1 |
-| Sub-task rollup (progress, dates) | yes | yes | no | A | 1 |
-| Custom fields (task and project) | limited | yes, core | no | A | 2 |
-| Milestones inside a project | yes | yes | no | A | 2 |
-| Project updates (status posts with health) | yes | yes (status updates) | health field only | A | 2 |
-| Relation types: related, duplicate | yes | yes | blocks only | B | 2 |
-| Sections within a project (Asana-style lists) | no | yes | no | B | 2 |
-| Cycles / sprints, capacity, rollover, burndown | yes | partial | no | B | 3 |
-| Estimates in points or t-shirt sizes | yes | yes (custom field) | minutes only | B | 3 |
-| Initiatives / portfolios and a roadmap | yes | yes (portfolios) | no | B | 4 |
-| Workload view (assigned vs capacity) | no | yes | no | B | 4 |
-| Goals linked to projects | partial | yes | `governance` objectives exist, unlinked | C | 4 |
-| Recurring tasks | no | yes | no | A | 5 |
-| Automation rules (trigger, condition, action) | yes (workflows) | yes (rules) | no | B | 5 |
-| Outgoing webhooks | yes | yes | no | B | 5 |
-| Intake forms and triage queue | yes (triage, Asks) | yes (forms) | no | B | 5 |
-| Email-in to create a task | yes | yes | no | C | 5 |
-| Task, cycle and throughput analytics | yes (Insights) | yes (reporting) | BI `tasks` dataset (counts only) | B | 6 |
-| Task and project templates beyond project-from-template | yes | yes | project templates only | C | 5 |
-| Real-time co-editing of descriptions | yes | yes | no, by design | skip | none |
+| Capability                                                           | Linear             | Asana                              | Us                                      | Priority | Phase |
+| -------------------------------------------------------------------- | ------------------ | ---------------------------------- | --------------------------------------- | -------- | ----- |
+| Saved views with filters, grouping, sub-grouping, display properties | yes                | yes (saved searches, custom views) | no                                      | A        | 1     |
+| Filter query shared by UI, API, MCP and automations                  | yes                | yes                                | no                                      | A        | 0/1   |
+| Calendar view of tasks                                               | yes                | yes                                | no                                      | A        | 1     |
+| Bulk select and edit, multi-select keyboard                          | yes                | yes                                | no                                      | A        | 1     |
+| Task activity history (who changed what)                             | yes                | yes                                | no                                      | A        | 0     |
+| Followers / subscribers                                              | yes                | yes (collaborators)                | no                                      | A        | 1     |
+| Sub-task rollup (progress, dates)                                    | yes                | yes                                | no                                      | A        | 1     |
+| Custom fields (task and project)                                     | limited            | yes, core                          | no                                      | A        | 2     |
+| Milestones inside a project                                          | yes                | yes                                | no                                      | A        | 2     |
+| Project updates (status posts with health)                           | yes                | yes (status updates)               | health field only                       | A        | 2     |
+| Relation types: related, duplicate                                   | yes                | yes                                | blocks only                             | B        | 2     |
+| Sections within a project (Asana-style lists)                        | no                 | yes                                | no                                      | B        | 2     |
+| Cycles / sprints, capacity, rollover, burndown                       | yes                | partial                            | no                                      | B        | 3     |
+| Estimates in points or t-shirt sizes                                 | yes                | yes (custom field)                 | minutes only                            | B        | 3     |
+| Initiatives / portfolios and a roadmap                               | yes                | yes (portfolios)                   | no                                      | B        | 4     |
+| Workload view (assigned vs capacity)                                 | no                 | yes                                | no                                      | B        | 4     |
+| Goals linked to projects                                             | partial            | yes                                | `governance` objectives exist, unlinked | C        | 4     |
+| Recurring tasks                                                      | no                 | yes                                | no                                      | A        | 5     |
+| Automation rules (trigger, condition, action)                        | yes (workflows)    | yes (rules)                        | no                                      | B        | 5     |
+| Outgoing webhooks                                                    | yes                | yes                                | no                                      | B        | 5     |
+| Intake forms and triage queue                                        | yes (triage, Asks) | yes (forms)                        | no                                      | B        | 5     |
+| Email-in to create a task                                            | yes                | yes                                | no                                      | C        | 5     |
+| Task, cycle and throughput analytics                                 | yes (Insights)     | yes (reporting)                    | BI `tasks` dataset (counts only)        | B        | 6     |
+| Task and project templates beyond project-from-template              | yes                | yes                                | project templates only                  | C        | 5     |
+| Real-time co-editing of descriptions                                 | yes                | yes                                | no, by design                           | skip     | none  |
 
 Out of scope on purpose: real-time cursor co-editing (see [data-model.md](../data-model.md) on documents), Git-provider integrations and a public app marketplace. Webhooks plus the existing API tokens and MCP cover integrations.
 
@@ -61,8 +61,8 @@ Out of scope on purpose: real-time cursor co-editing (see [data-model.md](../dat
 
 - **Keep one task model.** Every new feature hangs off `tasks` and `projects` as additive tables or nullable columns. Nothing forks the task into a second shape.
 - **Modular at two levels.**
-  - *Module level* (environment and per-member access, the existing mechanism): heavy, separable capabilities become their own modules that depend on `tasks`.
-  - *Team level* (new, small): feature switches on the team, the way Linear scopes cycles, triage and estimates per team, so a support team can turn on triage and a platform team can turn on cycles without anyone else seeing the extra UI.
+  - _Module level_ (environment and per-member access, the existing mechanism): heavy, separable capabilities become their own modules that depend on `tasks`.
+  - _Team level_ (new, small): feature switches on the team, the way Linear scopes cycles, triage and estimates per team, so a support team can turn on triage and a platform team can turn on cycles without anyone else seeing the extra UI.
 - **Core stays small.** Anything that every task view needs (saved views, custom fields, activity, followers, milestones) is part of `tasks`. Anything a team can reasonably live without (cycles, roadmap, automation, intake) is a module.
 - **One filter language.** A single serialisable filter expression in `@knotworking/core`, used by saved views, the list endpoint, MCP, automations, webhooks and BI. No feature grows its own ad hoc filter.
 - **Every write goes through the contract.** Transaction, `recordChanges`, route rule in `modules/routes.ts`, classification in `route-classification.test.ts`, token action or `forbidTokens`, MCP tool with a fake, docs. Dates use the workspace time zone helpers.
@@ -70,14 +70,14 @@ Out of scope on purpose: real-time cursor co-editing (see [data-model.md](../dat
 
 ## 4. Module layout
 
-| Module | Id | Depends on | Holds | Default access |
-| --- | --- | --- | --- | --- |
-| Tasks (extended) | `tasks` | | Existing content plus: activity log, saved views, custom fields, followers, milestones, sections, project updates, extra relation types | unchanged |
-| Time | `time` | `tasks` | Unchanged; later also reads cycles for capacity | unchanged |
-| Cycles | `cycles` | `tasks` | Cycles per team, capacity, rollover, burndown, point estimates | role default, like Tasks |
-| Roadmap | `roadmap` | `tasks` | Initiatives, project ordering on a roadmap, workload view, goal links (enhanced by `governance`) | role default |
-| Automation | `automation` | `tasks` | Recurring tasks, rules, webhooks, run history | `manage` to author, `read` to see runs |
-| Intake | `intake` | `tasks` | Forms, triage queue, email-in | role default |
+| Module           | Id           | Depends on | Holds                                                                                                                                   | Default access                         |
+| ---------------- | ------------ | ---------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| Tasks (extended) | `tasks`      |            | Existing content plus: activity log, saved views, custom fields, followers, milestones, sections, project updates, extra relation types | unchanged                              |
+| Time             | `time`       | `tasks`    | Unchanged; later also reads cycles for capacity                                                                                         | unchanged                              |
+| Cycles           | `cycles`     | `tasks`    | Cycles per team, capacity, rollover, burndown, point estimates                                                                          | role default, like Tasks               |
+| Roadmap          | `roadmap`    | `tasks`    | Initiatives, project ordering on a roadmap, workload view, goal links (enhanced by `governance`)                                        | role default                           |
+| Automation       | `automation` | `tasks`    | Recurring tasks, rules, webhooks, run history                                                                                           | `manage` to author, `read` to see runs |
+| Intake           | `intake`     | `tasks`    | Forms, triage queue, email-in                                                                                                           | role default                           |
 
 Why these boundaries:
 
@@ -200,16 +200,16 @@ Start with Phase 0. Phases 1 and 2 can proceed in parallel on separate branches.
 
 Phases 1 and 2 collide in one place, the filter builder, which needs custom fields. Ship the filter builder in Phase 1 for system fields and extend it in Phase 2 by adding field types to the Phase 0 expression, which is why the expression is versioned and defined once.
 
-| Risk | Mitigation |
-| --- | --- |
+| Risk                                                              | Mitigation                                                                                                                                                                                                   |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Bootstrap windowing breaks views that assume every task is loaded | Phase 0 audit list, a `closedWindow` flag in the store, tests that run the views against a windowed store, and a load test with a large seeded workspace using the existing `apps/server/sim` scale harness. |
-| Client and server filter evaluators drift | One definition, shared fixture tests, run in CI for both. |
-| Automation loops and runaway rules | Loop guard, caps, dry run, per-rule disable on repeated failure, run history visible to admins. |
-| Webhooks as an SSRF and exfiltration path | Block private ranges by default, signed payloads, admin only, deliveries logged with response status only (no response bodies). |
-| Public intake forms attract spam | Rate limit, honeypot and optional captcha hook, review-before-create option, `source: form` on the task. |
-| Custom fields bloating the sync payload | Definitions only in the bootstrap, values windowed with the tasks they belong to, a size threshold that moves values to the query endpoint. |
-| Scope creep toward a full Asana clone | Each phase has exit criteria and a "not in this phase" list; decision 6 sets the ceiling. |
-| Migration ordering on parallel branches | Follow the contract: schema edits only on branches, one generated migration per phase at integration. |
+| Client and server filter evaluators drift                         | One definition, shared fixture tests, run in CI for both.                                                                                                                                                    |
+| Automation loops and runaway rules                                | Loop guard, caps, dry run, per-rule disable on repeated failure, run history visible to admins.                                                                                                              |
+| Webhooks as an SSRF and exfiltration path                         | Block private ranges by default, signed payloads, admin only, deliveries logged with response status only (no response bodies).                                                                              |
+| Public intake forms attract spam                                  | Rate limit, honeypot and optional captcha hook, review-before-create option, `source: form` on the task.                                                                                                     |
+| Custom fields bloating the sync payload                           | Definitions only in the bootstrap, values windowed with the tasks they belong to, a size threshold that moves values to the query endpoint.                                                                  |
+| Scope creep toward a full Asana clone                             | Each phase has exit criteria and a "not in this phase" list; decision 6 sets the ceiling.                                                                                                                    |
+| Migration ordering on parallel branches                           | Follow the contract: schema edits only on branches, one generated migration per phase at integration.                                                                                                        |
 
 Working budget for parallel work follows the machine's limits: no more than three agents at a time and `vitest --maxWorkers=2`.
 

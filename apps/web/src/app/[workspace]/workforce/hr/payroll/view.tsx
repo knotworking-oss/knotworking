@@ -199,8 +199,8 @@ export function PayrollRuns({ slug, today }: { slug: string; today: string }) {
         <h2 className="font-medium">Prepare a payroll run</h2>
         <p className="text-sm text-muted-foreground">
           A run freezes the period&apos;s paid hours from Attendance and absence days from Private HR records.
-          Someone else approves it, and payroll files are built from the approved run. Knotworking doesn&apos;t
-          calculate pay.
+          Someone else approves it, and payroll files are built from the approved run. Knotworking
+          doesn&apos;t calculate pay.
         </p>
         <form onSubmit={prepare} className="grid gap-3 sm:grid-cols-4">
           <Field>

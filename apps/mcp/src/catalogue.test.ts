@@ -132,6 +132,19 @@ describe("list_modules and describe_module", () => {
     const enabled = (await raw(on, "describe_module", { module: "stock" })).data;
     expect(enabled.tools.map((t: { name: string }) => t.name)).toContain("record_stock_waste");
 
+    // A tool that emails someone outside the workspace says so in its description.
+    const replies = await session({ enable: ["service_desk.reply"] });
+    const desk = (await raw(replies, "describe_module", { module: "service_desk" })).data;
+    expect(desk.tools.find((t: { name: string }) => t.name === "reply_to_service_desk_ticket")).toMatchObject(
+      {
+        readOnly: false,
+        openWorld: true,
+      },
+    );
+    expect(enabled.tools.find((t: { name: string }) => t.name === "record_stock_waste")).not.toHaveProperty(
+      "openWorld",
+    );
+
     const read = await session({ readOnly: true });
     const items = (await raw(read, "describe_module", { module: "items" })).data;
     expect(items.tools.every((t: { readOnly: boolean }) => t.readOnly)).toBe(true);

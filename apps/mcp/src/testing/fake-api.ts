@@ -69,6 +69,7 @@ import { mountFakeCosting } from "./fake-costing";
 import { mountFakeMaintenance } from "./fake-maintenance";
 import { mountFakeAutomation } from "./fake-automation";
 import { mountFakeRoadmap } from "./fake-roadmap";
+import { mountFakeServiceDesk } from "./fake-service-desk";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
 import { mountFakeSite } from "./fake-site";
@@ -388,6 +389,7 @@ export function createFakeApi() {
     npd: "manage",
     defence: "manage",
     governance: "manage",
+    service_desk: "manage",
   };
   /**
    * The token actions an owner or admin has enabled (Settings -> API access). Tests edit this set; the
@@ -405,6 +407,7 @@ export function createFakeApi() {
     ["post", "/stock/adjustments", "stock.adjust"],
     ["post", "/stock/stocktakes", "stock.stocktake"],
     ["post", "/production/batches/:id/cancel", "production.cancel"],
+    ["post", "/service-desk/tickets/:taskId/replies", "service_desk.reply"],
   ];
   for (const [method, path, action] of gated) {
     app[method as "post"](`${ws}${path}`, async (c, next) => {
@@ -1232,6 +1235,7 @@ export function createFakeApi() {
     }),
   );
   mountFakeRoadmap(app, ws);
+  const serviceDesk = mountFakeServiceDesk(app, ws);
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
   const siteModule = mountFakeSite(app, ws, assetsModule, maintenanceModule);
@@ -1279,6 +1283,7 @@ export function createFakeApi() {
     moduleAccess,
     tokenActions,
     tokenActionsDenied,
+    serviceDesk,
     itemsModule,
     recipesModule,
     specificationsModule,

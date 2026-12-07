@@ -51,6 +51,7 @@ import { registerSiteTools } from "./tools/site";
 import { registerSopTools } from "./tools/sops";
 import { registerStockTools } from "./tools/stock";
 import { registerIntakeTools } from "./tools/intake";
+import { registerServiceDeskTools } from "./tools/service-desk";
 import { registerTaskTools } from "./tools/tasks";
 import { registerCycleTools } from "./tools/cycles";
 import { registerTimeTools } from "./tools/time";
@@ -410,6 +411,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   const workspaceTools = { define, slugOf, workspaceParam, load, modelFor, meId };
   registerTaskTools(workspaceTools);
   registerIntakeTools(workspaceTools);
+  registerServiceDeskTools(workspaceTools);
   registerCycleTools(workspaceTools);
   registerAutomationTools(workspaceTools);
   registerRoadmapTools(workspaceTools);
@@ -560,7 +562,8 @@ function registerCatalogueTools(
       // Read-only connections only have read tools in their catalogue.
       annotations: readOnly
         ? READ
-        : { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
+        : // Some module tools send email outside the workspace (describe_module marks them openWorld).
+          { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
     handle(async ({ name, args }) => catalogue.run(name, args ?? {})),
   );

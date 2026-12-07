@@ -86,8 +86,8 @@ external email.
 2. **Web:** the Service desk page (queues and target editor, ticket list with target badges), a
    ticket panel on the task page (requester, targets, public conversation, reply box), the public
    status page, sidebar entry and `/design` showcase.
-3. **MCP:** a read-only `service_desk_tickets` resource and a `reply_to_ticket` tool behind the
-   token action.
+3. **MCP:** read-only `service_desk_queues` and `service_desk_tickets` resources and a
+   `reply_to_service_desk_ticket` tool behind the token action.
 
 ## Not in the first release
 

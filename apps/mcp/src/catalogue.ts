@@ -225,6 +225,8 @@ export class Catalogue {
           title: e.title,
           description: e.description,
           readOnly: e.annotations.readOnlyHint === true,
+          // Reaches outside the workspace (e.g. emails someone): say so before running it.
+          ...(e.annotations.openWorldHint === true ? { openWorld: true } : {}),
           input: jsonSchemaOf(e.input, compact),
         })),
     };

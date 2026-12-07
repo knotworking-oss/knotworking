@@ -55,6 +55,7 @@ import { reservationChange, releaseExpiredReservations } from "./reservations-co
 import { findReservedLotProblems, reservedLotDrafts } from "./reservation-alerts";
 import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
+import { serviceDeskBreaches } from "./service-desk";
 import { getSiteDue } from "./site";
 import { workspaceTimeZone } from "./time-zone";
 import { getActiveWorkspaceModules } from "./workspace-modules";
@@ -119,6 +120,7 @@ const SWEPT_MODULES = [
   "attendance",
   "production",
   "crm",
+  "service_desk",
 ] as const satisfies readonly ModuleId[];
 
 /**
@@ -220,6 +222,7 @@ async function sweepWorkspace(
     if (active.has("attendance")) await sweepAttendance(ctx);
     if (active.has("production")) await sweepProduction(ctx);
     if (active.has("crm")) await sweepCrm(ctx);
+    if (active.has("service_desk")) await sweepServiceDesk(ctx);
 
     const created = await insertNotifications(
       tx,
@@ -503,6 +506,27 @@ async function sweepCrm(ctx: Ctx) {
         dueState: item.dueOn < ctx.today ? "overdue" : "due",
       },
       dedupeKey: crmFollowUpDedupeKey(item.id, item.dueOn),
+    });
+  }
+}
+
+/**
+ * Open tickets past a first-response or resolution target: the assignee hears about it, or the
+ * queue's managers when nobody is assigned. Once per ticket, target and due time. There is no
+ * look-back: only open tickets qualify, and the first sweep of the module emails nothing.
+ */
+async function sweepServiceDesk(ctx: Ctx) {
+  const handles = (id: string) =>
+    hasModuleLevel(ctx.access.get(id)?.service_desk, "read") &&
+    hasModuleLevel(ctx.access.get(id)?.tasks, "read");
+  const managers = audience(ctx.access, "service_desk", "manage").filter(handles);
+  for (const breach of await serviceDeskBreaches(ctx.db, ctx.workspaceId, ctx.now)) {
+    const recipients = breach.assigneeId && handles(breach.assigneeId) ? [breach.assigneeId] : managers;
+    push(ctx, recipients, {
+      type: "service_desk_sla_breached",
+      module: "service_desk",
+      data: { taskTitle: breach.title, subjectId: breach.taskId, serviceTarget: breach.target },
+      dedupeKey: `service-desk:${breach.taskId}:${breach.target}:${breach.dueAt}`,
     });
   }
 }

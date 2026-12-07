@@ -5,10 +5,12 @@ import {
   customFieldValueSchemas,
   hasModuleLevel,
   newId,
+  serviceDeskEmailSchema,
   taskCreateSchema,
   textToDoc,
   type CustomFieldValue,
   type IntakeDecision,
+  type IntakeEmailInput,
   type IntakeFormInput,
   type IntakeSubmitInput,
   type ModuleId,
@@ -42,6 +44,7 @@ import {
 import { createTaskLink } from "./task-links";
 import { createTask, updateTask } from "./tasks";
 import { queueAutomationEvent, withAutomationScope } from "./automation-events";
+import { openTicketForSubmission } from "./service-desk";
 
 type Form = typeof intakeForms.$inferSelect;
 type Field = IntakeFormInput["fields"][number];
@@ -57,6 +60,7 @@ const standardTypes = {
   dueDate: "date",
   estimateMinutes: "number",
 } as const;
+const requesterTypes = { requesterEmail: "text", requesterName: "text" } as const;
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const invalidRoute = () =>
   badRequest("Choose an active team, its triage and acceptance states, and a project linked to that team");
@@ -114,7 +118,9 @@ async function validateTarget(db: Executor, workspaceId: string, form: IntakeFor
 }
 
 async function describeFields(db: Executor, workspaceId: string, form: IntakeFormInput) {
-  const definitions = form.fields.every(({ target }) => Object.hasOwn(standardTypes, target))
+  const definitions = form.fields.every(
+    ({ target }) => Object.hasOwn(standardTypes, target) || Object.hasOwn(requesterTypes, target),
+  )
     ? []
     : await db
         .select()
@@ -128,7 +134,9 @@ async function describeFields(db: Executor, workspaceId: string, form: IntakeFor
         );
   return form.fields.map((field) => {
     const standard = standardTypes[field.target as keyof typeof standardTypes];
-    if (standard) return { ...field, type: standard, options: [], custom: false };
+    if (standard) return { ...field, type: standard, options: [], custom: false, requester: false };
+    const requester = requesterTypes[field.target as keyof typeof requesterTypes];
+    if (requester) return { ...field, type: requester, options: [], custom: false, requester: true };
     const definition = definitions.find(
       (def) =>
         def.id === field.target &&
@@ -137,7 +145,7 @@ async function describeFields(db: Executor, workspaceId: string, form: IntakeFor
     );
     if (!definition || definition.type === "person")
       throw badRequest("Choose a supported task custom field in scope");
-    return { ...field, type: definition.type, options: definition.options, custom: true };
+    return { ...field, type: definition.type, options: definition.options, custom: true, requester: false };
   });
 }
 
@@ -203,7 +211,7 @@ export async function getSubmissionForm(
     return {
       name: form.name,
       revision: form.revision,
-      fields: fields.map(({ custom: _custom, ...field }) => field),
+      fields: fields.map(({ custom: _custom, requester: _requester, ...field }) => field),
     };
   } catch (error) {
     if (channel === "public" && error instanceof ApiError) throw intakeUnavailable();
@@ -254,7 +262,7 @@ export async function saveIntakeForm(
 type Submission =
   | { channel: "member"; actorId: string; workspaceId: string; input: IntakeSubmitInput }
   | { channel: "public"; actorId: null; input: IntakeSubmitInput }
-  | { channel: "email"; actorId: null; input: { messageId: string; subject: string; text: string } };
+  | { channel: "email"; actorId: null; input: IntakeEmailInput };
 
 function missingAnswer(field: Field, answer: unknown) {
   if (answer !== undefined && answer !== "" && !(Array.isArray(answer) && !answer.length)) return false;
@@ -290,7 +298,9 @@ export async function submitIntake(
     const payloadHash = digest(
       JSON.stringify(
         "messageId" in input
-          ? [input.subject, input.text]
+          ? input.from
+            ? [input.subject, input.text, input.from.address, input.from.name ?? ""]
+            : [input.subject, input.text]
           : Object.entries(input.answers).sort(([a], [b]) => a.localeCompare(b)),
       ),
     );
@@ -332,6 +342,13 @@ export async function submitIntake(
         ? {
             title: input.subject,
             ...(fields.some((f) => f.target === "description") ? { description: input.text } : {}),
+            // A verified sender answers the form's requester fields.
+            ...(input.from && fields.some((f) => f.target === "requesterEmail")
+              ? { requesterEmail: input.from.address }
+              : {}),
+            ...(input.from?.name && fields.some((f) => f.target === "requesterName")
+              ? { requesterName: input.from.name }
+              : {}),
           }
         : input.answers;
     if (Object.keys(answers).some((key) => !fields.some((field) => key === field.target))) {
@@ -339,11 +356,27 @@ export async function submitIntake(
     }
     const taskFields: Record<string, unknown> = {};
     const custom = new Map<string, CustomFieldValue>();
+    const requester: { email: string | null; name: string | null } =
+      "messageId" in input && input.from
+        ? {
+            email: input.from.address,
+            name: cleanIntakeText(input.from.name ?? "").replace(/\s+/g, " ") || null,
+          }
+        : { email: null, name: null };
     for (const field of fields) {
       const raw = answers[field.target];
       const answer = typeof raw === "string" ? cleanIntakeText(raw) : raw;
       if (missingAnswer(field, answer)) continue;
-      if (field.custom) {
+      if (field.requester) {
+        if (typeof answer !== "string") throw badRequest(`Enter a valid value for ${field.label}`);
+        if (field.target === "requesterEmail") {
+          const email = serviceDeskEmailSchema.safeParse(answer);
+          if (!email.success) throw badRequest(`Enter a valid email address for ${field.label}`);
+          requester.email = email.data;
+        } else {
+          requester.name = answer.replace(/\s+/g, " ").slice(0, 200);
+        }
+      } else if (field.custom) {
         const parsed = customFieldValueSchemas[field.type].safeParse(answer);
         if (!parsed.success) throw badRequest(`Enter a valid value for ${field.label}`);
         custom.set(field.target, parsed.data);
@@ -364,6 +397,7 @@ export async function submitIntake(
     );
     for (const [field, value] of custom)
       await setCustomFieldValue(tx, workspace.id, actorId, "task", task.id, field, value);
+    await openTicketForSubmission(tx, workspace.id, current.active, task, requester);
     await tx.insert(intakeSubmissions).values({
       taskId: task.id,
       workspaceId: workspace.id,

@@ -127,9 +127,13 @@ describe("API access toggles (token actions)", () => {
       "bi.board_packs",
       "tasks.custom_fields",
       "intake.manage_forms",
+      "service_desk.manage_queues",
+      "service_desk.reply",
     ]);
     expect(member.personOnly).toEqual(
-      personOnlyActions.filter((a) => ["cycles", "automation", "purchase_requests"].includes(a.module)),
+      personOnlyActions.filter((a) =>
+        ["cycles", "automation", "purchase_requests", "service_desk"].includes(a.module),
+      ),
     );
   });
 

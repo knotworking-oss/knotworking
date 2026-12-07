@@ -116,6 +116,7 @@ docs/           Architecture, data model and design system guides
 - [Workforce delivery](docs/workforce.md) — leave/absence, rotas and agency workers, competence-based staffing checks and privacy boundaries
 - [Xero adapter](docs/xero.md) — purchase-invoice HTTP implementation, tests and live-acceptance limits
 - [Accounting integrations](docs/accounting.md) — shared posting foundation, optional provider adapters and contribution guide
+- [Service desk](docs/service-desk.md) — ticket queues with response targets, requester replies by email and status links
 - [Customer self-service links](docs/customer-access.md) — share issued quotes and invoices or provide customer-visible delivery status
 - [Modules](docs/modules.md) — switching modules on per environment, per-member access, and the contract for new modules
 - [Facilities and outlets](docs/facilities.md) — site register, report access and stock and production views

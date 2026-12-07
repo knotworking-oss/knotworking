@@ -83,6 +83,8 @@ import { notificationRoutes } from "./routes/notifications";
 import { registerNotificationDelivery } from "./services/notifications";
 import { structureRoutes } from "./routes/structure";
 import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
+import { publicServiceDeskRoutes, serviceDeskRoutes } from "./routes/service-desk";
+import { registerServiceDeskDelivery } from "./services/service-desk";
 import { cycleRoutes } from "./routes/cycles";
 import { taskRoutes } from "./routes/tasks";
 import { automationPipelineRoutes } from "./routes/automation-pipelines";
@@ -191,6 +193,7 @@ export function createApp({
   );
   // Module write paths and the due-date sweep email their notifications through this.
   registerNotificationDelivery(db, { mailer, appUrl, activeModules });
+  registerServiceDeskDelivery(db, { mailer, appUrl, secret, activeModules });
 
   if (log) {
     app.use("*", async (c, next) => {
@@ -343,6 +346,7 @@ export function createApp({
     .get("/health", (c) => c.json({ ok: true }))
     .route("/v1/public", publicRoutes)
     .route("/v1/public", publicIntakeRoutes(secret, intakeEmailSecret))
+    .route("/v1/public", publicServiceDeskRoutes(secret))
     .route("/v1/public", kioskPairRoutes)
     .route("/v1/public", attachmentLinkRoutes)
     .route("/v1/public", publicCustomerLinkRoutes)
@@ -355,6 +359,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", workspaceRoutes)
     .route("/v1/workspaces/:slug", taskRoutes)
     .route("/v1/workspaces/:slug", intakeRoutes)
+    .route("/v1/workspaces/:slug", serviceDeskRoutes(secret))
     .route("/v1/workspaces/:slug", roadmapRoutes)
     .route("/v1/workspaces/:slug", cycleRoutes)
     .route("/v1/workspaces/:slug", automationPipelineRoutes)

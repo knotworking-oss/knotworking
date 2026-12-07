@@ -35,6 +35,7 @@ export const notificationTypes = [
   "sop_ack_overdue",
   "missed_clock_out",
   "crm_follow_up_due",
+  "service_desk_sla_breached",
   // Exceptions, created in the write transaction.
   "reading_out_of_limit",
   "readings_awaiting_review",
@@ -50,6 +51,7 @@ export const notificationTypes = [
   "purchase_request_submitted",
   "purchase_request_decided",
   "crm_follow_up_assigned",
+  "service_desk_reply_received",
 ] as const;
 export type NotificationType = (typeof notificationTypes)[number];
 
@@ -91,6 +93,16 @@ export const notificationTypeInfo: Record<
     module: "intake",
   },
   task_assigned: { label: "Task assigned", description: "A task is assigned to you", module: "tasks" },
+  service_desk_reply_received: {
+    label: "Requester replies",
+    description: "A requester replies to a ticket you handle",
+    module: "service_desk",
+  },
+  service_desk_sla_breached: {
+    label: "Missed ticket targets",
+    description: "A ticket you handle passes its first-response or resolution target",
+    module: "service_desk",
+  },
   automation_report_ready: {
     label: "Automation reports",
     description: "A scheduled or manual report is ready",
@@ -359,6 +371,8 @@ export interface NotificationData {
   crmRecord?: "lead" | "opportunity";
   /** `reserved_lot_problem`: what is wrong with the reserved lot (`snippet` words it). */
   reservationProblem?: "quarantine" | "rejected" | "short";
+  /** `service_desk_sla_breached`: which target the ticket missed. */
+  serviceTarget?: "first_response" | "resolution";
 }
 
 /**
@@ -374,6 +388,8 @@ export function notificationPath(n: {
   if (n.type === "triage_item_added")
     return n.data.subjectId ? `/intake?team=${encodeURIComponent(n.data.subjectId)}` : "/intake";
   if (n.taskId) return `/task/${n.taskId}`;
+  if (n.type === "service_desk_reply_received" || n.type === "service_desk_sla_breached")
+    return n.data.subjectId ? `/task/${n.data.subjectId}` : "/service-desk";
   if (n.data.documentId) return `/docs/${n.data.documentId}`;
   switch (n.type) {
     case "automation_report_ready":
@@ -472,6 +488,10 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return data.snippet ?? `Automation ran on "${data.taskTitle}"`;
     case "triage_item_added":
       return `New triage request "${data.taskTitle}"`;
+    case "service_desk_reply_received":
+      return `The requester replied on "${data.taskTitle}"`;
+    case "service_desk_sla_breached":
+      return `"${data.taskTitle}" missed its ${data.serviceTarget === "resolution" ? "resolution" : "first-response"} target`;
     case "task_assigned":
       return `${actor} assigned you "${data.taskTitle}"`;
     case "task_status_changed":

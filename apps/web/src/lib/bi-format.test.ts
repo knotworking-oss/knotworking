@@ -57,9 +57,10 @@ describe("formatting", () => {
     expect(formatMeasure("percent", 71.25, null)).toBe("71.3%");
     expect(formatMeasure("per_million", 3.04, null)).toBe("3 per million");
     expect(formatMeasure("count", null, null)).toBe("–");
-    expect(formatAxis("money", 24000, "GBP")).toBe("£24k");
+    // ICU versions differ in how they capitalize compact suffixes.
+    expect(formatAxis("money", 24000, "GBP")).toMatch(/^£24[kK]$/);
     expect(formatAxis("minutes", 90, null)).toBe("1.5h");
-    expect(formatAxis("count", 1200000, null)).toBe("1.2m");
+    expect(formatAxis("count", 1200000, null)).toMatch(/^1\.2[mM]$/);
   });
 
   it("computes the change from a comparison, or none when it can't", () => {

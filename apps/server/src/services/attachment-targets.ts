@@ -1,5 +1,6 @@
 import { attachmentTargets, type AttachmentTargetType, type ModuleId } from "@knotworking/core";
 import {
+  riskRegisterRisks,
   hseRecords,
   hseEntries,
   hsePermits,
@@ -54,6 +55,7 @@ interface TargetTable {
 type Row = Record<string, unknown>;
 
 const targets: Record<AttachmentTargetType, { table: TargetTable; locked: (row: Row) => boolean }> = {
+  risk_register_risk: { table: riskRegisterRisks, locked: (r) => r.status === "closed" },
   hse_record: { table: hseRecords, locked: () => true },
   hse_entry: { table: hseEntries, locked: () => true },
   hse_permit: { table: hsePermits, locked: () => true },

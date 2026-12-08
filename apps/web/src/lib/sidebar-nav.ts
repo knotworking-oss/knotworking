@@ -698,6 +698,23 @@ export const navAreas: readonly NavArea[] = [
     ],
   },
   {
+    id: "risk",
+    label: "Risk register",
+    description: "Enterprise risks, controls and scheduled reviews",
+    icon: ShieldCheck,
+    group: "Operations",
+    visible: needs("risk"),
+    sections: [
+      {
+        items: [
+          { label: "Register", path: "risk", icon: ClipboardList },
+          { label: "Heat map", path: "risk/heat-map", icon: LayoutGrid },
+          { label: "Matrix settings", path: "risk/matrix", icon: Settings2, show: needs("risk", "manage") },
+        ],
+      },
+    ],
+  },
+  {
     id: "governance",
     label: "Management review",
     description: "Standards, objectives, reviews and concerns",

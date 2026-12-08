@@ -58,6 +58,10 @@ const READ_TOOLS = [
   "list_task_activity",
   "list_intake_forms",
   "list_intake_triage",
+  "list_risks",
+  "get_risk",
+  "get_risk_heat_map",
+  "list_risk_reviews",
   "list_service_desk_queues",
   "list_service_desk_tickets",
   "get_service_desk_ticket",
@@ -240,6 +244,7 @@ const GATED_TOOLS = [
   "adjust_stock",
   "post_stocktake",
   "cancel_production_batch",
+  "create_risk_treatment_task",
   "reply_to_service_desk_ticket",
   "set_service_desk_ticket_waiting",
   "save_contract",
@@ -247,6 +252,9 @@ const GATED_TOOLS = [
   "terminate_contract",
 ];
 const WRITE_TOOLS = [
+  "create_risk",
+  "update_risk",
+  "add_risk_treatment_action",
   "bulk_update_tasks",
   "save_crm_lead",
   "convert_crm_lead",

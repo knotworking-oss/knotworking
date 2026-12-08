@@ -236,6 +236,7 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
   .get("/search", validate("query", searchQuerySchema), async (c) =>
     c.json(
       await search(c.var.db, c.var.workspace.id, c.req.valid("query"), {
+        risks: canRead(c, "risk"),
         documents: canRead(c, "docs"),
         tasks: canRead(c, "tasks"),
       }),

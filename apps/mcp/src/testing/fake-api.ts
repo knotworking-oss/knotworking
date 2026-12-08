@@ -69,6 +69,7 @@ import { mountFakeCosting } from "./fake-costing";
 import { mountFakeMaintenance } from "./fake-maintenance";
 import { mountFakeAutomation } from "./fake-automation";
 import { mountFakeRoadmap } from "./fake-roadmap";
+import { mountFakeRiskRegister } from "./fake-risk-register";
 import { mountFakeServiceDesk } from "./fake-service-desk";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
@@ -390,6 +391,7 @@ export function createFakeApi() {
     npd: "manage",
     defence: "manage",
     governance: "manage",
+    risk: "manage",
     service_desk: "manage",
     contracts: "manage",
   };
@@ -409,6 +411,7 @@ export function createFakeApi() {
     ["post", "/stock/adjustments", "stock.adjust"],
     ["post", "/stock/stocktakes", "stock.stocktake"],
     ["post", "/production/batches/:id/cancel", "production.cancel"],
+    ["post", "/risk/risks/:id/actions/:childId/task", "risk.create_task"],
     ["post", "/service-desk/tickets/:taskId/replies", "service_desk.reply"],
     ["post", "/contracts", "contracts.edit"],
     ["patch", "/contracts/:id", "contracts.edit"],
@@ -1241,6 +1244,7 @@ export function createFakeApi() {
     }),
   );
   mountFakeRoadmap(app, ws);
+  const risk = mountFakeRiskRegister(app, ws, ids.me);
   const serviceDesk = mountFakeServiceDesk(app, ws);
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
@@ -1290,6 +1294,7 @@ export function createFakeApi() {
     moduleAccess,
     tokenActions,
     tokenActionsDenied,
+    risk,
     serviceDesk,
     contracts,
     itemsModule,

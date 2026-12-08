@@ -46,6 +46,25 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/public/intake/:slug/:formId": "public",
   "POST /v1/public/intake/:slug/:formId": "public",
   "POST /v1/public/intake/:slug/:formId/email": "relay",
+  "GET /v1/workspaces/:slug/risk/matrix": "token-ok",
+  "PUT /v1/workspaces/:slug/risk/matrix": "token-action",
+  "GET /v1/workspaces/:slug/risk/heat-map": "token-ok",
+  "GET /v1/workspaces/:slug/risk/risks": "token-ok",
+  "POST /v1/workspaces/:slug/risk/risks": "token-ok",
+  "GET /v1/workspaces/:slug/risk/risks/:id": "token-ok",
+  "PATCH /v1/workspaces/:slug/risk/risks/:id": "token-ok",
+  "POST /v1/workspaces/:slug/risk/risks/:id/controls": "token-ok",
+  "PUT /v1/workspaces/:slug/risk/risks/:id/controls/:childId": "token-ok",
+  "DELETE /v1/workspaces/:slug/risk/risks/:id/controls/:childId": "token-ok",
+  "POST /v1/workspaces/:slug/risk/risks/:id/actions": "token-ok",
+  "PUT /v1/workspaces/:slug/risk/risks/:id/actions/:childId": "token-ok",
+  "DELETE /v1/workspaces/:slug/risk/risks/:id/actions/:childId": "token-ok",
+  "POST /v1/workspaces/:slug/risk/risks/:id/actions/:childId/task": "token-action",
+  "POST /v1/workspaces/:slug/risk/risks/:id/references": "token-ok",
+  "DELETE /v1/workspaces/:slug/risk/risks/:id/references/:childId": "token-ok",
+  "GET /v1/workspaces/:slug/risk/risks/:id/reviews": "token-ok",
+  "POST /v1/workspaces/:slug/risk/risks/:id/reviews": "token-forbidden",
+  "GET /v1/workspaces/:slug/risk/risks/:id/activity": "token-ok",
   "GET /v1/workspaces/:slug/service-desk/queues": "token-ok",
   "POST /v1/workspaces/:slug/service-desk/queues": "token-action",
   "PUT /v1/workspaces/:slug/service-desk/queues/:queueId": "token-action",
@@ -1203,6 +1222,8 @@ const ROUTES: Record<string, Classification> = {
  * switched the action on (`@knotworking/core` token-actions.ts). Classified "token-action" above.
  */
 const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
+  "PUT /v1/workspaces/:slug/risk/matrix": "risk.manage_matrix",
+  "POST /v1/workspaces/:slug/risk/risks/:id/actions/:childId/task": "risk.create_task",
   "POST /v1/workspaces/:slug/intake/forms": "intake.manage_forms",
   "PUT /v1/workspaces/:slug/intake/forms/:formId": "intake.manage_forms",
   "POST /v1/workspaces/:slug/service-desk/queues": "service_desk.manage_queues",
@@ -1244,6 +1265,7 @@ const TOKEN_ACTION_ROUTES: Record<string, TokenActionId> = {
  * `forbidTokens` route fails the accounting test until it is listed here or made a token action.
  */
 const PERSON_ONLY_ROUTES: Record<string, string> = {
+  "POST /v1/workspaces/:slug/risk/risks/:id/reviews": "Record risk reviews",
   "GET /v1/workspaces/:slug/service-desk/tickets/:taskId/link": "Copy or rotate requester status links",
   "POST /v1/workspaces/:slug/service-desk/tickets/:taskId/link": "Copy or rotate requester status links",
   "PUT /v1/workspaces/:slug/cycles/:teamId/settings": "Configure team cycle cadence and estimates",

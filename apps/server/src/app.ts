@@ -84,6 +84,7 @@ import { notificationRoutes } from "./routes/notifications";
 import { registerNotificationDelivery } from "./services/notifications";
 import { structureRoutes } from "./routes/structure";
 import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
+import { riskRegisterRoutes } from "./routes/risk-register";
 import { publicServiceDeskRoutes, serviceDeskRoutes } from "./routes/service-desk";
 import { registerServiceDeskDelivery } from "./services/service-desk";
 import { cycleRoutes } from "./routes/cycles";
@@ -360,6 +361,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", workspaceRoutes)
     .route("/v1/workspaces/:slug", taskRoutes)
     .route("/v1/workspaces/:slug", intakeRoutes)
+    .route("/v1/workspaces/:slug", riskRegisterRoutes)
     .route("/v1/workspaces/:slug", serviceDeskRoutes(secret))
     .route("/v1/workspaces/:slug", roadmapRoutes)
     .route("/v1/workspaces/:slug", cycleRoutes)

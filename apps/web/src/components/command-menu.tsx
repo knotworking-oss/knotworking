@@ -165,11 +165,15 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                       value={`content ${item.kind} ${item.hit.id}`}
                       forceMount
                       onSelect={() =>
-                        go(`${base}/${item.kind === "document" ? "docs" : "task"}/${item.hit.id}`)
+                        go(
+                          `${base}/${{ document: "docs", task: "task", risk: "risk" }[item.kind]}/${item.hit.id}`,
+                        )
                       }
                     >
                       {item.kind === "document" ? (
                         <span className="w-4 text-center">{item.hit.icon ?? "📄"}</span>
+                      ) : item.kind === "risk" ? (
+                        <ShieldCheck />
                       ) : (
                         <CircleDot />
                       )}

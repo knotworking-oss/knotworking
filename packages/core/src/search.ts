@@ -11,7 +11,7 @@ export const SEARCH_MIN_QUERY_LENGTH = 2;
 export const SEARCH_MAX_QUERY_LENGTH = 200;
 export const SEARCH_MAX_TERMS = 8;
 
-export const searchScopes = ["all", "documents", "tasks"] as const;
+export const searchScopes = ["all", "documents", "tasks", "risks"] as const;
 export type SearchScope = (typeof searchScopes)[number];
 
 export const searchQuerySchema = z.object({
@@ -52,6 +52,7 @@ export interface TaskSearchHit extends SearchHit {
 export interface SearchResponse {
   query: string;
   documents: DocumentSearchHit[];
+  risks?: SearchHit[];
   tasks: TaskSearchHit[];
 }
 

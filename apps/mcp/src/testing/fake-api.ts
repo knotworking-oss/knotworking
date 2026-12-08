@@ -76,6 +76,7 @@ import { mountFakeBookings } from "./fake-bookings";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
 import { mountFakeContracts } from "./fake-contracts";
+import { mountFakeFieldService } from "./fake-field-service";
 import { mountFakeSite } from "./fake-site";
 import { mountFakeAssets } from "./fake-assets";
 import { mountFakeRoutings } from "./fake-routings";
@@ -398,6 +399,7 @@ export function createFakeApi() {
     contracts: "manage",
     expenses: "manage",
     bookings: "manage",
+    field_service: "manage",
   };
   /**
    * The token actions an owner or admin has enabled (Settings -> API access). Tests edit this set; the
@@ -427,6 +429,14 @@ export function createFakeApi() {
     ["post", "/expenses/claims/:id/submit", "expenses.submit"],
     ["post", "/bookings/resources", "bookings.manage_resources"],
     ["patch", "/bookings/resources/:id", "bookings.manage_resources"],
+    ["post", "/field-service/jobs", "field_service.jobs"],
+    ["patch", "/field-service/jobs/:id", "field_service.jobs"],
+    ["post", "/field-service/jobs/:id/schedule", "field_service.jobs"],
+    ["post", "/field-service/jobs/:id/en-route", "field_service.jobs"],
+    ["post", "/field-service/jobs/:id/cancel", "field_service.jobs"],
+    ["post", "/field-service/jobs/:id/parts", "field_service.jobs"],
+    ["post", "/field-service/schedules", "field_service.manage"],
+    ["patch", "/field-service/schedules/:id", "field_service.manage"],
   ];
   for (const [method, path, action] of gated) {
     app[method as "post"](`${ws}${path}`, async (c, next) => {
@@ -1265,6 +1275,7 @@ export function createFakeApi() {
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
   const contracts = mountFakeContracts(app, ws);
+  const fieldService = mountFakeFieldService(app, ws, ids.me);
   const siteModule = mountFakeSite(app, ws, assetsModule, maintenanceModule);
   const labelsModule = mountFakeLabels(app, ws, { items: itemsModule.items, recipes: recipesModule.recipes });
   const specificationsModule = mountFakeSpecifications(app, ws, {
@@ -1315,6 +1326,7 @@ export function createFakeApi() {
     contracts,
     expenses,
     bookingsModule,
+    fieldService,
     itemsModule,
     recipesModule,
     specificationsModule,

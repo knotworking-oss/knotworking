@@ -238,6 +238,7 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
     c.json(
       await search(c.var.db, c.var.workspace.id, c.req.valid("query"), {
         risks: canRead(c, "risk"),
+        fieldJobs: canRead(c, "field_service"),
         documents: canRead(c, "docs"),
         tasks: canRead(c, "tasks"),
         ...(canRead(c, "expenses")

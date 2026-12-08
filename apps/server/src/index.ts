@@ -10,6 +10,7 @@ import { createAuth, enabledProviders } from "./auth";
 import { createCalendarDeps } from "./calendar";
 import { startCalendarScheduler } from "./calendar/scheduler";
 import { startCycleSweep } from "./services/cycles";
+import { startFieldServiceSweep } from "./services/field-service";
 import { startNotificationSweep } from "./services/notification-sweep";
 import { startAccountingDispatcher } from "./accounting/dispatcher";
 import { createXeroConnectionService, startXeroAttemptSweep } from "./accounting/xero-connection";
@@ -75,6 +76,9 @@ const stopSweep = config.notificationSweepIntervalMs
 const stopCycles = config.activeModules.includes("cycles")
   ? startCycleSweep(handle.db, config.activeModules)
   : async () => {};
+const stopFieldService = config.activeModules.includes("field_service")
+  ? startFieldServiceSweep(handle.db, config.activeModules)
+  : async () => {};
 const stopEmails = startNotificationEmailWorker(handle.db);
 const stopServiceDeskEmails = config.activeModules.includes("service_desk")
   ? startServiceDeskEmailWorker(handle.db)
@@ -128,6 +132,7 @@ const shutdown = async () => {
   stopAccounting();
   stopXeroSweep();
   await stopCycles();
+  await stopFieldService();
   await stopAutomation();
   await stopEmails();
   await stopServiceDeskEmails();

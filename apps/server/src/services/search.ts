@@ -15,6 +15,7 @@ import {
   documents,
   expenseClaims,
   expenseLines,
+  fieldJobs,
   riskRegisterRisks,
   tasks,
   teams,
@@ -308,24 +309,69 @@ async function searchExpenses(
   }));
 }
 
+async function searchFieldJobs(
+  db: Database,
+  workspaceId: string,
+  q: string,
+  limit: number,
+): Promise<SearchHit[]> {
+  const job = fieldJobs;
+  const m = matcher(q);
+  const present = presentation(q);
+  const cand = db
+    .select({
+      id: job.id,
+      title: sql<string>`${job.reference} || ' ' || ${job.title}`.as("title"),
+      updatedAt: job.updatedAt,
+      body: sql<string>`concat_ws(chr(10), ${job.siteName}, ${job.siteAddress}, ${job.description}, ${job.workNotes})`.as(
+        "body",
+      ),
+    })
+    .from(job)
+    .where(eq(job.workspaceId, workspaceId))
+    .orderBy(desc(job.updatedAt))
+    .limit(SEARCH_CANDIDATE_LIMIT)
+    .as("cand");
+  const vec = vectorOf(cand.title, cand.body);
+  const rows = await db
+    .select()
+    .from(cand)
+    .where(m.where({ title: cand.title, body: cand.body, vec }))
+    .orderBy(desc(m.score({ title: cand.title, vec })), desc(cand.updatedAt), cand.id)
+    .limit(limit);
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updatedAt.toISOString(),
+    ...present(row.title, null, row.body),
+  }));
+}
+
 export async function search(
   db: Database,
   workspaceId: string,
   { q, scope, limit }: SearchQuery,
   /** Kinds the caller may see (module access); a hidden kind returns no hits. */
-  visible: { documents: boolean; tasks: boolean; risks?: boolean; expenses?: ExpenseViewer } = {
+  visible: {
+    documents: boolean;
+    tasks: boolean;
+    risks?: boolean;
+    expenses?: ExpenseViewer;
+    fieldJobs?: boolean;
+  } = {
     documents: true,
     tasks: true,
   },
 ): Promise<SearchResponse> {
   const includes = (kind: string) => scope === "all" || scope === kind;
-  const [docs, found, risks, claims] = await Promise.all([
+  const [docs, found, risks, claims, jobs] = await Promise.all([
     includes("documents") && visible.documents ? searchDocuments(db, workspaceId, q, limit) : [],
     includes("tasks") && visible.tasks ? searchTasks(db, workspaceId, q, limit) : [],
     includes("risks") && visible.risks ? searchRisks(db, workspaceId, q, limit) : undefined,
     includes("expenses") && visible.expenses
       ? searchExpenses(db, workspaceId, q, limit, visible.expenses)
       : [],
+    includes("field_jobs") && visible.fieldJobs ? searchFieldJobs(db, workspaceId, q, limit) : undefined,
   ]);
   return {
     query: q,
@@ -333,5 +379,6 @@ export async function search(
     tasks: found,
     ...(risks ? { risks } : {}),
     ...(claims.length ? { expenseClaims: claims } : {}),
+    ...(jobs ? { fieldJobs: jobs } : {}),
   };
 }

@@ -73,6 +73,7 @@ describe("parseActiveModules", () => {
         id !== "risk" &&
         id !== "service_desk" &&
         id !== "expenses" &&
+        id !== "field_service" &&
         id !== "roadmap" &&
         id !== "cycles" &&
         id !== "food_diary" &&
@@ -283,6 +284,7 @@ describe("resolveModuleAccess", () => {
       service_desk: "none",
       contracts: "none",
       expenses: "none",
+      field_service: "none",
       roadmap: "none",
       cycles: "none",
       food_diary: "none",

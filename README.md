@@ -13,6 +13,7 @@ Use Knotworking in a browser or through the [Tauri desktop app](#desktop-app). T
 | **Manufacturing**       | Opt-in modules: items and suppliers, recipes, SOPs, stock, demand, production, HACCP, quality, purchasing and invoices, costing, site programmes, and labels and nutrition (see [docs/modules.md](docs/modules.md)) |
 | **Workforce**           | Opt-in modules: the staff register, training matrix and sign-off, and attendance with a tablet kiosk, payroll export and roll calls                                                                                 |
 | **Business operations** | Projects from onboarding and client kickoff templates, internal purchase approvals, room, equipment and vehicle bookings, and fixed-fee or hourly service quotes with delivery projects and draft billing exports   |
+| **Field service**       | Opt-in jobs at customer sites: a dispatch board per technician with double bookings flagged, a phone-friendly My jobs page, parts and photos, customer sign-off with a drawn signature, and recurring visits        |
 | **Risk register**       | Opt-in enterprise risks with a configurable 5×5 matrix, controls, treatment actions, review history and notifications                                                                                               |
 | **Expenses**            | Opt-in staff expense claims with receipts, mileage, approvals, reimbursements and reports by person, category or month                                                                                              |
 | **UI**                  | [shadcn/ui](https://ui.shadcn.com) (Radix + Tailwind) with ⌘K search (titles and doc and task text), dark mode — browse it at `/design`                                                                             |
@@ -121,6 +122,7 @@ docs/           Architecture, data model and design system guides
 - [Risk register](docs/risk-register.md) — enterprise risk scoring, heat map, controls and reviews
 - [Expenses](docs/expenses.md) — expense claims, mileage, receipts, approvals and accounting preparation
 - [Service desk](docs/service-desk.md) — ticket queues with response targets, requester replies by email and status links
+- [Field service](docs/field-service.md) — jobs at customer sites, dispatch, on-site sign-off and recurring visits
 - [Contracts](docs/contracts.md) — customer and supplier contract register with renewals, notice deadlines and expiry alerts
 - [Bookings](docs/bookings.md) — book rooms, equipment and vehicles with per-resource rules, approval and no double bookings
 - [Customer self-service links](docs/customer-access.md) — share issued quotes and invoices or provide customer-visible delivery status

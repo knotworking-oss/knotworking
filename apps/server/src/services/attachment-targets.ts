@@ -12,6 +12,7 @@ import {
   npdProjects,
   defenceExercises,
   contracts,
+  fieldJobs,
   purchaseInvoices,
   purchaseOrders,
   purchaseReceipts,
@@ -117,6 +118,8 @@ const targets: Record<
   // A term's papers are final once it is terminated or renewed (the next term has its own files).
   contract: { table: contracts, locked: (r) => r.status === "terminated" || r.status === "renewed" },
   testing_sample: { table: testingSamples, locked: (r) => r.status !== "awaiting_results" },
+  // The photos and papers of a job are its record once the customer signed it off (or it was cancelled).
+  field_job: { table: fieldJobs, locked: (r) => r.status === "signed_off" || r.status === "cancelled" },
 };
 
 export const attachmentTargetRegistry = Object.fromEntries(

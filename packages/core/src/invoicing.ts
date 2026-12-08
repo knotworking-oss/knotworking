@@ -5,6 +5,7 @@ export const invoiceSourceModules = {
   sales: "sales",
   despatch: "despatch",
   service: "client_services",
+  field_job: "field_service",
 } as const;
 
 const description = z.string().trim().min(1).max(200);
@@ -43,7 +44,7 @@ export const invoiceDraftSchema = z.discriminatedUnion("kind", [
     lines: manualLines,
   }),
   z.object({
-    kind: z.enum(["sales", "despatch", "service"]),
+    kind: z.enum(["sales", "despatch", "service", "field_job"]),
     commandId,
     ...dates,
     sourceId: z.uuid(),

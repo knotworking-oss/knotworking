@@ -77,7 +77,9 @@ export const customerDocumentClaims = pgTable(
     id: pk(),
     workspaceId: workspaceRef(),
     documentId: uuid("document_id").notNull(),
-    kind: text("kind").$type<"despatch_line" | "sales_line" | "service" | "credit_line">().notNull(),
+    kind: text("kind")
+      .$type<"despatch_line" | "sales_line" | "service" | "field_job" | "credit_line">()
+      .notNull(),
     sourceId: uuid("source_id").notNull(),
     orderLineId: uuid("order_line_id"),
     /** Shipment quantities are stored in the dispatch base unit for approval revalidation. */

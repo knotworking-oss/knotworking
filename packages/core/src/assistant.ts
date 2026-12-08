@@ -312,6 +312,7 @@ const PAGE_MODULES: Record<string, ModuleId> = {
   "food-diary": "food_diary",
   "pos-import": "pos_import",
   risk: "risk",
+  "field-service": "field_service",
   "service-desk": "service_desk",
   expenses: "expenses",
   bookings: "bookings",

@@ -22,6 +22,7 @@ import { attendance } from "./attendance";
 import { hse, hseIncidents } from "./hse";
 import { governance } from "./governance";
 import { riskRegister } from "./risk-register";
+import { fieldService } from "./field-service";
 import { labelling, npd, defence } from "./compliance";
 import { finance } from "./finance";
 import { work } from "./work";
@@ -58,6 +59,7 @@ const waves: [string, (c: Ctx) => Promise<unknown>][] = [
   ["hseIncidents", hseIncidents],
   ["governance", governance],
   ["riskRegister", riskRegister],
+  ["fieldService", fieldService],
   ["labelling", labelling],
   ["npd", npd],
   ["defence", defence],

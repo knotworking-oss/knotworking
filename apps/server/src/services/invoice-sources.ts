@@ -10,13 +10,17 @@ import {
 import {
   customerDocumentClaims as claims,
   customerDocuments,
+  customers,
   despatchLines,
   despatchReturns,
   despatches,
+  fieldJobParts,
+  fieldJobs,
   salesFulfilments,
   salesOrderLines,
   salesOrders,
   serviceQuotes,
+  timeEntries,
   type Executor,
 } from "@knotworking/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
@@ -462,5 +466,73 @@ export async function serviceInvoiceSource(db: Executor, ws: string, id: string)
       ),
     ],
     claims: [{ kind: "service", sourceId: id }],
+  };
+}
+
+/**
+ * A signed-off field service job: its labour (the time logged on the job's task, in hours, or one
+ * visit when none was logged) and each part used, all priced on the draft. Bills once.
+ */
+export async function fieldJobInvoiceSource(
+  db: Executor,
+  ws: string,
+  id: string,
+  currency: string,
+): Promise<Source> {
+  const [job] = await db
+    .select()
+    .from(fieldJobs)
+    .where(and(eq(fieldJobs.workspaceId, ws), eq(fieldJobs.id, id)));
+  if (!job) throw notFound("Job");
+  if (job.status !== "signed_off")
+    throw invoiceConflict("Record the customer's sign-off before drafting an invoice");
+  if ((await activeClaims(db, ws, "field_job", [id])).size)
+    throw invoiceConflict("This job already has an active invoice");
+  const [customer] = await db
+    .select({ name: customers.name, address: customers.address })
+    .from(customers)
+    .where(and(eq(customers.workspaceId, ws), eq(customers.id, job.customerId)));
+  if (!customer) throw notFound("Customer");
+  const [logged] = job.taskId
+    ? await db
+        .select({ minutes: sql<number>`coalesce(sum(${timeEntries.minutes}), 0)::int` })
+        .from(timeEntries)
+        .where(
+          and(
+            eq(timeEntries.workspaceId, ws),
+            eq(timeEntries.taskId, job.taskId),
+            isNull(timeEntries.deletedAt),
+          ),
+        )
+    : [];
+  const minutes = logged?.minutes ?? 0;
+  const parts = await db
+    .select()
+    .from(fieldJobParts)
+    .where(
+      and(eq(fieldJobParts.workspaceId, ws), eq(fieldJobParts.jobId, id), isNull(fieldJobParts.removedAt)),
+    )
+    .orderBy(asc(fieldJobParts.createdAt), asc(fieldJobParts.id));
+  return {
+    customerId: job.customerId,
+    customer,
+    currency,
+    reference: job.reference,
+    lines: [
+      minutes > 0
+        ? sourceLine(`Labour: ${job.title}`, "hour", minutes / 60, 0, currency, id)
+        : sourceLine(`Visit: ${job.title}`, "visit", 1, 0, currency, id),
+      ...parts.map((part) =>
+        sourceLine(
+          part.itemCode ? `${part.itemCode} ${part.description}` : part.description,
+          part.unit,
+          part.quantity,
+          0,
+          currency,
+          part.id,
+        ),
+      ),
+    ],
+    claims: [{ kind: "field_job", sourceId: id }],
   };
 }

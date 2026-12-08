@@ -14,7 +14,6 @@ import { Subtasks, TaskActions, TaskDependencies, TaskProperties, TaskTitle } fr
 import { Backlinks } from "@/components/backlinks";
 import { PageHeader } from "@/components/page-header";
 import { TaskAttachments } from "@/components/task-attachments";
-import { TaskActivity } from "@/components/task-activity";
 import { ServiceDeskTicket } from "@/components/service-desk-ticket";
 import { TaskComments } from "@/components/task-comments";
 import { TaskFollowing } from "@/components/task-following";
@@ -29,6 +28,7 @@ import {
   getTask,
   getTaskAttachments,
   getTaskBacklinks,
+  getTaskActivity,
   getTaskComments,
   getTaskFollowing,
   getTaskTimeEntries,
@@ -48,10 +48,11 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function TaskPage({ params }: Props) {
   const { workspace: slug, id } = await params;
   const bootstrap = getBootstrap(slug);
-  const [boot, task, { comments }, { attachments }, backlinks, time, following] = await Promise.all([
+  const [boot, task, { comments }, activity, { attachments }, backlinks, time, following] = await Promise.all([
     bootstrap,
     getTask(slug, id),
     getTaskComments(slug, id),
+    getTaskActivity(slug, id),
     getTaskAttachments(slug, id),
     getTaskBacklinks(slug, id),
     bootstrap.then((boot) =>
@@ -137,8 +138,7 @@ export default async function TaskPage({ params }: Props) {
               backlinks={backlinks}
               teamKeys={new Map(boot.teams.map((t) => [t.id, t.key]))}
             />
-            <TaskComments taskId={task.id} initial={comments} />
-            <TaskActivity key={task.id} taskId={task.id} />
+            <TaskComments key={task.id} taskId={task.id} initial={comments} initialActivity={activity} />
           </div>
         </article>
 

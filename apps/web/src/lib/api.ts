@@ -223,6 +223,13 @@ export const getTaskComments = cache((slug: string, id: string) =>
   load((api) => unwrap(ws(api).tasks[":id"].comments.$get({ param: { slug, id } }))),
 );
 
+/** The newest page of a task's history, interleaved with its comments on the task page. */
+export const getTaskActivity = cache((slug: string, id: string) =>
+  load((api) =>
+    unwrap(ws(api).tasks[":id"].activity.$get({ param: { slug, id }, query: { limit: "100" } })),
+  ),
+);
+
 /** Files attached to a task, fetched per task like comments. */
 export const getTaskAttachments = cache((slug: string, id: string) =>
   load((api) => unwrap(ws(api).tasks[":id"].attachments.$get({ param: { slug, id } }))),
@@ -1355,6 +1362,7 @@ export type ProjectSection = Bootstrap["projectSections"][number];
 export type TaskRelation = Bootstrap["taskRelations"][number];
 export type TaskDetail = Awaited<ReturnType<typeof getTask>>;
 export type TaskComment = Awaited<ReturnType<typeof getTaskComments>>["comments"][number];
+export type TaskActivityPage = Awaited<ReturnType<typeof getTaskActivity>>;
 export type TaskAttachment = Awaited<ReturnType<typeof getTaskAttachments>>["attachments"][number];
 export type WorkflowState = Bootstrap["workflowStates"][number];
 export type Team = Bootstrap["teams"][number];

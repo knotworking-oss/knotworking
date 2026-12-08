@@ -358,6 +358,7 @@ const SPECIALIST_READERS = new Set([
   "get_food_defence_overview",
   "get_governance_overview",
   "get_gap_analysis",
+  "get_risk_heat_map",
   "get_attachment_link",
 ]);
 

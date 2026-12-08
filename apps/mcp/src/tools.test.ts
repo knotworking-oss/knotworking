@@ -97,6 +97,7 @@ const READ_TOOLS = [
   "get_item",
   "list_suppliers",
   "list_recipes",
+  "list_risk_record_attachments",
   "get_recipe",
   "list_sops",
   "list_sops_record_attachments",

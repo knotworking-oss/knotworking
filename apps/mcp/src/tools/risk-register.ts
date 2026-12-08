@@ -74,6 +74,7 @@ export function registerRiskRegisterTools({ define, slugOf, workspaceParam }: To
     "list_risk_reviews",
     {
       module: "risk",
+      resource: { name: "risk_reviews", op: "list" },
       annotations: READ,
       title: "List recorded risk reviews",
       description:

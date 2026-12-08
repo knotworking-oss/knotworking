@@ -26,9 +26,14 @@ before a pull request is opened. Never open or update a PR without a passing run
    (every package depends on core), and before merging a release or integration branch. Set
    `PREFLIGHT_BASE=<ref>` when the PR targets something other than `main`.
 
-   A full run takes a long time (the server typecheck alone is about 2 minutes, and the PGlite
-   migration suites replay every migration). Run it in the background and wait for it instead of
-   polling.
+   A full run checks every package. Prettier checks changed files and expands to the whole
+   repository when Prettier configuration, ignore files, a package manifest or the pnpm lockfile
+   changes, or when the base is unavailable. Pass `--format-all` to check formatting across the
+   repository on demand.
+
+   Set `KNOTWORKING_TURBO_CACHE_DIR` to the same absolute directory in each worktree to reuse
+   Turbo results. Cold runs can still take several minutes. The server tests reuse a migrated
+   PGlite snapshot, while migration tests replay the migrations they exercise.
 
 4. `--skip=<id,...>` is only for re-running after a fix when the skipped steps already passed on the
    same commit. Step ids: `node`, `lockfile`, `format`, `migrations`, `typecheck`, `test`, `audit`,

@@ -1,6 +1,7 @@
 {
   "$schema": "https://turborepo.com/schema.json",
   "ui": "tui",
+  "globalDependencies": ["tsconfig.base.json"],
   "globalEnv": [
     "API_TOKEN_READ_LIMIT_PER_MINUTE",
     "API_TOKEN_WRITE_LIMIT_PER_MINUTE",

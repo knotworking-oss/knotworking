@@ -60,13 +60,17 @@ export function RecordAttachments({
   entityType,
   entityId,
   className,
+  readOnly = false,
+  expenseClaimId,
 }: {
   entityType: AttachmentTargetType;
   entityId: string;
   className?: string;
+  readOnly?: boolean;
+  expenseClaimId?: string;
 }) {
   const target = attachmentTargets[entityType];
-  const { slug, viewer, can, idx } = useWorkspace();
+  const { slug, viewer, can, idx, sync } = useWorkspace();
   const kinds = target.kinds as readonly AttachmentKind[];
   const [files, setFiles] = useState<Attachment[] | null>(null);
   const [locked, setLocked] = useState(false);
@@ -81,7 +85,7 @@ export function RecordAttachments({
   const replacing = useRef<Attachment | null>(null);
 
   const canRead = can(target.module, "read");
-  const canWrite = viewer.role !== "guest" && can(target.module, "write");
+  const canWrite = !readOnly && viewer.role !== "guest" && can(target.module, "write");
   const canManage = viewer.role !== "guest" && can(target.module, "manage");
 
   const load = useCallback(async () => {
@@ -103,6 +107,13 @@ export function RecordAttachments({
     setFiles(null);
     if (canRead) void load();
   }, [canRead, load]);
+
+  useEffect(() => {
+    if (!expenseClaimId || !canRead) return;
+    return sync.onChanges((changes) => {
+      if (changes.some((c) => c.entity === "expense_claim" && c.entityId === expenseClaimId)) void load();
+    });
+  }, [canRead, expenseClaimId, load, sync]);
 
   if (!canRead) return null;
 
@@ -164,7 +175,7 @@ export function RecordAttachments({
   const list = files ?? [];
   return (
     <section
-      aria-label="Attachments"
+      aria-label={entityType === "expense_line" ? "Receipts" : "Attachments"}
       className={cn(
         "flex flex-col gap-2 rounded-lg",
         dragging && "bg-muted/60 ring-2 ring-ring/40",
@@ -187,12 +198,15 @@ export function RecordAttachments({
     >
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-sm font-medium text-muted-foreground">
-          Attachments
+          {entityType === "expense_line" ? "Receipts" : "Attachments"}
           {list.length > 0 && <span className="ml-2 tabular-nums">{list.length}</span>}
         </h2>
         {locked && (
           <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
-            <Lock className="size-3" /> Signed off: files can be added but not removed
+            <Lock className="size-3" />{" "}
+            {entityType === "expense_line"
+              ? "Receipts locked"
+              : "Signed off: files can be added but not removed"}
           </span>
         )}
         {canWrite && (

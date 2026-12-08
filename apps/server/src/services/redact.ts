@@ -75,6 +75,11 @@ export function redactChanges(viewer: Viewer, changes: SyncChange[]): SyncChange
   return visible.flatMap((change): SyncChange[] => {
     if (change.entity === "task_follower" || change.entity === "project_member")
       return [{ ...change, actorId: null }];
+    if (change.entity === "expense_claim") {
+      const own = change.data?.claimantId === viewer.userId;
+      const reviewer = change.data?.status !== "draft" && hasModuleLevel(viewer.modules?.expenses, "manage");
+      return change.data && (own || reviewer) ? [change] : [];
+    }
     if (change.entity === "task_view") {
       const view = change.data;
       if (!view || (view.scope === "personal" && view.ownerId !== viewer.userId)) return [];

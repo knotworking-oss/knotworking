@@ -748,6 +748,7 @@ function scope(workspaceId: string, userId: string, see: NotificationVisibility 
   const where = [eq(notifications.workspaceId, workspaceId), eq(notifications.userId, userId)];
   if (!see.tasks) where.push(isNull(notifications.taskId));
   if (!see.documents) where.push(sql`(${notifications.data}->>'documentId') is null`);
+  if (see.expenseReview === false) where.push(ne(notifications.type, "expense_claim_submitted"));
   if (see.modules) {
     if (!see.modules.includes("food_items")) where.push(ne(notifications.type, "recipe_allergen_drift"));
     if (!see.modules.includes("checklists")) {
@@ -766,6 +767,7 @@ function scope(workspaceId: string, userId: string, see: NotificationVisibility 
 
 /** Which notification subjects the recipient may still see (module access). */
 export interface NotificationVisibility {
+  expenseReview?: boolean;
   tasks: boolean;
   documents: boolean;
   /**
@@ -1020,6 +1022,7 @@ export async function sendNotificationEmails(
         !recipient?.enabled ||
         preference?.email === false ||
         (owner && !hasModuleLevel(access?.[owner], "read")) ||
+        (n.type === "expense_claim_submitted" && !hasModuleLevel(access?.expenses, "manage")) ||
         (n.type === "recipe_allergen_drift" && !hasModuleLevel(access?.food_items, "read")) ||
         (n.type === "site_check_due" &&
           n.data.checkKind === "checklist" &&

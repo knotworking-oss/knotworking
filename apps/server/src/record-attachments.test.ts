@@ -16,6 +16,8 @@ import {
   hsePermits,
   assets,
   haccpCalibrationRecords,
+  expenseClaims,
+  expenseLines,
   haccpCleaningRecords,
   haccpCorrectiveActions,
   items,
@@ -266,6 +268,18 @@ describe("attachments on module records", () => {
         })
         .returning(),
     );
+    const expenseClaim = await one(
+      db
+        .insert(expenseClaims)
+        .values({
+          workspaceId: w,
+          claimantId: marcusId,
+          revision: newId(),
+          title: "Travel",
+          currency: "GBP",
+        })
+        .returning(),
+    );
     records = {
       risk_register_risk: await one(
         db
@@ -283,6 +297,24 @@ describe("attachments on module records", () => {
             reviewEveryDays: 30,
             nextReviewOn: "2026-01-01",
             status: "open",
+          })
+          .returning(),
+      ),
+      expense_line: await one(
+        db
+          .insert(expenseLines)
+          .values({
+            workspaceId: w,
+            claimId: expenseClaim,
+            date: "2026-01-01",
+            kind: "expense",
+            categoryId: newId(),
+            categoryName: "Travel",
+            amount: "10",
+            tax: "0",
+            taxRate: "0",
+            accountCode: "travel",
+            description: "Train ticket",
           })
           .returning(),
       ),

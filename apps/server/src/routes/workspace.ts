@@ -1,5 +1,6 @@
 import {
   bootstrapQuerySchema,
+  hasModuleLevel,
   searchQuerySchema,
   sniffImageType,
   summarizeModules,
@@ -232,13 +233,21 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
       ),
   )
 
-  // ── Search (documents and tasks; read-only, so tokens may use it). Only modules the caller can read. ──
+  // ── Workspace search. Tokens can search what they can read. ──
   .get("/search", validate("query", searchQuerySchema), async (c) =>
     c.json(
       await search(c.var.db, c.var.workspace.id, c.req.valid("query"), {
         risks: canRead(c, "risk"),
         documents: canRead(c, "docs"),
         tasks: canRead(c, "tasks"),
+        ...(canRead(c, "expenses")
+          ? {
+              expenses: {
+                id: c.var.user.id,
+                canManage: hasModuleLevel(c.var.workspace.modules.expenses, "manage"),
+              },
+            }
+          : {}),
       }),
     ),
   )

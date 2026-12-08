@@ -49,14 +49,14 @@ export async function unwrap<T>(responsePromise: Promise<ClientResponse<T>>): Pr
 
 export interface SearchOptions {
   /** Search one kind, or all readable kinds by default. */
-  scope?: "all" | "documents" | "tasks" | "risks";
+  scope?: "all" | "documents" | "tasks" | "risks" | "expenses";
   /** Hits per kind, 1-50 (default 10). */
   limit?: number;
   signal?: AbortSignal;
 }
 
 /**
- * Full-text search over a workspace's readable documents, tasks and risks. Hits carry a snippet and
+ * Full-text search over a workspace's readable documents, tasks, risks and expense claims. Hits carry a snippet and
  * the ranges to highlight (see `SearchResponse` in `@knotworking/core`).
  */
 export function searchWorkspace(api: ApiClient, slug: string, q: string, options: SearchOptions = {}) {

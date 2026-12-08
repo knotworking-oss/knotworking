@@ -25,6 +25,13 @@ const destination = {
   connectionId: z.uuid(),
   companyId: label,
 };
+const accountingLine = z.strictObject({
+  accountReference: label,
+  taxReference: label,
+  description: label,
+  net: accountingAmountSchema,
+  tax: accountingAmountSchema,
+});
 const postingFields = {
   version: z.literal(1),
   ...destination,
@@ -33,20 +40,7 @@ const postingFields = {
   reference: label,
   date: z.iso.date(),
   currency: currencySchema,
-  lines: z
-    .array(
-      z
-        .object({
-          accountReference: label,
-          taxReference: label,
-          description: label,
-          net: accountingAmountSchema,
-          tax: accountingAmountSchema,
-        })
-        .strict(),
-    )
-    .min(1)
-    .max(500),
+  lines: accountingLine.array().min(1).max(500),
   net: accountingAmountSchema,
   tax: accountingAmountSchema,
   gross: accountingAmountSchema,
@@ -70,6 +64,12 @@ export const accountingPostingSchema = z
       kind: z.literal("customer_credit_note"),
       customerReference: label,
       originalInvoice: z.strictObject({ externalId: label, reference: label, allocate: z.boolean() }),
+    }),
+    z.strictObject({
+      ...postingFields,
+      kind: z.literal("expense_claim"),
+      claimantId: z.uuid(),
+      lines: accountingLine.extend({ date: z.iso.date() }).array().min(1).max(100),
     }),
   ])
   .superRefine((v, ctx) => {

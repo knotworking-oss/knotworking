@@ -5,6 +5,7 @@ import { Button } from "@knotworking/ui/components/button";
 import { Field, FieldDescription, FieldLabel } from "@knotworking/ui/components/field";
 import { Input } from "@knotworking/ui/components/input";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { useWorkspace } from "@/lib/workspace-store";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 
 const postings = () => browserApi().v1.workspaces[":slug"].accounting.connections[":id"].postings;
@@ -27,7 +28,7 @@ const tabs: { state: State; label: string; help: string }[] = [
   {
     state: "failed",
     label: "Rejected",
-    help: "These invoices were rejected before any entry was recorded. Fix the cause, then retry.",
+    help: "These postings were rejected before any entry was recorded. Fix the cause, then retry.",
   },
   {
     state: "posted",
@@ -56,7 +57,7 @@ const allocationLabels: Record<string, string> = {
   recorded: "Allocation recorded as settled in the accounting system.",
 };
 
-/** The finance review of one connection's outbox: queued, uncertain, rejected and posted invoices. */
+/** The finance review of one connection's outbox: queued, uncertain, rejected and posted documents. */
 export function AccountingQueue({
   slug,
   connectionId,
@@ -70,6 +71,7 @@ export function AccountingQueue({
   canReadInvoicing: boolean;
   onChecked: () => void;
 }) {
+  const { can } = useWorkspace();
   const [state, setState] = useState<State>("queued");
   const [offset, setOffset] = useState(0);
   const [list, setList] = useState<List | null>(null);
@@ -283,9 +285,15 @@ export function AccountingQueue({
               Open source purchase invoice
             </Link>
           )}
-          {canReadInvoicing && p.payload.kind !== "purchase_invoice" && (
-            <Link className="underline" href={`/${slug}/invoicing/${p.payload.sourceId}`}>
-              Open source {p.payload.kind === "customer_invoice" ? "invoice" : "credit note"}
+          {canReadInvoicing &&
+            (p.payload.kind === "customer_invoice" || p.payload.kind === "customer_credit_note") && (
+              <Link className="underline" href={`/${slug}/invoicing/${p.payload.sourceId}`}>
+                Open source {p.payload.kind === "customer_invoice" ? "invoice" : "credit note"}
+              </Link>
+            )}
+          {p.payload.kind === "expense_claim" && can("expenses", "manage") && (
+            <Link className="underline" href={`/${slug}/expenses/${p.payload.sourceId}`}>
+              Open source expense claim
             </Link>
           )}
           {p.payload.kind === "customer_credit_note" && (

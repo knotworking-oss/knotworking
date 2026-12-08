@@ -13,12 +13,16 @@ import {
   customFieldDefinitions,
   customFieldValues,
   documents,
+  expenseClaims,
+  expenseLines,
   riskRegisterRisks,
   tasks,
   teams,
   type Database,
 } from "@knotworking/db";
 import { and, desc, eq, isNull, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+
+import { expenseVisibility, type ExpenseViewer } from "./expenses";
 
 /**
  * Workspace search over documents and tasks (title and body), with no stored index.
@@ -250,18 +254,84 @@ async function searchRisks(
   }));
 }
 
+async function searchExpenses(
+  db: Database,
+  workspaceId: string,
+  q: string,
+  limit: number,
+  viewer: ExpenseViewer,
+): Promise<SearchHit[]> {
+  const m = matcher(q);
+  const present = presentation(q);
+  const lineText = db
+    .select({
+      description: sql<string>`string_agg(${expenseLines.description}, chr(10) order by ${expenseLines.date}, ${expenseLines.id})`,
+    })
+    .from(expenseLines)
+    .where(
+      and(
+        eq(expenseLines.claimId, expenseClaims.id),
+        eq(expenseLines.workspaceId, expenseClaims.workspaceId),
+        isNull(expenseLines.deletedAt),
+      ),
+    );
+  const cand = db
+    .select({
+      id: expenseClaims.id,
+      title: expenseClaims.title,
+      updatedAt: expenseClaims.updatedAt,
+      body: sql<string>`coalesce((${lineText}), '')`.as("body"),
+    })
+    .from(expenseClaims)
+    .where(
+      and(
+        eq(expenseClaims.workspaceId, workspaceId),
+        isNull(expenseClaims.deletedAt),
+        expenseVisibility(viewer),
+      ),
+    )
+    .orderBy(desc(expenseClaims.updatedAt), desc(expenseClaims.id))
+    .limit(SEARCH_CANDIDATE_LIMIT)
+    .as("cand");
+  const vec = vectorOf(cand.title, cand.body);
+  const rows = await db
+    .select()
+    .from(cand)
+    .where(m.where({ title: cand.title, body: cand.body, vec }))
+    .orderBy(desc(m.score({ title: cand.title, vec })), desc(cand.updatedAt), cand.id)
+    .limit(limit);
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updatedAt.toISOString(),
+    ...present(row.title, null, row.body),
+  }));
+}
+
 export async function search(
   db: Database,
   workspaceId: string,
   { q, scope, limit }: SearchQuery,
   /** Kinds the caller may see (module access); a hidden kind returns no hits. */
-  visible: { documents: boolean; tasks: boolean; risks?: boolean } = { documents: true, tasks: true },
+  visible: { documents: boolean; tasks: boolean; risks?: boolean; expenses?: ExpenseViewer } = {
+    documents: true,
+    tasks: true,
+  },
 ): Promise<SearchResponse> {
   const includes = (kind: string) => scope === "all" || scope === kind;
-  const [docs, found, risks] = await Promise.all([
+  const [docs, found, risks, claims] = await Promise.all([
     includes("documents") && visible.documents ? searchDocuments(db, workspaceId, q, limit) : [],
     includes("tasks") && visible.tasks ? searchTasks(db, workspaceId, q, limit) : [],
     includes("risks") && visible.risks ? searchRisks(db, workspaceId, q, limit) : undefined,
+    includes("expenses") && visible.expenses
+      ? searchExpenses(db, workspaceId, q, limit, visible.expenses)
+      : [],
   ]);
-  return { query: q, documents: docs, tasks: found, ...(risks ? { risks } : {}) };
+  return {
+    query: q,
+    documents: docs,
+    tasks: found,
+    ...(risks ? { risks } : {}),
+    ...(claims.length ? { expenseClaims: claims } : {}),
+  };
 }

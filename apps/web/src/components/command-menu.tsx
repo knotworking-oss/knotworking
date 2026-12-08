@@ -18,6 +18,7 @@ import {
   CheckCheck,
   ClipboardList,
   CircleDot,
+  ReceiptText,
   Clock8,
   FileText,
   FolderKanban,
@@ -166,7 +167,7 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                       forceMount
                       onSelect={() =>
                         go(
-                          `${base}/${{ document: "docs", task: "task", risk: "risk" }[item.kind]}/${item.hit.id}`,
+                          `${base}/${{ document: "docs", task: "task", risk: "risk", expense: "expenses" }[item.kind]}/${item.hit.id}`,
                         )
                       }
                     >
@@ -174,6 +175,8 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                         <span className="w-4 text-center">{item.hit.icon ?? "📄"}</span>
                       ) : item.kind === "risk" ? (
                         <ShieldCheck />
+                      ) : item.kind === "expense" ? (
+                        <ReceiptText />
                       ) : (
                         <CircleDot />
                       )}

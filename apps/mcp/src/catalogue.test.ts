@@ -360,6 +360,7 @@ const SPECIALIST_READERS = new Set([
   "get_gap_analysis",
   "get_risk_heat_map",
   "get_attachment_link",
+  "get_expense_settings",
 ]);
 
 describe("structure", () => {

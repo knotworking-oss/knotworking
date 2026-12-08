@@ -351,7 +351,7 @@ export async function prepareInvoicePosting(
         });
 
       const step = pow10(VALUE_SCALE - digits);
-      const lines: AccountingPosting["lines"] = [];
+      const lines: Extract<AccountingPosting, { kind: "purchase_invoice" }>["lines"] = [];
       const offLines: number[] = [];
       for (const { line } of source.lines) {
         const code = coded.get(line.id)!;

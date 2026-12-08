@@ -161,6 +161,7 @@ export const attachmentTargets = {
   site_glass_breakage: { module: "site", label: "breakage", kinds: ["photo"] },
   haccp_corrective_action: { module: "haccp", label: "corrective action", kinds: ["photo", "document"] },
   purchase_order: { module: "purchasing", label: "purchase order", kinds: ["document"] },
+  expense_line: { module: "expenses", label: "expense line", kinds: ["document", "photo"] },
   purchase_invoice: { module: "purchasing", label: "supplier invoice", kinds: ["document"] },
   quality_audit: { module: "quality", label: "audit", kinds: ["document", "photo"] },
   quality_recall_test: {

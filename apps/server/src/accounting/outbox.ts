@@ -97,11 +97,16 @@ export async function enqueueAccountingPostingTx(
       ),
     );
   if (previous) {
-    // A definitive rejection performed no write, so a customer document can be re-coded and sent
+    // A definitive rejection performed no write, so a customer document or expense claim can be re-coded and sent
     // again under the same posting key. Supplier bills get a new invoice version instead. The
     // replaced snapshot stays in the history; a fresh Idempotency-Key stops the destination
     // replaying its cached rejection.
-    if (previous.state === "failed" && payload.kind !== "purchase_invoice") {
+    if (
+      previous.state === "failed" &&
+      (payload.kind === "customer_invoice" ||
+        payload.kind === "customer_credit_note" ||
+        payload.kind === "expense_claim")
+    ) {
       const changed = previous.payloadHash !== payloadHash;
       const [updated] = await tx
         .update(postings)
@@ -129,7 +134,7 @@ export async function enqueueAccountingPostingTx(
     }
     if (previous.payloadHash !== payloadHash)
       throw conflict(
-        "This source already has a different posting. Reconcile it; do not repost an edited invoice.",
+        "This source already has a different posting. Reconcile it; do not repost an edited document.",
       );
     return previous;
   }

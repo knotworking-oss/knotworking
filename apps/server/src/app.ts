@@ -43,6 +43,7 @@ import { retailWorkspaceRoutes } from "./routes/retail";
 import { stockRoutes } from "./routes/stock";
 import { facilityRoutes } from "./routes/facilities";
 import { customerRoutes } from "./routes/customers";
+import { expenseRoutes } from "./routes/expenses";
 import { invoicingRoutes } from "./routes/invoicing";
 import { despatchOperationRoutes } from "./routes/despatch-operations";
 import { hseRoutes, hseIncidentRoutes } from "./routes/hse";
@@ -385,6 +386,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", retailWorkspaceRoutes)
     .route("/v1/workspaces/:slug", customerRoutes)
     .route("/v1/workspaces/:slug", invoicingRoutes)
+    .route("/v1/workspaces/:slug", expenseRoutes)
     .route("/v1/workspaces/:slug", hseRoutes)
     .route("/v1/workspaces/:slug", hseIncidentRoutes)
     .route("/v1/workspaces/:slug", workforceRoutes)

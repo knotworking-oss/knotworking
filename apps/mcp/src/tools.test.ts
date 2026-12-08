@@ -67,6 +67,10 @@ const READ_TOOLS = [
   "get_service_desk_ticket",
   "list_contracts",
   "get_contract",
+  "list_expense_claims",
+  "get_expense_claim",
+  "get_expense_settings",
+  "report_expenses",
   "list_views",
   "list_milestones",
   "list_initiatives",
@@ -91,6 +95,7 @@ const READ_TOOLS = [
   "list_site_record_attachments",
   "list_haccp_record_attachments",
   "list_purchasing_record_attachments",
+  "list_expenses_record_attachments",
   "list_document_revisions",
   "get_document_revision",
   "list_items",
@@ -251,6 +256,9 @@ const GATED_TOOLS = [
   "save_contract",
   "renew_contract",
   "terminate_contract",
+  "create_expense_claim",
+  "save_expense_line",
+  "submit_expense_claim",
 ];
 const WRITE_TOOLS = [
   "create_risk",

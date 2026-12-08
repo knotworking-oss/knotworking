@@ -21,6 +21,7 @@ import {
   FlaskConical,
   FolderKanban,
   Headset,
+  ReceiptText,
   Funnel,
   GraduationCap,
   IdCard,
@@ -483,6 +484,34 @@ export const navAreas: readonly NavArea[] = [
     visible: needs("assets"),
     keywords: ["asset register", "equipment", "areas", "vehicles", "tools", "it"],
     sections: [{ items: [{ label: "Asset register", path: "assets", icon: Boxes }] }],
+  },
+  {
+    id: "expenses",
+    label: "Expenses",
+    description: "Staff claims, receipts and reimbursements",
+    icon: ReceiptText,
+    group: "Operations",
+    visible: needs("expenses"),
+    sections: [
+      {
+        items: [
+          { label: "My claims", path: "expenses", icon: ReceiptText, exact: true },
+          {
+            label: "Approval queue",
+            path: "expenses/approval",
+            icon: ClipboardCheck,
+            show: needs("expenses", "manage"),
+          },
+          { label: "Reports", path: "expenses/reports", icon: TrendingUp, show: needs("expenses", "manage") },
+          {
+            label: "Settings",
+            path: "expenses/settings",
+            icon: Settings2,
+            show: needs("expenses", "manage"),
+          },
+        ],
+      },
+    ],
   },
   {
     id: "purchase_requests",

@@ -85,6 +85,7 @@ export * from "./people-csv";
 export * from "./assistant";
 export * from "./time-zone";
 export * from "./currency";
+export * from "./expenses";
 export * from "./financial-year";
 export * from "./format-date";
 export * from "./costing-conversion";

@@ -313,6 +313,7 @@ const PAGE_MODULES: Record<string, ModuleId> = {
   "pos-import": "pos_import",
   risk: "risk",
   "service-desk": "service_desk",
+  expenses: "expenses",
   "my-tasks": "tasks",
   projects: "tasks",
   task: "tasks",

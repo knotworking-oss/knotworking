@@ -8,7 +8,7 @@ Knotworking owns operational records, sales orders and issued customer documents
 
 `apps/server/src/accounting/adapter.ts` defines `AccountingAdapter`, bound to a provider, connection UUID and external company. It declares supported document kinds and currencies. The dispatcher refuses a mismatched provider, connection, company or unsupported capability before claiming the job or calling the adapter.
 
-The durable outbox in `apps/server/src/accounting/outbox.ts` and shared schemas in `packages/core/src/accounting.ts` accept prepared purchase invoices, customer invoices and customer credit notes. Supplier, customer, account and tax references are opaque strings: each adapter translates reviewed mappings into its destination's identifiers. Providers use extensible identifiers, so contributors do not need to edit a central enum to introduce an adapter.
+The durable outbox in `apps/server/src/accounting/outbox.ts` and shared schemas in `packages/core/src/accounting.ts` accept prepared purchase invoices, customer invoices, customer credit notes and expense claims. Supplier, customer, account and tax references are opaque strings: each adapter translates reviewed mappings into its destination's identifiers. Providers use extensible identifiers, so contributors do not need to edit a central enum to introduce an adapter.
 
 Amounts are exact decimal strings validated against the document currency's precision, including zero-decimal and three-decimal currencies. Line totals reconcile exactly; the shared layer never infers a tax rate, mapping, currency conversion or rounding correction. Each adapter advertises the currencies it actually implements, even if the shared schema accepts more.
 
@@ -72,6 +72,15 @@ When the Xero adapter is reachable, preparation also checks each line against th
 A credit note posted with **Allocate** records its allocation separately (`allocation`: `pending`, `allocated` or `recorded`). `POST …/postings/:postingId/allocation` with `action: "allocate"` asks the adapter to read the allocation back and finish it; `action: "record"` records the reviewer's note when finance settled the credit in the ledger another way. Both need a pending allocation and record the reason in the posting history. An allocate request claims the allocation under the workspace lock before it calls the adapter (an `allocation_started` history entry), so a second request, or recording it by hand, while the first is with the ledger is refused with `409 allocation_in_progress`. The claim ends with the outcome (`allocation_verified`, or `allocation_not_verified` with the evidence, leaving it pending), or lapses after five minutes if the request died mid-call; allocating reads back first, so a later try never allocates twice.
 
 Routes are under `/v1/workspaces/:slug/accounting/connections/:id/customer-documents`: `GET` with `offset`, `GET /:invoiceId` and `POST /:invoiceId/prepare`.
+
+## Preparing approved expense claims
+
+An owner or admin with manage access to Accounting and Expenses can prepare a posting from an
+approved or paid claim. Preparation uses the immutable line amounts and the category accounting
+keys stored on the claim. Finance selects a reviewed tax mapping per line. The provider-neutral
+`expense_claim` snapshot includes the claimant's local user ID and the dates of the expense lines.
+The connection's adapter must declare support for expense claims and their currency to send them.
+See [Expenses](expenses.md) for the preparation flow and [Xero](xero.md) for adapter coverage.
 
 ## Dispatch and the finance review queue
 

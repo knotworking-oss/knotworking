@@ -2,6 +2,7 @@
 
 import { IntakeQuestionInput } from "@/components/intake-submission";
 import { RiskHeatMap, RiskScore } from "@/components/risk-register";
+import { ExpenseStatusBadge } from "@/components/expense-status";
 import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
 import { ContractStatusBadge } from "@/components/contract-status";
 
@@ -317,6 +318,7 @@ const sections = [
   ["risk-register", "Risk register"],
   ["service-desk", "Service desk"],
   ["contracts", "Contracts"],
+  ["expenses", "Expenses"],
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
@@ -741,6 +743,16 @@ export function Showcase() {
               <div className="flex flex-wrap gap-1.5">
                 {contractStatuses.map((status) => (
                   <ContractStatusBadge key={status} status={status} />
+                ))}
+              </div>
+            </Demo>
+          </Section>
+
+          <Section id="expenses" title="Expenses" description="Expense claim states">
+            <Demo>
+              <div className="flex flex-wrap gap-2">
+                {(["draft", "submitted", "approved", "rejected", "paid"] as const).map((status) => (
+                  <ExpenseStatusBadge key={status} status={status} />
                 ))}
               </div>
             </Demo>

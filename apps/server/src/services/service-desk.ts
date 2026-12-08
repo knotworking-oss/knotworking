@@ -3,6 +3,9 @@ import {
   activeWorkspaceModules,
   hasModuleLevel,
   newId,
+  priorityKeys,
+  SERVICE_DESK_STATUS_PLACEHOLDER,
+  type ServiceDeskRating,
   serviceDeskClocks,
   serviceDeskPublicTicketStatus,
   SERVICE_DESK_INBOUND_PER_HOUR,
@@ -15,11 +18,13 @@ import {
   type ServiceDeskPause,
   type ServiceDeskQueueInput,
   type ServiceDeskSchedule,
-  type ServiceDeskTargets,
   type TaskActivitySource,
 } from "@knotworking/core";
 import {
+  attachments,
   customers,
+  serviceDeskCustomerTargets,
+  serviceDeskSurveys,
   lockWorkspaceLog,
   recordChanges,
   serviceDeskMessages,
@@ -37,6 +42,13 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import type { Mailer } from "../mailer";
 import { ApiError, badRequest, notFound } from "../errors";
+import { insertAttachment } from "./attachments";
+import type { ParsedUpload } from "../upload";
+import {
+  matchServiceDeskCustomer,
+  renderCannedReply,
+  requireServiceDeskCustomer,
+} from "./service-desk-settings";
 import { cleanIntakeText } from "./intake";
 import {
   deliverNotifications,
@@ -183,6 +195,7 @@ export async function listServiceDeskQueues(db: Executor, workspaceId: string) {
       targets: serviceDeskQueues.targets,
       schedule: serviceDeskQueues.schedule,
       replyAddress: serviceDeskQueues.replyAddress,
+      satisfactionSurvey: serviceDeskQueues.satisfactionSurvey,
       revision: serviceDeskQueues.revision,
     })
     .from(serviceDeskQueues)
@@ -274,15 +287,6 @@ async function enabledQueueForTeam(tx: Executor, workspaceId: string, teamId: st
 
 // ─── Tickets ────────────────────────────────────────────────────────────────
 
-async function requireCustomer(tx: Executor, workspaceId: string, customerId: string | null) {
-  if (!customerId) return;
-  const [customer] = await tx
-    .select({ status: customers.status })
-    .from(customers)
-    .where(and(eq(customers.workspaceId, workspaceId), eq(customers.id, customerId)));
-  if (customer?.status !== "active") throw badRequest("Choose an active customer");
-}
-
 async function insertTicket(
   tx: Transaction,
   workspaceId: string,
@@ -321,7 +325,10 @@ export async function openTicketForSubmission(
   if (!active.includes("service_desk")) return false;
   const queue = await enabledQueueForTeam(tx, workspaceId, task.teamId);
   if (!queue) return false;
-  await insertTicket(tx, workspaceId, null, queue, task.id, requester, null);
+  const customerId = active.includes("customers")
+    ? await matchServiceDeskCustomer(tx, workspaceId, requester.email)
+    : null;
+  await insertTicket(tx, workspaceId, null, queue, task.id, requester, customerId);
   return true;
 }
 
@@ -335,6 +342,7 @@ export async function openTicket(
     requesterName: string | null;
     customerId: string | null;
   },
+  customersActive = false,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -350,7 +358,10 @@ export async function openTicket(
     if (existing) throw new ApiError(409, "ticket_exists", "This task is already a ticket");
     const queue = await enabledQueueForTeam(tx, workspaceId, task.teamId);
     if (!queue) throw badRequest("The task's team has no enabled service desk queue");
-    await requireCustomer(tx, workspaceId, input.customerId);
+    if (input.customerId) await requireServiceDeskCustomer(tx, workspaceId, input.customerId);
+    const customerId =
+      input.customerId ??
+      (customersActive ? await matchServiceDeskCustomer(tx, workspaceId, input.requesterEmail) : null);
     await insertTicket(
       tx,
       workspaceId,
@@ -358,7 +369,7 @@ export async function openTicket(
       queue,
       task.id,
       { email: input.requesterEmail, name: input.requesterName },
-      input.customerId,
+      customerId,
     );
   });
   return { taskId: input.taskId };
@@ -376,11 +387,12 @@ export async function updateTicket(
     waitingOnRequester?: boolean;
   },
   canManage: boolean,
+  customersActive = false,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const ticket = await liveTicket(tx, workspaceId, taskId);
-    if (patch.customerId !== undefined) await requireCustomer(tx, workspaceId, patch.customerId);
+    if (patch.customerId) await requireServiceDeskCustomer(tx, workspaceId, patch.customerId);
     const emailChanges = patch.requesterEmail !== undefined && patch.requesterEmail !== ticket.requesterEmail;
     // Replies (and the status link with the whole conversation) go to this address.
     if (emailChanges && ticket.requesterEmail && !canManage)
@@ -389,6 +401,14 @@ export async function updateTicket(
       throw badRequest("A resolved ticket isn't waiting on anyone");
     if (patch.waitingOnRequester !== undefined)
       await setWaiting(tx, workspaceId, taskId, actorId, patch.waitingOnRequester);
+    const matchedCustomer =
+      customersActive &&
+      patch.customerId === undefined &&
+      !ticket.customerId &&
+      emailChanges &&
+      patch.requesterEmail
+        ? await matchServiceDeskCustomer(tx, workspaceId, patch.requesterEmail)
+        : null;
     const changes = {
       ...(emailChanges
         ? {
@@ -398,7 +418,11 @@ export async function updateTicket(
           }
         : {}),
       ...(patch.requesterName !== undefined ? { requesterName: patch.requesterName || null } : {}),
-      ...(patch.customerId !== undefined ? { customerId: patch.customerId } : {}),
+      ...(patch.customerId !== undefined
+        ? { customerId: patch.customerId }
+        : matchedCustomer
+          ? { customerId: matchedCustomer }
+          : {}),
     };
     if (Object.keys(changes).length)
       await tx
@@ -441,7 +465,7 @@ export async function rotateTicketLink(db: Database, workspaceId: string, actorI
 }
 
 /** A ticket with its live task, its state type and its queue's targets. */
-function ticketRows(db: Executor) {
+function ticketRows(db: Executor, customersActive = false) {
   return db
     .select({
       taskId: serviceDeskTickets.taskId,
@@ -464,8 +488,10 @@ function ticketRows(db: Executor) {
       canceledAt: tasks.canceledAt,
       updatedAt: tasks.updatedAt,
       targets: serviceDeskQueues.targets,
+      customerTargets: serviceDeskCustomerTargets.targets,
       schedule: serviceDeskQueues.schedule,
       replyAddress: serviceDeskQueues.replyAddress,
+      satisfactionSurvey: serviceDeskQueues.satisfactionSurvey,
       queueName: serviceDeskQueues.name,
     })
     .from(serviceDeskTickets)
@@ -484,16 +510,43 @@ function ticketRows(db: Executor) {
         eq(serviceDeskQueues.id, serviceDeskTickets.queueId),
         eq(serviceDeskQueues.workspaceId, serviceDeskTickets.workspaceId),
       ),
+    )
+    .leftJoin(
+      customers,
+      and(
+        sql`${customersActive}`,
+        eq(customers.id, serviceDeskTickets.customerId),
+        eq(customers.workspaceId, serviceDeskTickets.workspaceId),
+        eq(customers.status, "active"),
+        isNull(customers.deletedAt),
+      ),
+    )
+    .leftJoin(
+      serviceDeskCustomerTargets,
+      and(
+        eq(serviceDeskCustomerTargets.customerId, customers.id),
+        eq(serviceDeskCustomerTargets.workspaceId, serviceDeskTickets.workspaceId),
+      ),
     );
 }
 type TicketRow = Awaited<ReturnType<ReturnType<typeof ticketRows>["where"]>>[number];
 
-async function liveTicket(tx: Executor, workspaceId: string, taskId: string) {
-  const [ticket] = await ticketRows(tx).where(
+async function liveTicket(tx: Executor, workspaceId: string, taskId: string, customersActive = false) {
+  const [ticket] = await ticketRows(tx, customersActive).where(
     and(eq(serviceDeskTickets.workspaceId, workspaceId), eq(serviceDeskTickets.taskId, taskId)),
   );
   if (!ticket) throw unavailable();
   return ticket;
+}
+
+export async function applyCannedReply(
+  db: Executor,
+  workspaceId: string,
+  actorId: string,
+  taskId: string,
+  cannedId: string,
+) {
+  return renderCannedReply(db, workspaceId, actorId, cannedId, await liveTicket(db, workspaceId, taskId));
 }
 
 const resolvedAt = (row: Pick<TicketRow, "stateType" | "completedAt" | "canceledAt" | "updatedAt">) =>
@@ -509,7 +562,9 @@ const linkLapsed = (row: TicketRow, now: Date) => {
 // narrow candidates and check each with the clocks.
 const priorityKeySql = sql`(case ${tasks.priority} when 1 then 'urgent' when 2 then 'high' when 3 then 'medium' when 4 then 'low' else 'none' end)`;
 const dueAtSql = (field: "firstResponseMinutes" | "resolutionMinutes") =>
-  sql`(date_trunc('milliseconds', ${serviceDeskTickets.createdAt}) + ((${serviceDeskQueues.targets} -> ${priorityKeySql} ->> ${field})::int * interval '1 minute'))`;
+  sql`(date_trunc('milliseconds', ${serviceDeskTickets.createdAt}) +
+    ((coalesce(${serviceDeskCustomerTargets.targets} -> ${priorityKeySql} -> ${field},
+      ${serviceDeskQueues.targets} -> ${priorityKeySql} -> ${field}) #>> '{}')::int * interval '1 minute'))`;
 /** An open ticket past a target (a first response that came late counts, like the clocks). */
 const breachedSql = (now: Date) =>
   sql`(${dueAtSql("firstResponseMinutes")} < coalesce(date_trunc('milliseconds', ${serviceDeskTickets.firstRespondedAt}), ${now.toISOString()}::timestamptz) or ${dueAtSql("resolutionMinutes")} < ${now.toISOString()}::timestamptz)`;
@@ -535,8 +590,13 @@ const openPause = (pauses: readonly ServiceDeskPause[] | undefined) =>
   pauses?.find((p) => !p.endedAt) ?? null;
 
 function present(row: TicketRow, now: Date, pauses: readonly ServiceDeskPause[] = []) {
+  const priority = priorityKeys[row.priority as Priority];
+  const targets = {
+    ...row.targets,
+    [priority]: { ...row.targets[priority], ...row.customerTargets?.[priority] },
+  };
   const clocks = serviceDeskClocks({
-    targets: row.targets as ServiceDeskTargets,
+    targets,
     priority: row.priority as Priority,
     createdAt: row.createdAt,
     firstRespondedAt: row.firstRespondedAt,
@@ -549,6 +609,8 @@ function present(row: TicketRow, now: Date, pauses: readonly ServiceDeskPause[] 
     accessNonce: _nonce,
     requesterVersion: _version,
     targets: _targets,
+    customerTargets: _customerTargets,
+    satisfactionSurvey: _satisfactionSurvey,
     schedule,
     replyAddress: _reply,
     completedAt: _c,
@@ -586,13 +648,14 @@ export async function listTickets(
   workspaceId: string,
   query: { queueId?: string; status: "open" | "breached" | "resolved"; before?: string },
   now = new Date(),
+  customersActive = false,
 ) {
   // Newest tickets first; the cursor is the last ticket's task id. The breached list narrows with
   // calendar due times in SQL, then checks business hours and pauses page by page.
   const items: ReturnType<typeof present>[] = [];
   let before = query.before;
   for (;;) {
-    const rows = await ticketRows(db)
+    const rows = await ticketRows(db, customersActive)
       .where(
         and(
           eq(serviceDeskTickets.workspaceId, workspaceId),
@@ -625,16 +688,97 @@ const messageFields = {
   viaEmail: sql<boolean>`${serviceDeskMessages.emailDeliveryKey} is not null`,
 };
 
-export async function getTicket(db: Executor, workspaceId: string, taskId: string, now = new Date()) {
-  const ticket = await liveTicket(db, workspaceId, taskId);
+type MessageFile = { id: string; filename: string; size: number };
+type StagedFile = ParsedUpload["file"];
+
+async function withMessageFiles<T extends { id: string }>(db: Executor, workspaceId: string, messages: T[]) {
+  if (!messages.length) return [];
+  const files = await db
+    .select({
+      id: attachments.id,
+      messageId: attachments.entityId,
+      filename: attachments.filename,
+      size: attachments.size,
+    })
+    .from(attachments)
+    .where(
+      and(
+        eq(attachments.workspaceId, workspaceId),
+        eq(attachments.entityType, "service_desk_message"),
+        isNull(attachments.deletedAt),
+        inArray(
+          attachments.entityId,
+          messages.map((message) => message.id),
+        ),
+      ),
+    )
+    .orderBy(asc(attachments.createdAt), asc(attachments.id));
+  const byMessage = new Map<string, MessageFile[]>();
+  for (const { messageId, ...file } of files) {
+    const group = byMessage.get(messageId!) ?? [];
+    group.push(file);
+    byMessage.set(messageId!, group);
+  }
+  return messages.map((message) => ({ ...message, attachments: byMessage.get(message.id) ?? [] }));
+}
+
+async function attachMessageFiles(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string | null,
+  messageId: string,
+  files: readonly StagedFile[],
+) {
+  for (const file of files) {
+    await insertAttachment(tx, workspaceId, actorId, file, {
+      entityType: "service_desk_message",
+      entityId: messageId,
+    });
+  }
+}
+
+export async function getTicket(
+  db: Executor,
+  workspaceId: string,
+  taskId: string,
+  now = new Date(),
+  customersActive = false,
+) {
+  const ticket = await liveTicket(db, workspaceId, taskId, customersActive);
   const messages = await db
     .select(messageFields)
     .from(serviceDeskMessages)
-    .where(and(eq(serviceDeskMessages.workspaceId, workspaceId), eq(serviceDeskMessages.taskId, taskId)))
+    .where(
+      and(
+        eq(serviceDeskMessages.workspaceId, workspaceId),
+        eq(serviceDeskMessages.taskId, taskId),
+        isNull(serviceDeskMessages.surveyId),
+      ),
+    )
     .orderBy(desc(serviceDeskMessages.createdAt), desc(serviceDeskMessages.id))
     .limit(500);
   const pauses = (await pausesFor(db, workspaceId, [taskId])).get(taskId);
-  return { ticket: present(ticket, now, pauses), messages: messages.reverse() };
+  const satisfaction = await db
+    .select({
+      id: serviceDeskSurveys.id,
+      rating: serviceDeskSurveys.rating,
+      comment: serviceDeskSurveys.comment,
+      respondedAt: serviceDeskSurveys.respondedAt,
+    })
+    .from(serviceDeskSurveys)
+    .where(
+      and(
+        eq(serviceDeskSurveys.workspaceId, workspaceId),
+        eq(serviceDeskSurveys.taskId, taskId),
+        sql`${serviceDeskSurveys.rating} is not null`,
+      ),
+    )
+    .orderBy(desc(serviceDeskSurveys.respondedAt));
+  return {
+    ticket: present(ticket, now, pauses),
+    messages: await withMessageFiles(db, workspaceId, messages.reverse()),
+    satisfaction,
+  };
 }
 
 /**
@@ -680,9 +824,10 @@ export async function replyToTicket(
   text: string,
   expectedRequesterEmail?: string | null,
   waitOnRequester?: boolean,
+  files: readonly StagedFile[] = [],
 ) {
   const body = cleanIntakeText(text);
-  if (!body) throw badRequest("Write a reply");
+  if (!body && !files.length) throw badRequest("Write a reply or attach a file");
   const message = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const ticket = await liveTicket(tx, workspaceId, taskId);
@@ -706,6 +851,7 @@ export async function replyToTicket(
         emailState: ticket.requesterEmail ? "pending" : "none",
       })
       .returning();
+    await attachMessageFiles(tx, workspaceId, actorId, saved!.id, files);
     if (!ticket.firstRespondedAt) {
       await tx
         .update(serviceDeskTickets)
@@ -714,6 +860,7 @@ export async function replyToTicket(
     }
     if (waitOnRequester) await setWaiting(tx, workspaceId, taskId, actorId, true, saved!.createdAt);
     await recordChanges(tx, workspaceId, actorId, [
+      { entity: "service_desk_message", entityId: saved!.id, action: "upsert" },
       { entity: "service_desk_ticket", entityId: taskId, action: "upsert" },
     ]);
     return saved!;
@@ -724,15 +871,7 @@ export async function replyToTicket(
 
 // ─── Public status page ─────────────────────────────────────────────────────
 
-async function publicTicket(
-  db: Executor,
-  key: Buffer,
-  slug: string,
-  taskId: string,
-  token: string,
-  available: readonly ModuleId[],
-  now: Date,
-) {
+async function findPublicTicket(db: Executor, slug: string, taskId: string, available: readonly ModuleId[]) {
   const [workspace] = await db
     .select({ id: workspaces.id, name: workspaces.name, enabled: workspaces.enabledModules })
     .from(workspaces)
@@ -743,8 +882,67 @@ async function publicTicket(
   const [ticket] = await ticketRows(db).where(
     and(eq(serviceDeskTickets.workspaceId, workspace.id), eq(serviceDeskTickets.taskId, taskId)),
   );
-  if (!ticket || !tokenMatches(key, ticket, token) || linkLapsed(ticket, now)) throw unavailable();
+  if (!ticket) throw unavailable();
   return { workspace, ticket, active };
+}
+
+async function publicTicket(
+  db: Executor,
+  key: Buffer,
+  slug: string,
+  taskId: string,
+  token: string,
+  available: readonly ModuleId[],
+  now: Date,
+) {
+  const found = await findPublicTicket(db, slug, taskId, available);
+  if (!tokenMatches(key, found.ticket, token) || linkLapsed(found.ticket, now)) throw unavailable();
+  return found;
+}
+
+export async function publicTicketWorkspace(
+  db: Executor,
+  key: Buffer,
+  slug: string,
+  taskId: string,
+  token: string,
+  available: readonly ModuleId[],
+) {
+  return (await publicTicket(db, key, slug, taskId, token, available, new Date())).workspace.id;
+}
+
+export async function requesterAttachment(
+  db: Database,
+  key: Buffer,
+  slug: string,
+  taskId: string,
+  token: string,
+  available: readonly ModuleId[],
+  attachmentId: string,
+) {
+  return db.transaction(
+    async (tx) => {
+      const { workspace } = await publicTicket(tx, key, slug, taskId, token, available, new Date());
+      const [attachment] = await tx
+        .select({ file: attachments })
+        .from(attachments)
+        .innerJoin(serviceDeskMessages, eq(serviceDeskMessages.id, attachments.entityId))
+        .where(
+          and(
+            eq(attachments.workspaceId, workspace.id),
+            eq(attachments.id, attachmentId),
+            eq(attachments.entityType, "service_desk_message"),
+            isNull(attachments.deletedAt),
+            eq(serviceDeskMessages.workspaceId, workspace.id),
+            eq(serviceDeskMessages.taskId, taskId),
+            isNull(serviceDeskMessages.surveyId),
+          ),
+        );
+      if (!attachment) throw notFound("Attachment");
+      return attachment.file;
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
 
 export async function readPublicTicket(
@@ -781,12 +979,19 @@ async function readPublicTicketIn(
       createdAt: serviceDeskMessages.createdAt,
     })
     .from(serviceDeskMessages)
-    .where(and(eq(serviceDeskMessages.workspaceId, workspace.id), eq(serviceDeskMessages.taskId, taskId)))
+    .where(
+      and(
+        eq(serviceDeskMessages.workspaceId, workspace.id),
+        eq(serviceDeskMessages.taskId, taskId),
+        isNull(serviceDeskMessages.surveyId),
+      ),
+    )
     .orderBy(desc(serviceDeskMessages.createdAt), desc(serviceDeskMessages.id))
     .limit(500);
   messages.reverse();
   const waiting = openPause((await pausesFor(db, workspace.id, [taskId])).get(taskId));
   // Only what the requester may see: no assignee, comments, queue, internal state names or edit times.
+  const survey = await currentSurvey(db, workspace.id, ticket, now);
   const lastActivity = [ticket.createdAt, resolvedAt(ticket), messages.at(-1)?.createdAt]
     .filter((d): d is Date => !!d)
     .reduce((a, b) => (b > a ? b : a));
@@ -797,7 +1002,9 @@ async function readPublicTicketIn(
     status: serviceDeskPublicTicketStatus(ticket.stateType, !!waiting),
     openedAt: ticket.createdAt,
     updatedAt: lastActivity,
-    messages,
+    messages: await withMessageFiles(db, workspace.id, messages),
+    surveyLink:
+      survey && !survey.rating ? surveyUrl("", slug, taskId, surveyToken(key, ticket, survey.id)) : null,
   };
 }
 
@@ -810,9 +1017,10 @@ export async function replyAsRequester(
   text: string,
   available: readonly ModuleId[],
   now = new Date(),
+  files: readonly StagedFile[] = [],
 ) {
   const body = cleanIntakeText(text);
-  if (!body) throw badRequest("Write a reply");
+  if (!body && !files.length) throw badRequest("Write a reply or attach a file");
   // Check the credential before taking the workspace lock, so anonymous requests can't contend with
   // writers, then again under the lock, so a rotation can't race a reply on the old link.
   const target = (await publicTicket(db, key, slug, taskId, token, available, now)).workspace;
@@ -829,6 +1037,7 @@ export async function replyAsRequester(
       body,
       "form",
       now,
+      files,
     );
     return { workspaceId, notices };
   });
@@ -849,7 +1058,8 @@ async function recordRequesterReply(
   body: string,
   source: TaskActivitySource,
   now: Date,
-  emailDeliveryKey?: string,
+  files: readonly StagedFile[] | (() => Promise<readonly StagedFile[]>),
+  email?: { key: string; payloadHash: string | null },
 ) {
   const taskId = ticket.taskId;
   const [recent] = await tx
@@ -865,9 +1075,24 @@ async function recordRequesterReply(
     );
   if (recent!.total >= SERVICE_DESK_INBOUND_PER_HOUR)
     throw new ApiError(429, "reply_quota", "Too many replies on this ticket. Try again later.");
-  await tx
+  const [message] = await tx
     .insert(serviceDeskMessages)
-    .values({ workspaceId, taskId, direction: "inbound", body, emailDeliveryKey });
+    .values({
+      workspaceId,
+      taskId,
+      direction: "inbound",
+      body,
+      emailDeliveryKey: email?.key,
+      emailPayloadHash: email?.payloadHash,
+    })
+    .returning({ id: serviceDeskMessages.id });
+  await attachMessageFiles(
+    tx,
+    workspaceId,
+    null,
+    message!.id,
+    typeof files === "function" ? await files() : files,
+  );
   await setWaiting(tx, workspaceId, taskId, null, false, now);
   const notices: NotificationRow[] = [];
   // A completed ticket reopens like a staff state change would; a declined or closed one stays closed.
@@ -899,6 +1124,7 @@ async function recordRequesterReply(
       );
   }
   await recordChanges(tx, workspaceId, null, [
+    { entity: "service_desk_message", entityId: message!.id, action: "upsert" },
     { entity: "service_desk_ticket", entityId: taskId, action: "upsert" },
   ]);
   const access = await memberAccess(tx, workspaceId, active);
@@ -947,13 +1173,27 @@ export async function threadEmailReply(
   input: IntakeEmailInput,
   key: Buffer,
   now = new Date(),
+  receiveFiles?: () => Promise<readonly StagedFile[]>,
 ): Promise<{ taskId: string; notices: NotificationRow[] } | null> {
   const deliveryKey = replyDeliveryKey(formId, input.messageId);
   const body =
     cleanIntakeText(stripQuotedReply(input.text)).slice(0, 10_000) ||
     cleanIntakeText(input.subject).slice(0, 10_000);
+  const payloadHash = input.attachments?.length
+    ? createHash("sha256")
+        .update(
+          JSON.stringify(
+            input.attachments.map(({ filename, contentType, data }) => [filename, contentType, data]),
+          ),
+        )
+        .digest("hex")
+    : null;
   const [delivered] = await tx
-    .select({ taskId: serviceDeskMessages.taskId, body: serviceDeskMessages.body })
+    .select({
+      taskId: serviceDeskMessages.taskId,
+      body: serviceDeskMessages.body,
+      payloadHash: serviceDeskMessages.emailPayloadHash,
+    })
     .from(serviceDeskMessages)
     .where(
       and(
@@ -962,11 +1202,11 @@ export async function threadEmailReply(
       ),
     );
   if (delivered) {
-    if (delivered.body !== body)
+    if (delivered.body !== body || delivered.payloadHash !== payloadHash)
       throw new ApiError(409, "delivery_conflict", "The delivery key was already used");
     return { taskId: delivered.taskId, notices: [] };
   }
-  if (!active.includes("service_desk") || !input.from || !body) return null;
+  if (!active.includes("service_desk") || !input.from || (!body && !input.attachments?.length)) return null;
   for (const reference of emailThreadReferences(input)) {
     const taskId = threadReferenceTask(key, reference);
     if (!taskId) continue;
@@ -984,11 +1224,202 @@ export async function threadEmailReply(
       body,
       "email",
       now,
-      deliveryKey,
+      receiveFiles ?? [],
+      { key: deliveryKey, payloadHash },
     );
     return { taskId, notices };
   }
   return null;
+}
+
+// ─── Satisfaction ──────────────────────────────────────────────────────────
+
+const surveyToken = (key: Buffer, ticket: Pick<Ticket, "taskId" | "accessNonce">, surveyId: string) =>
+  createHmac("sha256", key)
+    .update(`survey:${ticket.taskId}:${ticket.accessNonce}:${surveyId}`)
+    .digest("base64url");
+
+const surveyUrl = (appUrl: string, slug: string, taskId: string, token: string) =>
+  `${appUrl}/public/service-desk/${encodeURIComponent(slug)}/${taskId}/survey#${token}`;
+
+/** Snapshot the invitation and queue its email in the same transaction as completion. */
+export async function queueSatisfactionSurvey(
+  tx: Transaction,
+  workspaceId: string,
+  taskId: string,
+  completedAt: Date,
+) {
+  const [ticket] = await tx
+    .select({
+      requesterVersion: serviceDeskTickets.requesterVersion,
+      requesterEmail: serviceDeskTickets.requesterEmail,
+      modules: workspaces.enabledModules,
+    })
+    .from(serviceDeskTickets)
+    .innerJoin(
+      serviceDeskQueues,
+      and(
+        eq(serviceDeskQueues.id, serviceDeskTickets.queueId),
+        eq(serviceDeskQueues.workspaceId, workspaceId),
+        isNull(serviceDeskQueues.deletedAt),
+        eq(serviceDeskQueues.satisfactionSurvey, true),
+      ),
+    )
+    .innerJoin(
+      workspaces,
+      and(eq(workspaces.id, serviceDeskTickets.workspaceId), isNull(workspaces.deletedAt)),
+    )
+    .where(and(eq(serviceDeskTickets.workspaceId, workspaceId), eq(serviceDeskTickets.taskId, taskId)));
+  if (!ticket || (ticket.modules && !ticket.modules.includes("service_desk"))) return;
+  const [survey] = await tx
+    .insert(serviceDeskSurveys)
+    .values({
+      workspaceId,
+      taskId,
+      completedAt,
+      requesterVersion: ticket.requesterVersion,
+    })
+    .onConflictDoNothing()
+    .returning({ id: serviceDeskSurveys.id });
+  if (survey && ticket.requesterEmail) {
+    await tx.insert(serviceDeskMessages).values({
+      workspaceId,
+      taskId,
+      surveyId: survey.id,
+      direction: "outbound",
+      body: "",
+      emailTo: ticket.requesterEmail,
+      emailRequesterVersion: ticket.requesterVersion,
+      emailState: "pending",
+    });
+  }
+}
+
+async function currentSurvey(db: Executor, workspaceId: string, ticket: TicketRow, now = new Date()) {
+  if (
+    !ticket.satisfactionSurvey ||
+    ticket.stateType !== "completed" ||
+    !ticket.completedAt ||
+    linkLapsed(ticket, now)
+  )
+    return null;
+  const [survey] = await db
+    .select()
+    .from(serviceDeskSurveys)
+    .where(
+      and(
+        eq(serviceDeskSurveys.workspaceId, workspaceId),
+        eq(serviceDeskSurveys.taskId, ticket.taskId),
+        eq(serviceDeskSurveys.completedAt, ticket.completedAt),
+        eq(serviceDeskSurveys.requesterVersion, ticket.requesterVersion),
+      ),
+    );
+  return survey ?? null;
+}
+
+async function authenticatedSurvey(
+  db: Executor,
+  key: Buffer,
+  slug: string,
+  taskId: string,
+  token: string,
+  available: readonly ModuleId[],
+) {
+  if (!/^[A-Za-z0-9_-]{43}$/.test(token)) throw unavailable();
+  const { workspace, ticket } = await findPublicTicket(db, slug, taskId, available);
+  const survey = await currentSurvey(db, workspace.id, ticket);
+  if (!survey || !timingSafeEqual(Buffer.from(token), Buffer.from(surveyToken(key, ticket, survey.id))))
+    throw unavailable();
+  return { workspace, ticket, survey };
+}
+
+export async function readSatisfactionSurvey(
+  db: Database,
+  key: Buffer,
+  slug: string,
+  taskId: string,
+  token: string,
+  available: readonly ModuleId[],
+) {
+  return db.transaction(
+    async (tx) => {
+      const { workspace, ticket, survey } = await authenticatedSurvey(
+        tx,
+        key,
+        slug,
+        taskId,
+        token,
+        available,
+      );
+      return {
+        workspaceName: workspace.name,
+        reference: ticket.reference,
+        title: ticket.title,
+        answered: !!survey.rating,
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
+export async function recordSatisfaction(
+  db: Database,
+  key: Buffer,
+  slug: string,
+  taskId: string,
+  token: string,
+  available: readonly ModuleId[],
+  input: { rating: ServiceDeskRating; comment?: string },
+) {
+  const { workspace } = await authenticatedSurvey(db, key, slug, taskId, token, available);
+  return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspace.id);
+    const current = await authenticatedSurvey(tx, key, slug, taskId, token, available);
+    if (current.workspace.id !== workspace.id) throw unavailable();
+    const { survey } = current;
+    if (!survey.rating) {
+      await tx
+        .update(serviceDeskSurveys)
+        .set({
+          rating: input.rating,
+          comment: cleanIntakeText(input.comment ?? "") || null,
+          respondedAt: new Date(),
+        })
+        .where(eq(serviceDeskSurveys.id, survey.id));
+      await recordChanges(tx, workspace.id, null, [
+        { entity: "service_desk_ticket", entityId: taskId, action: "upsert" },
+      ]);
+    }
+    return workspace.id;
+  });
+}
+
+export async function satisfactionReport(db: Executor, workspaceId: string) {
+  return db
+    .select({
+      queueId: serviceDeskQueues.id,
+      name: serviceDeskQueues.name,
+      invitations: count(serviceDeskSurveys.id),
+      good: sql<number>`count(*) filter (where ${serviceDeskSurveys.rating} = 'good')`.mapWith(Number),
+      okay: sql<number>`count(*) filter (where ${serviceDeskSurveys.rating} = 'okay')`.mapWith(Number),
+      bad: sql<number>`count(*) filter (where ${serviceDeskSurveys.rating} = 'bad')`.mapWith(Number),
+    })
+    .from(serviceDeskQueues)
+    .leftJoin(
+      serviceDeskTickets,
+      and(
+        eq(serviceDeskTickets.queueId, serviceDeskQueues.id),
+        eq(serviceDeskTickets.workspaceId, workspaceId),
+      ),
+    )
+    .leftJoin(tasks, and(eq(tasks.id, serviceDeskTickets.taskId), isNull(tasks.deletedAt)))
+    .leftJoin(
+      serviceDeskSurveys,
+      and(eq(serviceDeskSurveys.taskId, tasks.id), eq(serviceDeskSurveys.workspaceId, workspaceId)),
+    )
+    .where(and(eq(serviceDeskQueues.workspaceId, workspaceId), isNull(serviceDeskQueues.deletedAt)))
+    .groupBy(serviceDeskQueues.id)
+    .orderBy(asc(serviceDeskQueues.name), asc(serviceDeskQueues.id));
 }
 
 // ─── Breaches (notification sweep) ──────────────────────────────────────────
@@ -998,13 +1429,18 @@ export async function threadEmailReply(
  * assignee, or the queue's managers when it has none. The caller dedupes per ticket, target and due
  * time, so a priority change or a reopened ticket that breaches again is news again.
  */
-export async function serviceDeskBreaches(db: Executor, workspaceId: string, now: Date) {
+export async function serviceDeskBreaches(
+  db: Executor,
+  workspaceId: string,
+  now: Date,
+  customersActive = false,
+) {
   const nowSql = sql`${now.toISOString()}::timestamptz`;
   // Every candidate, in pages: a cap would let long-overdue tickets crowd out older ones for good.
   const rows: TicketRow[] = [];
   let after: { createdAt: Date; taskId: string } | null = null;
   for (;;) {
-    const page: TicketRow[] = await ticketRows(db)
+    const page: TicketRow[] = await ticketRows(db, customersActive)
       .where(
         and(
           eq(serviceDeskTickets.workspaceId, workspaceId),
@@ -1153,6 +1589,28 @@ async function sendOne(db: Database, deps: Delivery, id: string) {
       await finish({ emailState: "skipped" });
       return;
     }
+    if (m.surveyId) {
+      const survey = await currentSurvey(db, m.workspaceId, ticket, now);
+      if (!survey || survey.id !== m.surveyId || survey.rating) {
+        await finish({ emailState: "skipped" });
+        return;
+      }
+      const link = surveyUrl(deps.appUrl, found.slug, m.taskId, surveyToken(deps.key, ticket, survey.id));
+      await deps.mailer.send({
+        to: m.emailTo!,
+        subject: ticket.reference ? `How did we do? [${ticket.reference}]` : "How did we do?",
+        text: `How was the support you received for “${ticket.title}”? Share an optional rating: ${link}`,
+        messageId: replyMessageId(
+          ticketThreadReference(deps.threadKey, m.taskId),
+          m.id,
+          threadHost(deps.appUrl),
+        ),
+      });
+      await finish({ emailState: "sent", emailSentAt: new Date(), emailLastError: null });
+      return;
+    }
+    const [withFiles] = await withMessageFiles(db, m.workspaceId, [m]);
+    const fileNames = withFiles!.attachments.map((file) => file.filename);
     const link = statusLinkUrl(
       deps.appUrl,
       found.slug,
@@ -1169,11 +1627,12 @@ async function sendOne(db: Database, deps: Delivery, id: string) {
       text: [
         "Hello,",
         "",
-        m.body,
+        m.body.replaceAll(SERVICE_DESK_STATUS_PLACEHOLDER, () => link),
         "",
         SERVICE_DESK_REPLY_MARKER,
         `${found.workspaceName}`,
         `See the request and reply: ${link}`,
+        ...(fileNames.length ? [`Download from the status page: ${fileNames.join(", ")}`] : []),
       ].join("\n"),
       messageId: replyMessageId(reference, m.id, host),
       inReplyTo: threadRootId(reference, host),

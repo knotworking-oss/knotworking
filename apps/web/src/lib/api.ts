@@ -1905,6 +1905,8 @@ export const getServiceDeskTickets = (
   slug: string,
   query: { queueId?: string; status?: "open" | "breached" | "resolved"; before?: string },
 ) => load((api) => unwrap(ws(api)["service-desk"].tickets.$get({ param: { slug }, query })));
+export const getServiceDeskSatisfaction = (slug: string) =>
+  load((api) => unwrap(ws(api)["service-desk"].satisfaction.$get({ param: { slug } })));
 export type ServiceDeskQueue = Awaited<ReturnType<typeof getServiceDeskQueues>>["queues"][number];
 export type ServiceDeskTicketRow = Awaited<ReturnType<typeof getServiceDeskTickets>>["items"][number];
 

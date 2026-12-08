@@ -194,6 +194,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "read");
     await assertReceiptRead(c, row);
+    if (row.entityType === "service_desk_message") throw notFound("Attachment link");
     return c.json(
       makeAttachmentLink(
         c.var.attachmentLinkKey,
@@ -220,6 +221,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
       assertParentModule(c, row, "write");
       assertReceiptWrite(c, row);
+      if (row.entityType === "service_desk_message") throw notFound("Replaceable attachment");
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;

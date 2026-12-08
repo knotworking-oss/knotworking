@@ -32,6 +32,27 @@ describe("Service desk tools", () => {
     }
   });
 
+  it("applies a saved reply as a draft without posting a message", async () => {
+    const { call, fake, close } = await connect({ modules });
+    try {
+      const { queue, canned, taskId } = fake.serviceDesk;
+      const listed = await call("list_service_desk_canned_replies", {
+        workspace: "acme",
+        queue_id: queue.id,
+      });
+      expect(listed.data.replies).toEqual([canned]);
+      const draft = await call("apply_service_desk_canned_reply", {
+        workspace: "acme",
+        task_id: taskId,
+        canned_reply_id: canned.id,
+      });
+      expect(draft.data.body).toBe("Hi Sam, we are looking into SUP-1. {{status_link}}");
+      expect(fake.serviceDesk.messages).toEqual([]);
+    } finally {
+      await close();
+    }
+  });
+
   it("offers replies only with the API access switch, and passes the expected requester", async () => {
     const hidden = await connect({ modules });
     try {

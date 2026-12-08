@@ -1,4 +1,9 @@
-import type { ServiceDeskSchedule, ServiceDeskTargets } from "@knotworking/core";
+import type {
+  ServiceDeskRating,
+  ServiceDeskSchedule,
+  ServiceDeskTargetOverrides,
+  ServiceDeskTargets,
+} from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import { boolean, check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { teams, users } from "../schema";
@@ -22,6 +27,7 @@ export const serviceDeskQueues = pgTable(
     schedule: jsonb("schedule").$type<ServiceDeskSchedule>(),
     /** Where the email relay takes replies for this queue; reply emails plus-address it. */
     replyAddress: text("reply_address"),
+    satisfactionSurvey: boolean("satisfaction_survey").notNull().default(false),
     revision: uuid("revision").notNull(),
     ...timestamps(),
   },
@@ -64,6 +70,50 @@ export const serviceDeskTickets = pgTable(
   ],
 );
 
+export const serviceDeskCannedReplies = pgTable(
+  "service_desk_canned_replies",
+  {
+    id: pk(),
+    workspaceId: workspaceRef(),
+    queueId: uuid("queue_id").references(() => serviceDeskQueues.id),
+    title: text("title").notNull(),
+    body: text("body").notNull(),
+    revision: uuid("revision").notNull(),
+    ...timestamps(),
+  },
+  (t) => [index("service_desk_canned_replies_scope_idx").on(t.workspaceId, t.queueId)],
+);
+
+export const serviceDeskCustomerTargets = pgTable("service_desk_customer_targets", {
+  id: pk(),
+  customerId: uuid("customer_id")
+    .notNull()
+    .unique()
+    .references(() => customers.id, { onDelete: "cascade" }),
+  workspaceId: workspaceRef(),
+  targets: jsonb("targets").$type<ServiceDeskTargetOverrides>().notNull(),
+});
+
+export const serviceDeskSurveys = pgTable(
+  "service_desk_surveys",
+  {
+    id: pk(),
+    workspaceId: workspaceRef(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => serviceDeskTickets.taskId, { onDelete: "cascade" }),
+    completedAt: ts("completed_at").notNull(),
+    requesterVersion: integer("requester_version").notNull(),
+    rating: text("rating").$type<ServiceDeskRating>(),
+    comment: text("comment"),
+    respondedAt: ts("responded_at"),
+  },
+  (t) => [
+    uniqueIndex("service_desk_surveys_resolution_idx").on(t.taskId, t.completedAt),
+    check("service_desk_surveys_rating_check", sql`${t.rating} in ('good', 'okay', 'bad')`),
+  ],
+);
+
 export const serviceDeskMessageDirections = ["outbound", "inbound"] as const;
 export const serviceDeskEmailStates = ["none", "pending", "sent", "skipped", "failed"] as const;
 
@@ -79,6 +129,9 @@ export const serviceDeskMessages = pgTable(
     direction: text("direction").$type<(typeof serviceDeskMessageDirections)[number]>().notNull(),
     authorId: uuid("author_id").references(() => users.id, { onDelete: "set null" }),
     body: text("body").notNull(),
+    /** Survey invitations share the outbox and are omitted from the conversation. */
+    surveyId: uuid("survey_id").references(() => serviceDeskSurveys.id, { onDelete: "cascade" }),
+    emailPayloadHash: text("email_payload_hash"),
     createdAt: ts("created_at").notNull().defaultNow(),
     // Durable outbox for the requester's copy (outbound only), like notification email.
     emailTo: text("email_to"),

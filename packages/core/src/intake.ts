@@ -1,3 +1,4 @@
+import { SERVICE_DESK_MAX_FILES } from "./service-desk";
 import { z } from "zod";
 
 const id = z.uuid().toLowerCase();
@@ -65,7 +66,15 @@ const emailMessageId = z
   .max(998)
   .regex(/^[!-~]+$/);
 
+/** Files decoded by the signed email relay. The API enforces the configured upload budget. */
+const intakeEmailAttachment = z.strictObject({
+  filename: z.string().min(1).max(1000),
+  contentType: z.string().max(200),
+  data: z.base64().min(4),
+});
+
 export const intakeEmailSchema = z.strictObject({
+  attachments: z.array(intakeEmailAttachment).max(SERVICE_DESK_MAX_FILES).optional(),
   messageId: z
     .string()
     .trim()

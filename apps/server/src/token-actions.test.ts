@@ -130,6 +130,7 @@ describe("API access toggles (token actions)", () => {
       "expenses.edit_drafts",
       "expenses.submit",
       "service_desk.manage_queues",
+      "service_desk.manage_settings",
       "service_desk.reply",
       "bookings.manage_resources",
     ]);

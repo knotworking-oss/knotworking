@@ -91,6 +91,10 @@ external email.
 
 ## Not in the first release
 
-Customer login, satisfaction surveys, canned replies, attachments on public messages, and
-per-customer target overrides. Business hours, pausing targets while waiting on the requester and
-inbound email threading followed in [their own plan](service-desk-threading-hours.md).
+Customer login.
+
+## Follow-up releases
+
+Business hours, pausing targets while waiting on the requester and inbound email threading
+followed in [their own plan](service-desk-threading-hours.md). Saved replies, public attachments,
+customer-specific targets and satisfaction surveys are documented in [Service desk](../service-desk.md).

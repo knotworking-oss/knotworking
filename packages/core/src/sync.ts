@@ -27,7 +27,10 @@ export const syncEntityTypes = [
   "risk_register_risk",
   "risk_register_matrix",
   "service_desk_queue",
+  "service_desk_canned_reply",
+  "service_desk_customer_target",
   "service_desk_ticket",
+  "service_desk_message",
   "expense_claim",
   "expense_settings",
   // Bookings module: resources (metadata) and bookings (times, status and who, never notes).

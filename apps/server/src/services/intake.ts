@@ -45,6 +45,7 @@ import {
 import { createTaskLink } from "./task-links";
 import { createTask, updateTask } from "./tasks";
 import { queueAutomationEvent, withAutomationScope } from "./automation-events";
+import { discardUploads, receiveEmailUploads, type ParsedUpload, type UploadStorage } from "../upload";
 import { openTicketForSubmission, threadEmailReply } from "./service-desk";
 
 type Form = typeof intakeForms.$inferSelect;
@@ -269,6 +270,7 @@ type Submission =
       input: IntakeEmailInput;
       /** Verifies service desk thread references, so replies to a ticket join it. */
       threadKey?: Buffer;
+      upload?: UploadStorage;
     };
 
 function missingAnswer(field: Field, answer: unknown) {
@@ -288,7 +290,8 @@ export async function submitIntake(
   const { channel, actorId, input } = submission;
   const workspace = await getIntakeWorkspace(db, slug, available);
   if (submission.channel === "member" && submission.workspaceId !== workspace.id) throw intakeUnavailable();
-  const result = await db.transaction(async (tx) => {
+  const staged: ParsedUpload["file"][] = [];
+  const pending = db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspace.id);
     const current = await getIntakeWorkspace(tx, slug, available);
     if (current.id !== workspace.id) throw intakeUnavailable();
@@ -322,13 +325,24 @@ export async function submitIntake(
     }
     // A requester's reply to a ticket joins it instead of opening another (and notifies at once).
     if (submission.channel === "email" && submission.threadKey) {
+      const { upload, input: email } = submission;
+      const files = email.attachments;
+      const receiveFiles =
+        upload && files?.length
+          ? async () => {
+              staged.push(...(await receiveEmailUploads(upload, workspace.id, files)));
+              return staged;
+            }
+          : undefined;
       const threaded = await threadEmailReply(
         tx,
         workspace.id,
         current.active,
         form.id,
-        submission.input,
+        email,
         submission.threadKey,
+        undefined,
+        receiveFiles,
       );
       if (threaded) return { ...threaded, workspaceId: workspace.id, threaded: true };
     }
@@ -439,6 +453,11 @@ export async function submitIntake(
       .map(([id]) => id);
     const notices = await notifyTriageItemAdded(tx, workspace.id, actorId, task, recipients);
     return { taskId: task.id, workspaceId: workspace.id, notices, threaded: false };
+  });
+  const result = await pending.catch(async (err) => {
+    if (submission.channel === "email" && submission.upload)
+      await discardUploads(submission.upload.storage, staged);
+    throw err;
   });
   if (channel === "member" && result.notices.length) onNotified?.(result.notices);
   if (result.threaded) void deliverNotifications(db, result.notices);

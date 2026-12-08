@@ -227,7 +227,7 @@ async function sweepWorkspace(
     if (active.has("production")) await sweepProduction(ctx);
     if (active.has("crm")) await sweepCrm(ctx);
     if (active.has("risk")) await sweepRiskReviews(ctx);
-    if (active.has("service_desk")) await sweepServiceDesk(ctx);
+    if (active.has("service_desk")) await sweepServiceDesk(ctx, active.has("customers"));
     if (active.has("contracts")) await sweepContracts(ctx);
 
     const created = await insertNotifications(
@@ -521,12 +521,12 @@ async function sweepCrm(ctx: Ctx) {
  * queue's managers when nobody is assigned. Once per ticket, target and due time. There is no
  * look-back: only open tickets qualify, and the first sweep of the module emails nothing.
  */
-async function sweepServiceDesk(ctx: Ctx) {
+async function sweepServiceDesk(ctx: Ctx, customersActive: boolean) {
   const handles = (id: string) =>
     hasModuleLevel(ctx.access.get(id)?.service_desk, "read") &&
     hasModuleLevel(ctx.access.get(id)?.tasks, "read");
   const managers = audience(ctx.access, "service_desk", "manage").filter(handles);
-  for (const breach of await serviceDeskBreaches(ctx.db, ctx.workspaceId, ctx.now)) {
+  for (const breach of await serviceDeskBreaches(ctx.db, ctx.workspaceId, ctx.now, customersActive)) {
     const recipients = breach.assigneeId && handles(breach.assigneeId) ? [breach.assigneeId] : managers;
     push(ctx, recipients, {
       type: "service_desk_sla_breached",

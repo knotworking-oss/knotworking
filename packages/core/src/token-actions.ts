@@ -38,6 +38,7 @@ export const tokenActionIds = [
   "expenses.edit_drafts",
   "expenses.submit",
   "service_desk.manage_queues",
+  "service_desk.manage_settings",
   "service_desk.reply",
   "contracts.edit",
   "contracts.manage",
@@ -111,7 +112,14 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     module: "service_desk",
     label: "Manage service desk queues",
     description:
-      "Tokens may create, edit and disable service desk queues, their response targets, business hours and reply addresses.",
+      "Tokens may configure service desk queues, including response targets, business hours, reply addresses and satisfaction surveys.",
+    level: "manage",
+  },
+  "service_desk.manage_settings": {
+    id: "service_desk.manage_settings",
+    module: "service_desk",
+    label: "Manage saved replies and customer targets",
+    description: "Tokens may configure saved replies and customer-specific service desk targets.",
     level: "manage",
   },
   "service_desk.reply": {

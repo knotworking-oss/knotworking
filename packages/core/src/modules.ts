@@ -144,7 +144,13 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["customers"],
     defaultAccess: "role",
     defaultActive: false,
-    syncEntities: ["service_desk_queue", "service_desk_ticket"],
+    syncEntities: [
+      "service_desk_queue",
+      "service_desk_ticket",
+      "service_desk_message",
+      "service_desk_canned_reply",
+      "service_desk_customer_target",
+    ],
   },
   contracts: {
     id: "contracts",

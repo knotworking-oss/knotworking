@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import {
   attachmentUploadFieldsSchema,
   isInlineImageType,
@@ -21,6 +22,7 @@ import {
   tasks,
   type Database,
   type Executor,
+  type Transaction,
 } from "@knotworking/db";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
@@ -170,39 +172,58 @@ export async function createAttachment(
         throw badRequest("Unknown taskId");
       if (fields.documentId && !(await assertLiveDocument(tx, workspaceId, fields.documentId)))
         throw badRequest("Unknown documentId");
+      if (fields.entityType === "service_desk_message")
+        throw badRequest("Attach files when posting the reply");
       if (fields.entityType && fields.entityId && !expenseClaim) {
         if (!(await attachmentTargetRegistry[fields.entityType].load(tx, workspaceId, fields.entityId)))
           throw badRequest("Unknown entityId");
       }
-      const [row] = await tx
-        .insert(attachments)
-        .values({
-          ...(fields.id ? { id: fields.id } : {}),
-          workspaceId,
-          uploaderId: actorId,
-          taskId: fields.taskId ?? null,
-          documentId: fields.documentId ?? null,
-          entityType: fields.entityType ?? null,
-          entityId: fields.entityId ?? null,
-          kind: fields.entityType ? (fields.kind ?? attachmentTargets[fields.entityType].kinds[0]) : null,
-          filename: sanitizeFilename(upload.file.filename),
-          contentType: sanitizeContentType(upload.file.declaredType, upload.file.sniffed),
-          size: upload.file.size,
-          storageKey: upload.file.storageKey,
-        })
-        .returning();
-      const attachment = serializeAttachment(row!);
-      await recordChanges(tx, workspaceId, actorId, [
-        expenseClaim
-          ? expenseClaimChange(expenseClaim)
-          : { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
-      ]);
-      return attachment;
+      return insertAttachment(
+        tx,
+        workspaceId,
+        actorId,
+        upload.file,
+        fields,
+        expenseClaim ? expenseClaimChange(expenseClaim) : undefined,
+      );
     });
   } catch (err) {
     await storage.delete(upload.file.storageKey).catch((e) => console.error("Could not remove upload", e));
     throw err;
   }
+}
+
+/** Record bytes staged by an upload in the caller's transaction. The caller owns cleanup. */
+export async function insertAttachment(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string | null,
+  file: ParsedUpload["file"],
+  fields: z.infer<typeof attachmentUploadFieldsSchema>,
+  parentChange?: ReturnType<typeof expenseClaimChange>,
+) {
+  const [row] = await tx
+    .insert(attachments)
+    .values({
+      ...(fields.id ? { id: fields.id } : {}),
+      workspaceId,
+      uploaderId: actorId,
+      taskId: fields.taskId ?? null,
+      documentId: fields.documentId ?? null,
+      entityType: fields.entityType ?? null,
+      entityId: fields.entityId ?? null,
+      kind: fields.entityType ? (fields.kind ?? attachmentTargets[fields.entityType].kinds[0]) : null,
+      filename: sanitizeFilename(file.filename),
+      contentType: sanitizeContentType(file.declaredType, file.sniffed),
+      size: file.size,
+      storageKey: file.storageKey,
+    })
+    .returning();
+  const attachment = serializeAttachment(row!);
+  await recordChanges(tx, workspaceId, actorId, [
+    parentChange ?? { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
+  ]);
+  return attachment;
 }
 
 export interface AttachmentActor {

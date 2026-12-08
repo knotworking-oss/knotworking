@@ -93,7 +93,7 @@ Rules that apply to every class:
 
 ### Per-module recommendations
 
-Modules that don't exist yet (Bookings, Field service) are included so that they're designed with facilities from day one. "Phase" refers to section 8.
+Bookings shipped (PR #22) and Field service is in progress, both without facility scope; they're included here so that phase 6 retrofits them on the same rules. "Phase" refers to section 8.
 
 | Module                                                                                      | Class                                                                                                                       | What carries the facility                                                                                                                                                                                                                                                                                                                                          | Phase |
 | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----- |
@@ -138,8 +138,8 @@ Modules that don't exist yet (Bookings, Field service) are included so that they
 | Contracts                                                                                   | Optional                                                                                                                    | A lease or waste contract for one site, or a group contract.                                                                                                                                                                                                                                                                                                       | 5     |
 | Expenses                                                                                    | Label                                                                                                                       | A claim line may name a facility as a cost centre. Approval rules don't change.                                                                                                                                                                                                                                                                                    | 5     |
 | Dashboards (`bi`)                                                                           | Dimension                                                                                                                   | Each scoped dataset gains a `facility` dimension and a mandatory row filter for restricted members (section 5).                                                                                                                                                                                                                                                    | each  |
-| Bookings (planned)                                                                          | Resources Required. Bookings Derived.                                                                                       | A room or a van lives at a facility. Build it this way from the start.                                                                                                                                                                                                                                                                                             | n/a   |
-| Field service (planned)                                                                     | Label                                                                                                                       | Jobs happen at customer delivery sites. The dispatching facility is a label for filtering engineers' boards.                                                                                                                                                                                                                                                       | n/a   |
+| Bookings                                                                                    | Resources Required. Bookings Derived.                                                                                       | A room or a van lives at a facility. Build it this way from the start.                                                                                                                                                                                                                                                                                             | n/a   |
+| Field service                                                                               | Label                                                                                                                       | Jobs happen at customer delivery sites. The dispatching facility is a label for filtering engineers' boards.                                                                                                                                                                                                                                                       | n/a   |
 
 ## 5. Access
 
@@ -308,9 +308,9 @@ People (home facility), Training (follows staff), Attendance (kiosk facility, pe
 
 Sales (fulfilling facility), Purchase requests, Quality (complaints, NCs, audits), Risk, Service desk queues, Contracts and Expenses (label). This phase also ships the "Group operations" BI pack and finishes the "Compare facilities" pages.
 
-### Phase 6: new modules (no separate cost)
+### Phase 6: Bookings and Field service (S)
 
-Bookings and Field service are designed with facility scope from the start (section 4) when they're built. Their plans must reference this one.
+Both were built before this plan without facility scope. Bookings resources gain a Required facility (defaulted to the primary facility, the free-text location is kept) and bookings derive it; Field service jobs gain the dispatching-facility label. Modules built after this plan declare their scoping class from the start and reference this plan.
 
 ## 9. Not in this plan
 
@@ -347,14 +347,16 @@ Bookings and Field service are designed with facility scope from the start (sect
 10. **One currency, one legal entity and one financial year per workspace.** Facilities can have their own time zone.
 11. **The facility report grants are dropped** in favour of the scope, with no loss of access for anyone.
 
-## 12. Open questions for the maintainer
+## 12. Resolved questions
 
-1. **The UI noun.** Is a per-workspace noun (Facility, Site, Outlet, Store, Branch, Kitchen, Factory) acceptable, or should it be one fixed word? "Site" reads best but collides with Site programmes in the UI.
-2. **Per-facility module levels.** Is the `read` cap enough, or do you expect "Stock manage at Leeds, Stock write at York" in the first release?
-3. **Private teams.** Should a team with a facility label ever hide its tasks from members outside that facility? This plan says no, consistent with planner decision 3 (no project-level permissions).
-4. **Facility time zones.** Do we need them in phase 1 (international groups), or should they stay hidden until a customer asks? The cost is mostly in the test surface, not the code.
-5. **Transfers across facilities.** Is a single-step transfer with access to both facilities acceptable for phase 2, or do group buyers need an in-transit state (despatch and receipt) from the start?
-6. **The default for new members.** Should new members start with `all` (as proposed, so nothing changes until an admin restricts them), or with only the inviter's default facility once a workspace has two or more?
-7. **Staff visibility.** Should restricted members see staff only by home facility, or also staff rostered or clocked in at their facilities (as proposed)? The second is right for agency and floating staff, but it shows a person's name across sites.
-8. **Group HACCP plans.** Is a single plan covering several facilities acceptable for BRCGS-audited factories, or should Required plans be enforced when a facility's kind is `factory`?
-9. **Guests.** Should guests be `selected` with no facilities by default, so they see only unscoped content until granted?
+The maintainer's open questions, answered:
+
+1. **The UI noun is a per-workspace setting,** chosen from a fixed list: Facility (default), Site, Outlet, Store, Branch, Kitchen, Factory. A fixed list keeps translations, docs and MCP tool descriptions manageable; the default avoids the clash with Site programmes, and a workspace that picks "Site" accepts it knowingly. Code and API always say `facility`.
+2. **The `read` cap is enough for the first release.** Per-facility module levels multiply the access matrix and the leak suite for a need nobody has asked for yet; they stay in section 9 and get their own plan if customers ask.
+3. **Teams with a facility label never hide tasks.** Consistent with decision 6 and planner decision 3: facility scope narrows operations, it isn't a privacy boundary.
+4. **Facility time zones ship as data in phase 1 but take effect per phase.** Phase 1 adds the column, defaulting to (and following) the workspace zone, so nothing changes and the settings field stays hidden until the workspace has two facilities. Each later phase switches its "today" and daily-record logic to `facilityTimeZone` and adds the two-zone tests for its own surfaces, so the test cost lands with the module that needs it.
+5. **Single-step transfers for phase 2.** In-transit stock stays in section 9; Despatch already models outbound movement, so it's the natural base when a group buyer asks.
+6. **New members start with `all`,** so inviting behaves as today. Two guards: an inviter can only grant facilities within their own scope (a restricted admin's invites default to and are capped by their scope), and the invite dialog shows the facility picker once a workspace has two or more facilities.
+7. **Staff visibility follows the proposal, with minimal fields.** Restricted members see staff whose home facility is visible, plus staff rostered or clocked in at a visible facility. The latter show only name, role and the shift or clock record at that facility, never HR fields (contact details, pay, training records outside the facility's requirements).
+8. **Group HACCP plans are allowed,** but a plan lists the facilities it covers explicitly, and validation, verification and review sign-offs are recorded per covered facility. A workspace setting "require one HACCP plan per factory" enforces Required plans for facilities of kind `factory` for auditors who expect it; it's off by default.
+9. **Guests default to `selected` with no facilities.** Least privilege: guests see unscoped content only until an admin grants facilities, and the invite dialog says so.

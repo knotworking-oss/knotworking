@@ -48,6 +48,7 @@ const pages: Record<string, ModuleId> = {
   sales: "sales",
   "client-services": "client_services",
   crm: "crm",
+  contracts: "contracts",
   hse: "hse",
   demand: "demand",
   production: "production",

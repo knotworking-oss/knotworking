@@ -31,6 +31,7 @@ import {
   sops,
   npdProjects,
   defenceExercises,
+  contracts,
   specifications,
   supplierQuestionnaires,
   testingSamples,
@@ -297,6 +298,19 @@ describe("attachments on module records", () => {
       ),
       npd_project: await one(
         db.insert(npdProjects).values({ workspaceId: w, code: "NPD-T", name: "Test" }).returning(),
+      ),
+      contract: await one(
+        db
+          .insert(contracts)
+          .values({
+            workspaceId: w,
+            reference: "CT-T",
+            title: "Supply",
+            partyName: "Mill Co",
+            startDate: "2026-01-01",
+            currency: "GBP",
+          })
+          .returning(),
       ),
       defence_exercise: await one(
         db
@@ -673,6 +687,12 @@ describe("attachments on module records", () => {
       haccp_calibration_record: async () => {},
       haccp_cleaning_record: () =>
         set(haccpCleaningRecords, records.haccp_cleaning_record, { verifiedAt: new Date() }),
+      contract: () =>
+        set(contracts, records.contract, {
+          status: "terminated",
+          terminatedOn: "2026-02-01",
+          terminatedAt: new Date(),
+        }),
     });
 
     it.each(Object.keys(lock))("keeps files on a locked %s but still accepts more", async (type) => {

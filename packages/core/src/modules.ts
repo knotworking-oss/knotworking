@@ -66,6 +66,7 @@ export const moduleIds = [
   "automation",
   "intake",
   "service_desk",
+  "contracts",
   "roadmap",
   "cycles",
   "food_diary",
@@ -131,6 +132,18 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "role",
     defaultActive: false,
     syncEntities: ["service_desk_queue", "service_desk_ticket"],
+  },
+  contracts: {
+    id: "contracts",
+    name: "Contracts",
+    description:
+      "A register of customer and supplier contracts: terms, renewals, notice deadlines and expiry alerts.",
+    dependsOn: [],
+    // The counterparty can be a customer of the register (Customers) or a supplier (Items).
+    enhancedBy: ["customers", "items"],
+    defaultAccess: "none",
+    defaultActive: true,
+    syncEntities: ["contract"],
   },
   roadmap: {
     id: "roadmap",

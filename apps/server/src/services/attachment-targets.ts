@@ -9,6 +9,7 @@ import {
   items,
   npdProjects,
   defenceExercises,
+  contracts,
   purchaseInvoices,
   purchaseOrders,
   purchaseReceipts,
@@ -100,6 +101,8 @@ const targets: Record<AttachmentTargetType, { table: TargetTable; locked: (row: 
   npd_project: { table: npdProjects, locked: (r) => r.status === "launched" || r.status === "cancelled" },
   // Not locked: debrief notes and photos may follow the exercise.
   defence_exercise: { table: defenceExercises, locked: () => false },
+  // A term's papers are final once it is terminated or renewed (the next term has its own files).
+  contract: { table: contracts, locked: (r) => r.status === "terminated" || r.status === "renewed" },
   testing_sample: { table: testingSamples, locked: (r) => r.status !== "awaiting_results" },
 };
 

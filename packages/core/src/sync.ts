@@ -35,6 +35,8 @@ export const syncEntityTypes = [
   "crm_lead",
   "crm_opportunity",
   "crm_activity",
+  // Contracts: ids and revisions only; contracts are read through queries.
+  "contract",
   "workspace_member",
   /** A member's level in one module (`member_module_access`). Clients refetch when their own changes. */
   "module_access",

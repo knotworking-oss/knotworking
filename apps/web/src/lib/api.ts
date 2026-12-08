@@ -7,6 +7,7 @@ import {
   type CcpLogReviewStatus,
   type CostingBatchListStatus,
   type CostingPeriod,
+  type ContractListQuery,
   type CrmActivityListQuery,
   type CrmLeadListQuery,
   type CrmOpportunityListQuery,
@@ -164,6 +165,20 @@ export const getCrmFollowUps = (
   slug: string,
   query: Pick<Partial<CrmActivityListQuery>, "owner" | "status">,
 ) => load((api) => unwrap(ws(api).crm.activities.$get({ param: { slug }, query })));
+
+export const getContracts = (
+  slug: string,
+  query: { [K in Exclude<keyof ContractListQuery, "status" | "type">]?: string } & {
+    status?: ContractListQuery["status"];
+    type?: ContractListQuery["type"];
+  },
+) => load((api) => unwrap(ws(api).contracts.$get({ param: { slug }, query })));
+
+export const getContract = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).contracts[":id"].$get({ param: { slug, id } })));
+
+export type ContractRow = Awaited<ReturnType<typeof getContracts>>["contracts"][number];
+export type ContractDetail = Awaited<ReturnType<typeof getContract>>;
 
 export type CrmPipeline = Awaited<ReturnType<typeof getCrmPipeline>>;
 export type CrmStage = Awaited<ReturnType<typeof getCrmStages>>["stages"][number];

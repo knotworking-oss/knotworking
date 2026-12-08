@@ -277,6 +277,7 @@ describe("resolveModuleAccess", () => {
       automation: "none",
       intake: "none",
       service_desk: "none",
+      contracts: "none",
       roadmap: "none",
       cycles: "none",
       food_diary: "none",

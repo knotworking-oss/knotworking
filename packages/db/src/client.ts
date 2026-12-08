@@ -66,7 +66,10 @@ export function createDb(
   else if (url !== "memory://") throw new Error(`Unsupported DATABASE_URL: ${url}`);
 
   if (dataDir) mkdirSync(dataDir, { recursive: true });
-  const client = new PGlite(dataDir);
+  return createPgliteHandle(new PGlite(dataDir));
+}
+
+export function createPgliteHandle(client: PGlite): DbHandle {
   return {
     db: drizzlePglite({ client, schema }) as unknown as Database,
     driver: "pglite",

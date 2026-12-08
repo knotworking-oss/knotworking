@@ -3,20 +3,23 @@
 // and paste the summary into the PR's Verification section.
 //
 //   pnpm preflight            changed packages only (turbo --affected), changed files for Prettier
-//   pnpm preflight --full     every package and every file
+//   pnpm preflight --full     every package, changed files for Prettier
+// In --full mode Prettier checks the whole repo if its config, ignore files, a package manifest
+// or the pnpm lockfile changed, or if no merge base is available.
+//   pnpm preflight --format-all         check formatting across the whole repo
 //   pnpm preflight --skip=test,audit
 //   pnpm preflight --allow-unavailable   pass even when a tool (gitleaks or docker) is missing
 //
 // Steps: node, lockfile, format, migrations, typecheck, test, audit, secrets.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const stepIds = ["node", "lockfile", "format", "migrations", "typecheck", "test", "audit", "secrets"];
-const flags = new Set(["--full", "--allow-unavailable"]);
+const flags = new Set(["--full", "--format-all", "--allow-unavailable"]);
 const unknown = args.filter((a) => !flags.has(a) && !a.startsWith("--skip="));
 const full = args.includes("--full");
 const allowUnavailable = args.includes("--allow-unavailable");
@@ -30,7 +33,7 @@ const badSkips = [...skip].filter((id) => !stepIds.includes(id));
 if (unknown.length > 0 || badSkips.length > 0) {
   console.error(
     `preflight: unknown ${unknown.length > 0 ? `argument(s) ${unknown.join(" ")}` : `step id(s) ${badSkips.join(",")}`}.` +
-      ` Use --full, --allow-unavailable and --skip=<${stepIds.join("|")}>[,...].`,
+      ` Use --full, --format-all, --allow-unavailable and --skip=<${stepIds.join("|")}>[,...].`,
   );
   process.exit(2);
 }
@@ -90,6 +93,12 @@ if (!mergeBase && !full) {
 }
 // Turbo's --affected compares against the same merge base as every other step.
 if (!full) env.TURBO_SCM_BASE = mergeBase;
+const turboCache = env.KNOTWORKING_TURBO_CACHE_DIR;
+const turboArgs = [
+  "--concurrency=1",
+  ...(full ? [] : ["--affected"]),
+  ...(turboCache ? ["--cache-dir", resolve(root, turboCache)] : []),
+];
 
 const untracked = gitPaths("ls-files", "--others", "--exclude-standard");
 // Every path the branch touches, deletions included (for the migration check).
@@ -98,6 +107,12 @@ const touched = mergeBase
   : [];
 // Files that still exist, for Prettier.
 const changed = touched.filter((f) => existsSync(join(root, f)));
+const changesPrettier = touched.some((file) =>
+  /(^|\/)(\.prettierrc(?:\.[^/]+)?|prettier\.config\.[^/]+|\.prettierignore|\.gitignore|\.editorconfig|package\.json|pnpm-lock\.yaml)$/.test(
+    file,
+  ),
+);
+const formatAll = args.includes("--format-all") || (full && (!mergeBase || changesPrettier));
 
 const steps = [
   {
@@ -117,11 +132,11 @@ const steps = [
   },
   {
     id: "format",
-    title: full ? "Prettier (all files)" : `Prettier (${changed.length} changed files)`,
+    title: formatAll ? "Prettier (all files)" : `Prettier (${changed.length} changed files)`,
     run() {
-      if (full) return run("pnpm", ["exec", "prettier", "--check", "."]).ok;
+      if (formatAll) return run("pnpm", ["exec", "prettier", "--check", "."]).ok;
       if (changed.length === 0) return "skipped";
-      return run("pnpm", ["exec", "prettier", "--check", "--ignore-unknown", ...changed]).ok;
+      return run("pnpm", ["exec", "prettier", "--check", "--ignore-unknown", "--", ...changed]).ok;
     },
   },
   {
@@ -144,23 +159,14 @@ const steps = [
   {
     id: "typecheck",
     title: "Typecheck",
-    run: () =>
-      run("pnpm", ["turbo", "run", "typecheck", "--concurrency=1", ...(full ? [] : ["--affected"])]).ok,
+    run: () => run("pnpm", ["turbo", "run", "typecheck", ...turboArgs]).ok,
   },
   {
     id: "test",
     title: "Tests (dependency security + vitest)",
     run() {
       if (!run("node", ["--test", "scripts/dependency-security.test.mjs"]).ok) return false;
-      return run("pnpm", [
-        "turbo",
-        "run",
-        "test",
-        "--concurrency=1",
-        ...(full ? [] : ["--affected"]),
-        "--",
-        "--maxWorkers=2",
-      ]).ok;
+      return run("pnpm", ["turbo", "run", "test", ...turboArgs, "--", "--maxWorkers=2"]).ok;
     },
   },
   {

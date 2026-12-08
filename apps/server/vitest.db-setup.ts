@@ -1,20 +1,22 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { migrationsFolder } from "@knotworking/db";
 import { dumpTestDbTemplate, testDbTemplateEnv } from "@knotworking/db/testing";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
-// Vitest isolates modules between files. Share one snapshot across those module
-// graphs, in a private directory that belongs to this run.
+// Vitest isolates modules between files. Share one migrated snapshot across those module
+// graphs, in a private directory that belongs to this run, so it is rebuilt from the current
+// migrations every run and cannot go stale. The file name records which migrations it holds.
+// Demo data is not in the snapshot: createTestDb seeds each database against the caller's
+// clock, so date-relative fixtures (and fake timers) behave exactly as before.
 export default async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "knotworking-test-db-"));
   const previous = process.env[testDbTemplateEnv];
   try {
     const hash = createHash("sha256")
       .update(JSON.stringify(readMigrationFiles({ migrationsFolder })))
-      .update(await readFile(new URL("../../packages/db/src/seed.ts", import.meta.url)))
       .digest("hex");
     const path = join(directory, `${hash}.tar`);
     const snapshot = await dumpTestDbTemplate();

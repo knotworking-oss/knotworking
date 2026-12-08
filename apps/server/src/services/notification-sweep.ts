@@ -55,6 +55,7 @@ import { reservationChange, releaseExpiredReservations } from "./reservations-co
 import { findReservedLotProblems, reservedLotDrafts } from "./reservation-alerts";
 import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
+import { risksDueForReview } from "./risk-register";
 import { serviceDeskBreaches } from "./service-desk";
 import { contractAlertKey, contractAlerts } from "./contracts";
 import { getSiteDue } from "./site";
@@ -121,6 +122,7 @@ const SWEPT_MODULES = [
   "attendance",
   "production",
   "crm",
+  "risk",
   "service_desk",
   "contracts",
 ] as const satisfies readonly ModuleId[];
@@ -224,6 +226,7 @@ async function sweepWorkspace(
     if (active.has("attendance")) await sweepAttendance(ctx);
     if (active.has("production")) await sweepProduction(ctx);
     if (active.has("crm")) await sweepCrm(ctx);
+    if (active.has("risk")) await sweepRiskReviews(ctx);
     if (active.has("service_desk")) await sweepServiceDesk(ctx);
     if (active.has("contracts")) await sweepContracts(ctx);
 
@@ -563,6 +566,25 @@ async function sweepContracts(ctx: Ctx) {
         dueState: contractStates[alert.kind],
       },
       dedupeKey: contractAlertKey(alert.kind, contract.id),
+    });
+  }
+}
+
+async function sweepRiskReviews(ctx: Ctx) {
+  const managers = audience(ctx.access, "risk", "manage");
+  for (const risk of await risksDueForReview(ctx.db, ctx.workspaceId, ctx.today, ctx.cutoff)) {
+    const recipients =
+      risk.ownerId && hasModuleLevel(ctx.access.get(risk.ownerId)?.risk, "read") ? [risk.ownerId] : managers;
+    push(ctx, recipients, {
+      type: "risk_review_due",
+      module: "risk",
+      data: {
+        subjectId: risk.id,
+        title: risk.title,
+        dueOn: risk.nextReviewOn,
+        dueState: risk.nextReviewOn === ctx.today ? "due" : "overdue",
+      },
+      dedupeKey: `risk-review:${risk.id}:${risk.nextReviewOn}`,
     });
   }
 }

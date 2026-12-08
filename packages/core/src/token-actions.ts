@@ -33,6 +33,8 @@ export const tokenActionIds = [
   "bi.board_packs",
   "tasks.custom_fields",
   "intake.manage_forms",
+  "risk.manage_matrix",
+  "risk.create_task",
   "service_desk.manage_queues",
   "service_desk.reply",
   "contracts.edit",
@@ -72,6 +74,20 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     label: "Renew, terminate and delete contracts",
     description: "Tokens may record renewals, terminate contracts and delete them from the register.",
     level: "manage",
+  },
+  "risk.manage_matrix": {
+    id: "risk.manage_matrix",
+    module: "risk",
+    label: "Configure the risk matrix",
+    description: "Change the workspace risk matrix labels, bands and colours.",
+    level: "manage",
+  },
+  "risk.create_task": {
+    id: "risk.create_task",
+    module: "risk",
+    label: "Create treatment tasks",
+    description: "Create and link a Tasks record for a risk treatment action.",
+    level: "write",
   },
   "service_desk.manage_queues": {
     id: "service_desk.manage_queues",
@@ -358,6 +374,7 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   // Safety and security.
   personOnly("attendance", "Run roll calls", "safety"),
   personOnly("attendance", "Manage kiosk devices and pairing codes", "safety"),
+  personOnly("risk", "Record risk reviews", "attestation"),
   personOnly("service_desk", "Copy or rotate requester status links", "safety"),
   personOnly("attendance", "Issue or revoke kiosk badges", "safety"),
   personOnly("attendance", "Dismiss refused kiosk events", "safety"),

@@ -70,6 +70,7 @@ describe("parseActiveModules", () => {
         id !== "invoicing" &&
         id !== "automation" &&
         id !== "intake" &&
+        id !== "risk" &&
         id !== "service_desk" &&
         id !== "roadmap" &&
         id !== "cycles" &&
@@ -276,6 +277,7 @@ describe("resolveModuleAccess", () => {
       invoicing: "none",
       automation: "none",
       intake: "none",
+      risk: "none",
       service_desk: "none",
       contracts: "none",
       roadmap: "none",

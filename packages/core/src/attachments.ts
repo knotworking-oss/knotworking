@@ -142,6 +142,7 @@ export interface AttachmentTargetDefinition {
 }
 
 export const attachmentTargets = {
+  risk_register_risk: { module: "risk", label: "Risk register entry", kinds: ["document", "photo"] },
   hse_record: { module: "hse", label: "HSE register", kinds: ["document", "certificate"] },
   hse_entry: { module: "hse", label: "HSE verification", kinds: ["document", "certificate", "photo"] },
   hse_permit: {

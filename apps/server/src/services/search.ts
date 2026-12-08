@@ -4,6 +4,7 @@ import {
   makeSnippet,
   searchTerms,
   type DocumentSearchHit,
+  type SearchHit,
   type SearchQuery,
   type SearchResponse,
   type TaskSearchHit,
@@ -12,6 +13,7 @@ import {
   customFieldDefinitions,
   customFieldValues,
   documents,
+  riskRegisterRisks,
   tasks,
   teams,
   type Database,
@@ -210,16 +212,56 @@ export async function searchTasks(
   }));
 }
 
+async function searchRisks(
+  db: Database,
+  workspaceId: string,
+  q: string,
+  limit: number,
+): Promise<SearchHit[]> {
+  const risk = riskRegisterRisks;
+  const m = matcher(q);
+  const present = presentation(q);
+  const cand = db
+    .select({
+      id: risk.id,
+      title: risk.title,
+      updatedAt: risk.updatedAt,
+      body: sql<string>`concat_ws(chr(10), ${risk.category}, ${risk.description}, ${risk.cause}, ${risk.consequence})`.as(
+        "body",
+      ),
+    })
+    .from(risk)
+    .where(eq(risk.workspaceId, workspaceId))
+    .orderBy(desc(risk.updatedAt))
+    .limit(SEARCH_CANDIDATE_LIMIT)
+    .as("cand");
+  const vec = vectorOf(cand.title, cand.body);
+  const rows = await db
+    .select()
+    .from(cand)
+    .where(m.where({ title: cand.title, body: cand.body, vec }))
+    .orderBy(desc(m.score({ title: cand.title, vec })), desc(cand.updatedAt), cand.id)
+    .limit(limit);
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updatedAt.toISOString(),
+    ...present(row.title, null, row.body),
+  }));
+}
+
 export async function search(
   db: Database,
   workspaceId: string,
   { q, scope, limit }: SearchQuery,
   /** Kinds the caller may see (module access); a hidden kind returns no hits. */
-  visible: { documents: boolean; tasks: boolean } = { documents: true, tasks: true },
+  visible: { documents: boolean; tasks: boolean; risks?: boolean } = { documents: true, tasks: true },
 ): Promise<SearchResponse> {
-  const [docs, found] = await Promise.all([
-    scope === "tasks" || !visible.documents ? [] : searchDocuments(db, workspaceId, q, limit),
-    scope === "documents" || !visible.tasks ? [] : searchTasks(db, workspaceId, q, limit),
+  const includes = (kind: string) => scope === "all" || scope === kind;
+  const [docs, found, risks] = await Promise.all([
+    includes("documents") && visible.documents ? searchDocuments(db, workspaceId, q, limit) : [],
+    includes("tasks") && visible.tasks ? searchTasks(db, workspaceId, q, limit) : [],
+    includes("risks") && visible.risks ? searchRisks(db, workspaceId, q, limit) : undefined,
   ]);
-  return { query: q, documents: docs, tasks: found };
+  return { query: q, documents: docs, tasks: found, ...(risks ? { risks } : {}) };
 }

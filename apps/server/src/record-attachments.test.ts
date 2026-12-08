@@ -9,6 +9,7 @@ import {
   type ModuleId,
 } from "@knotworking/core";
 import {
+  riskRegisterRisks,
   hseRecords,
   hseVersions,
   hseEntries,
@@ -266,6 +267,25 @@ describe("attachments on module records", () => {
         .returning(),
     );
     records = {
+      risk_register_risk: await one(
+        db
+          .insert(riskRegisterRisks)
+          .values({
+            workspaceId: w,
+            revision: newId(),
+            title: "Risk fixture",
+            category: "Operational",
+            description: "",
+            cause: "",
+            consequence: "",
+            inherent: { likelihood: 2, impact: 3 },
+            residual: { likelihood: 1, impact: 3 },
+            reviewEveryDays: 30,
+            nextReviewOn: "2026-01-01",
+            status: "open",
+          })
+          .returning(),
+      ),
       hse_record: hseRecord,
       hse_entry: hseEntry,
       hse_permit: hsePermit,

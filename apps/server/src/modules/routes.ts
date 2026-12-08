@@ -12,6 +12,7 @@ import type { ModuleId } from "@knotworking/core";
  */
 const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/intake(\/|$)/, "intake"],
+  [/^\/risk(\/|$)/, "risk"],
   [/^\/service-desk(\/|$)/, "service_desk"],
   [/^\/roadmap(\/|$)/, "roadmap"],
   [/^\/cycles(\/|$)/, "cycles"],

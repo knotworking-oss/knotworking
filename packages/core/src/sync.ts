@@ -24,6 +24,8 @@ export const syncEntityTypes = [
   "intake_form",
   "intake_submission",
   "intake_triage",
+  "risk_register_risk",
+  "risk_register_matrix",
   "service_desk_queue",
   "service_desk_ticket",
   "workspace",

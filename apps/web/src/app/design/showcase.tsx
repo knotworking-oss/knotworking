@@ -1,6 +1,7 @@
 "use client";
 
 import { IntakeQuestionInput } from "@/components/intake-submission";
+import { RiskHeatMap, RiskScore } from "@/components/risk-register";
 import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
 import { ContractStatusBadge } from "@/components/contract-status";
 
@@ -45,6 +46,8 @@ import {
   type Priority,
   localIsoDate,
   type TagColorName,
+  assessRisk,
+  defaultRiskMatrix,
   defaultServiceDeskSchedule,
   defaultServiceDeskTargets,
   contractStatuses,
@@ -311,6 +314,7 @@ const sections = [
   ["display", "Badges & avatars"],
   ["sales", "Sales documents"],
   ["hse", "HSE attention"],
+  ["risk-register", "Risk register"],
   ["service-desk", "Service desk"],
   ["contracts", "Contracts"],
   ["knotworking", "Status & priority"],
@@ -670,6 +674,25 @@ export function Showcase() {
                   </p>
                   <p className="text-sm text-muted-foreground">The light above the visitor desk flickers.</p>
                 </div>
+              </div>
+            </Demo>
+          </Section>
+
+          <Section
+            id="risk-register"
+            title="Risk register"
+            description="Risk bands and the residual heat map."
+          >
+            <Demo>
+              <div className="space-y-3">
+                <RiskScore assessment={assessRisk(defaultRiskMatrix, { likelihood: 3, impact: 4 })} />
+                <RiskHeatMap
+                  matrix={defaultRiskMatrix}
+                  cells={[
+                    { ...assessRisk(defaultRiskMatrix, { likelihood: 3, impact: 4 }), count: 2 },
+                    { ...assessRisk(defaultRiskMatrix, { likelihood: 1, impact: 2 }), count: 3 },
+                  ]}
+                />
               </div>
             </Demo>
           </Section>

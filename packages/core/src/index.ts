@@ -108,6 +108,7 @@ export * from "./task-automation";
 export * from "./automation-pipeline";
 export * from "./material-planning";
 export * from "./intake";
+export * from "./risk-register";
 export * from "./service-desk";
 export * from "./contracts";
 export * from "./roadmap";

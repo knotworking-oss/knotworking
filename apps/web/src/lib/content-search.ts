@@ -1,4 +1,4 @@
-import { SEARCH_MIN_QUERY_LENGTH, type SearchResponse } from "@knotworking/core";
+import { SEARCH_MIN_QUERY_LENGTH, type SearchHit, type SearchResponse } from "@knotworking/core";
 import { searchWorkspace } from "@knotworking/api-client";
 import { useEffect, useState } from "react";
 import { browserApi } from "./auth-client";
@@ -11,7 +11,8 @@ export const MENU_SEARCH_LIMIT = 8;
 /** A hit worth listing under "Content matches": a document or task whose body (not just title) matched. */
 export type ContentHit =
   | { kind: "document"; hit: SearchResponse["documents"][number] }
-  | { kind: "task"; hit: SearchResponse["tasks"][number] };
+  | { kind: "task"; hit: SearchResponse["tasks"][number] }
+  | { kind: "risk"; hit: SearchHit };
 
 /** The trimmed query, or null when it is too short to search the server for. */
 export function searchableQuery(raw: string): string | null {
@@ -33,6 +34,7 @@ export function contentHits(response: SearchResponse | null): ContentHit[] {
     ...response.tasks
       .filter((hit) => hit.snippetMatches.length > 0)
       .map((hit): ContentHit => ({ kind: "task", hit })),
+    ...(response.risks ?? []).map((hit): ContentHit => ({ kind: "risk", hit })),
   ];
 }
 

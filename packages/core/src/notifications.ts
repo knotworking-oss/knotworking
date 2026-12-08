@@ -35,6 +35,7 @@ export const notificationTypes = [
   "sop_ack_overdue",
   "missed_clock_out",
   "crm_follow_up_due",
+  "risk_review_due",
   "service_desk_sla_breached",
   "contract_notice_due",
   "contract_expiring",
@@ -100,6 +101,11 @@ export const notificationTypeInfo: Record<
     label: "Requester replies",
     description: "A requester replies to a ticket you handle",
     module: "service_desk",
+  },
+  risk_review_due: {
+    label: "Risk reviews",
+    description: "A risk review is due or overdue",
+    module: "risk",
   },
   service_desk_sla_breached: {
     label: "Missed ticket targets",
@@ -415,6 +421,8 @@ export function notificationPath(n: {
     case "project_update_posted":
     case "project_update_due":
       return n.data.subjectId ? `/projects/${n.data.subjectId}#project-updates` : "/projects";
+    case "risk_review_due":
+      return n.data.subjectId ? `/risk/${n.data.subjectId}` : "/risk";
     case "training_due":
       return n.data.staffId ? `/training/staff/${n.data.staffId}` : "/training/due";
     case "cleaning_due":
@@ -510,6 +518,8 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return data.snippet ?? `Automation ran on "${data.taskTitle}"`;
     case "triage_item_added":
       return `New triage request "${data.taskTitle}"`;
+    case "risk_review_due":
+      return `Review of "${title}" ${state}${when}`;
     case "service_desk_reply_received":
       return `The requester replied on "${data.taskTitle}"`;
     case "service_desk_sla_breached":

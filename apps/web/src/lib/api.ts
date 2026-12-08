@@ -1923,3 +1923,16 @@ export const getMenus = (slug: string, offset: string | undefined) =>
   load((api) => unwrap(ws(api).menus.$get({ param: { slug }, query: { offset } })));
 export const getMenu = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).menus[":id"].$get({ param: { slug, id } })));
+
+export const getRisks = (slug: string, query: Record<string, string>) =>
+  load((api) => unwrap(ws(api).risk.risks.$get({ param: { slug }, query })));
+export const getRiskMatrix = (slug: string) =>
+  load((api) => unwrap(ws(api).risk.matrix.$get({ param: { slug } })));
+export const getRiskHeatMap = (slug: string) =>
+  load((api) => unwrap(ws(api).risk["heat-map"].$get({ param: { slug } })));
+export const getRisk = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).risk.risks[":id"].$get({ param: { slug, id } })));
+export const getRiskReviews = (slug: string, id: string, offset: string) =>
+  load((api) => unwrap(ws(api).risk.risks[":id"].reviews.$get({ param: { slug, id }, query: { offset } })));
+export const getRiskActivity = (slug: string, id: string, offset: string) =>
+  load((api) => unwrap(ws(api).risk.risks[":id"].activity.$get({ param: { slug, id }, query: { offset } })));

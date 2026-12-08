@@ -593,6 +593,7 @@ export * from "./schema/automation-pipeline";
 export * from "./schema/customer-links";
 export * from "./schema/facilities";
 export * from "./schema/intake";
+export * from "./schema/risk-register";
 export * from "./schema/service-desk";
 export * from "./schema/contracts";
 export * from "./schema/roadmap";

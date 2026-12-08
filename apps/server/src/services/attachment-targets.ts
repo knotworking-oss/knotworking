@@ -29,6 +29,7 @@ import {
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
+import { findExpenseReceiptClaim } from "./expenses";
 
 /**
  * The registry of records a file can be attached to. Adding a target is one entry in
@@ -54,7 +55,10 @@ interface TargetTable {
 }
 type Row = Record<string, unknown>;
 
-const targets: Record<AttachmentTargetType, { table: TargetTable; locked: (row: Row) => boolean }> = {
+const targets: Record<
+  Exclude<AttachmentTargetType, "expense_line">,
+  { table: TargetTable; locked: (row: Row) => boolean }
+> = {
   risk_register_risk: { table: riskRegisterRisks, locked: (r) => r.status === "closed" },
   hse_record: { table: hseRecords, locked: () => true },
   hse_entry: { table: hseEntries, locked: () => true },
@@ -110,6 +114,13 @@ const targets: Record<AttachmentTargetType, { table: TargetTable; locked: (row: 
 
 export const attachmentTargetRegistry = Object.fromEntries(
   (Object.keys(attachmentTargets) as AttachmentTargetType[]).map((type) => {
+    if (type === "expense_line") {
+      const load: AttachmentTarget["load"] = async (db, workspaceId, id) => {
+        const claim = await findExpenseReceiptClaim(db, workspaceId, id);
+        return claim ? { locked: claim.status !== "draft" } : null;
+      };
+      return [type, { module: attachmentTargets[type].module, load }];
+    }
     const { table, locked } = targets[type];
     const load: AttachmentTarget["load"] = async (db, workspaceId, id) => {
       const [row] = await db

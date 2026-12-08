@@ -1936,3 +1936,22 @@ export const getRiskReviews = (slug: string, id: string, offset: string) =>
   load((api) => unwrap(ws(api).risk.risks[":id"].reviews.$get({ param: { slug, id }, query: { offset } })));
 export const getRiskActivity = (slug: string, id: string, offset: string) =>
   load((api) => unwrap(ws(api).risk.risks[":id"].activity.$get({ param: { slug, id }, query: { offset } })));
+
+export const getExpenseClaims = (
+  slug: string,
+  query: { view?: "mine" | "queue" | "approved" | "reviewed"; q?: string; before?: string } = {},
+) => load((api) => unwrap(ws(api).expenses.claims.$get({ param: { slug }, query })));
+
+export const getExpenseClaim = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).expenses.claims[":id"].$get({ param: { slug, id } })));
+
+export const getExpenseSettings = (slug: string) =>
+  load((api) => unwrap(ws(api).expenses.settings.$get({ param: { slug } })));
+
+export const getExpenseReport = (
+  slug: string,
+  query: { group: "person" | "category" | "month"; from?: string; to?: string; offset: string },
+) => load((api) => unwrap(ws(api).expenses.reports.$get({ param: { slug }, query })));
+
+export type ExpenseClaimDetail = Awaited<ReturnType<typeof getExpenseClaim>>;
+export type ExpenseClaimRow = Awaited<ReturnType<typeof getExpenseClaims>>["claims"][number];

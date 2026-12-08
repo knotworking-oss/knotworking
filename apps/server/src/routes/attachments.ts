@@ -9,7 +9,8 @@ import {
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { AppEnv, WorkspaceEnv } from "../env";
-import { notFound } from "../errors";
+import { ApiError, notFound } from "../errors";
+import { assertExpenseReceiptRead } from "../services/expenses";
 import { assertModule } from "../middleware/modules";
 import { requireWriter } from "../middleware/roles";
 import { makeAttachmentLink } from "../services/attachment-links";
@@ -59,6 +60,22 @@ function assertParentModule(
     assertModule(c, target.module, needed);
     for (const dependency of target.requiresModules) assertModule(c, dependency, "read");
   }
+}
+
+async function assertReceiptRead(
+  c: Context<WorkspaceEnv>,
+  parent: { entityType?: string | null; entityId?: string | null },
+) {
+  if (parent.entityType !== "expense_line" || !parent.entityId) return;
+  await assertExpenseReceiptRead(c.var.db, c.var.workspace.id, parent.entityId, {
+    id: c.var.user.id,
+    canManage: hasModuleLevel(c.var.workspace.modules.expenses, "manage"),
+  });
+}
+
+function assertReceiptWrite(c: Context<WorkspaceEnv>, parent: { entityType?: string | null }) {
+  if (parent.entityType === "expense_line" && c.var.credential.kind === "token")
+    throw new ApiError(403, "token_not_allowed", "Sign in to change expense receipts.");
 }
 
 /** Who is deleting or replacing, with whether they may manage the record's module. */
@@ -122,6 +139,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
   .get("/attachments", validate("query", attachmentListQuerySchema), async (c) => {
     const { entityType, entityId } = c.req.valid("query");
     assertParentModule(c, { entityType }, "read");
+    await assertReceiptRead(c, { entityType, entityId });
     return c.json(await listRecordAttachments(c.var.db, c.var.workspace.id, entityType, entityId));
   })
   /**
@@ -136,6 +154,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     });
     try {
       assertParentModule(c, upload.fields, "write");
+      assertReceiptWrite(c, upload.fields);
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;
@@ -148,6 +167,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
   .get("/attachments/:id", validate("param", idParam), async (c) => {
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "read");
+    await assertReceiptRead(c, row);
     return c.json(serializeAttachment(row));
   })
   /**
@@ -160,6 +180,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
   .get("/attachments/:id/content", validate("param", idParam), validate("query", contentQuery), async (c) => {
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "read");
+    await assertReceiptRead(c, row);
     return serveAttachment(c, row, { download: c.req.valid("query").download === "1", revalidate: true });
   })
   /**
@@ -172,6 +193,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
   .get("/attachments/:id/link", validate("param", idParam), async (c) => {
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "read");
+    await assertReceiptRead(c, row);
     return c.json(
       makeAttachmentLink(
         c.var.attachmentLinkKey,
@@ -197,6 +219,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     try {
       row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
       assertParentModule(c, row, "write");
+      assertReceiptWrite(c, row);
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;
@@ -209,6 +232,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
         deleteActor(c, row),
         c.req.valid("param").id,
         upload,
+        row.entityType === "expense_line",
       ),
       201,
     );
@@ -216,12 +240,14 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
   .delete("/attachments/:id", requireWriter, validate("param", idParam), async (c) => {
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "write");
+    assertReceiptWrite(c, row);
     await deleteAttachment(
       c.var.db,
       c.var.storage,
       c.var.workspace.id,
       deleteActor(c, row),
       c.req.valid("param").id,
+      row.entityType === "expense_line",
     );
     return c.body(null, 204);
   })

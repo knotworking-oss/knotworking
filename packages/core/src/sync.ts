@@ -28,6 +28,9 @@ export const syncEntityTypes = [
   "risk_register_matrix",
   "service_desk_queue",
   "service_desk_ticket",
+  "expense_claim",
+  "expense_line",
+  "expense_settings",
   "workspace",
   /** Enabled modules changed. Clients fetch a new snapshot under the new scope. */
   "workspace_modules",

@@ -41,6 +41,7 @@ const pages: Record<string, ModuleId> = {
   risk: "risk",
   intake: "intake",
   "service-desk": "service_desk",
+  expenses: "expenses",
   items: "items",
   recipes: "recipes",
   stock: "stock",

@@ -52,6 +52,9 @@ export const notificationTypes = [
   "visitor_arrived",
   "reserved_lot_problem",
   "purchase_order_approval_needed",
+  "expense_claim_submitted",
+  "expense_claim_approved",
+  "expense_claim_rejected",
   "purchase_request_submitted",
   "purchase_request_decided",
   "crm_follow_up_assigned",
@@ -284,6 +287,21 @@ export const notificationTypeInfo: Record<
     description: "A draft purchase order is above the approval threshold and you can approve it for sending",
     module: "purchasing",
   },
+  expense_claim_submitted: {
+    label: "Expense claim awaiting review",
+    description: "A claimant submits an expense claim for you to review",
+    module: "expenses",
+  },
+  expense_claim_approved: {
+    label: "Expense claim approved",
+    description: "A manager approves your expense claim",
+    module: "expenses",
+  },
+  expense_claim_rejected: {
+    label: "Expense claim rejected",
+    description: "A manager rejects your expense claim",
+    module: "expenses",
+  },
   purchase_request_submitted: {
     label: "Purchase request awaiting approval",
     description: "A purchase request was assigned to you for approval",
@@ -461,6 +479,10 @@ export function notificationPath(n: {
       return n.data.subjectId ? `/production/batches/${n.data.subjectId}` : "/production";
     case "purchase_order_approval_needed":
       return n.data.subjectId ? `/purchasing/orders/${n.data.subjectId}` : "/purchasing";
+    case "expense_claim_submitted":
+    case "expense_claim_approved":
+    case "expense_claim_rejected":
+      return n.data.subjectId ? `/expenses/${n.data.subjectId}` : "/expenses";
     case "purchase_request_submitted":
     case "purchase_request_decided":
       return n.data.subjectId ? `/purchase-requests/${n.data.subjectId}` : "/purchase-requests";
@@ -580,6 +602,12 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return `${title} has arrived to see you`;
     case "purchase_order_approval_needed":
       return `${actor} drafted purchase order ${title}, which needs approval before it is sent`;
+    case "expense_claim_submitted":
+      return `${actor} submitted "${title}" for expense review`;
+    case "expense_claim_approved":
+      return `${actor} approved your expense claim "${title}"`;
+    case "expense_claim_rejected":
+      return `${actor} rejected your expense claim "${title}"`;
     case "purchase_request_submitted":
       return `${actor} sent you a purchase request to review`;
     case "purchase_request_decided":

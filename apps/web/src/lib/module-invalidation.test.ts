@@ -43,6 +43,12 @@ describe("module read-model invalidation", () => {
     expect(shouldRefreshModulePage("/acme/contracts/one", change("contract"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/contracts", change("stock_lot"))).toBe(false);
   });
+  it("refreshes Expenses lists, reports and settings from their invalidations", () => {
+    expect(shouldRefreshModulePage("/acme/expenses", change("expense_claim"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/expenses/reports", change("expense_claim"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/expenses/settings", change("expense_settings"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/expenses/approval", change("stock_lot"))).toBe(false);
+  });
   it("refreshes a module's views when a soft dependency (`enhancedBy`) changes", () => {
     expect(shouldRefreshModulePage("/acme/haccp/deviations", change("production_batch"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/quality/complaints", change("stock_lot"))).toBe(true);

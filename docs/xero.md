@@ -2,6 +2,10 @@
 
 Knotworking sends approved supplier bills, issued customer invoices and issued customer credit notes to Xero. The optional Accounting module keeps the reviewed destination, financial lines and posting history in the [private accounting outbox](accounting.md#posting-lifecycle-and-isolation).
 
+The adapter posts purchase invoices, customer invoices and customer credit notes. It declines
+employee expense claims at preparation. The shared outbox supports the `expense_claim` kind for
+providers that implement employee reimbursement.
+
 ## Set up a test app and connect
 
 1. In the [Xero Developer Portal](https://developer.xero.com/app/manage), create a **Web app** for acceptance. Choose a [Xero Demo Company](https://central.xero.com/s/article/Use-the-demo-company) with the intended base currency. Register this exact redirect URI, substituting your Knotworking web origin for `APP_URL`.

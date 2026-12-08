@@ -596,6 +596,7 @@ export * from "./schema/intake";
 export * from "./schema/risk-register";
 export * from "./schema/service-desk";
 export * from "./schema/contracts";
+export * from "./schema/expenses";
 export * from "./schema/roadmap";
 export * from "./schema/foodservice";
 export * from "./schema/retail";

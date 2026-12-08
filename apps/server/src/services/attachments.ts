@@ -14,6 +14,7 @@ import {
 import {
   attachments,
   documents,
+  lockWorkspaceLog,
   recordChanges,
   sops,
   sopVersions,
@@ -27,6 +28,7 @@ import { attachmentTargetRegistry } from "./attachment-targets";
 import type { Storage } from "../storage";
 import type { ParsedUpload } from "../upload";
 import { isAdmin } from "./members";
+import { expenseClaimChange, expenseReceiptForWrite } from "./expenses";
 
 type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -160,11 +162,15 @@ export async function createAttachment(
     if (!parsed.success) throw badRequest("Invalid fields", parsed.error.issues);
     const fields = parsed.data;
     return await db.transaction(async (tx) => {
+      const expenseClaim =
+        fields.entityType === "expense_line" && fields.entityId
+          ? await expenseReceiptForWrite(tx, workspaceId, fields.entityId, actorId)
+          : null;
       if (fields.taskId && !(await assertLiveTask(tx, workspaceId, fields.taskId)))
         throw badRequest("Unknown taskId");
       if (fields.documentId && !(await assertLiveDocument(tx, workspaceId, fields.documentId)))
         throw badRequest("Unknown documentId");
-      if (fields.entityType && fields.entityId) {
+      if (fields.entityType && fields.entityId && !expenseClaim) {
         if (!(await attachmentTargetRegistry[fields.entityType].load(tx, workspaceId, fields.entityId)))
           throw badRequest("Unknown entityId");
       }
@@ -187,7 +193,9 @@ export async function createAttachment(
         .returning();
       const attachment = serializeAttachment(row!);
       await recordChanges(tx, workspaceId, actorId, [
-        { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
+        expenseClaim
+          ? expenseClaimChange(expenseClaim)
+          : { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
       ]);
       return attachment;
     });
@@ -275,15 +283,21 @@ export async function deleteAttachment(
   workspaceId: string,
   actor: AttachmentActor,
   id: string,
+  privateReceipt = false,
 ) {
   const storageKey = await db.transaction(async (tx) => {
+    if (privateReceipt) await lockWorkspaceLog(tx, workspaceId);
     const row = await getAttachment(tx, workspaceId, id);
+    const claim =
+      row.entityType === "expense_line" && row.entityId
+        ? await expenseReceiptForWrite(tx, workspaceId, row.entityId, actor.id, actor.canManageRecordModule)
+        : null;
     assertMayDelete(row, actor);
     const block = await removalBlock(tx, workspaceId, row);
     if (block) throw block;
     await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, id));
     await recordChanges(tx, workspaceId, actor.id, [
-      { entity: "attachment", entityId: id, action: "delete" },
+      claim ? expenseClaimChange(claim) : { entity: "attachment", entityId: id, action: "delete" },
     ]);
     return row.storageKey;
   });
@@ -308,10 +322,16 @@ export async function replaceAttachment(
   actor: AttachmentActor,
   id: string,
   upload: ParsedUpload,
+  privateReceipt = false,
 ) {
   try {
     const result = await db.transaction(async (tx) => {
+      if (privateReceipt) await lockWorkspaceLog(tx, workspaceId);
       const old = await getAttachment(tx, workspaceId, id);
+      const claim =
+        old.entityType === "expense_line" && old.entityId
+          ? await expenseReceiptForWrite(tx, workspaceId, old.entityId, actor.id, actor.canManageRecordModule)
+          : null;
       if (!old.entityType || !old.entityId) {
         throw badRequest("Only files on a module record can be replaced; delete and upload instead");
       }
@@ -335,11 +355,13 @@ export async function replaceAttachment(
         .returning();
       const attachment = serializeAttachment(row!);
       const changes: Parameters<typeof recordChanges>[3] = [
-        { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
+        claim
+          ? expenseClaimChange(claim)
+          : { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
       ];
       if (!block) {
         await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, old.id));
-        changes.push({ entity: "attachment", entityId: old.id, action: "delete" });
+        if (!claim) changes.push({ entity: "attachment", entityId: old.id, action: "delete" });
       }
       await recordChanges(tx, workspaceId, actor.id, changes);
       return {

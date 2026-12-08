@@ -12,6 +12,7 @@ import { users, workspaceMembers, workspaces, type Database } from "@knotworking
 import { and, eq, isNull } from "drizzle-orm";
 import { notFound } from "../errors";
 import { findAttachment } from "./attachments";
+import { assertExpenseReceiptRead } from "./expenses";
 import { memberModuleLevels } from "./module-access";
 
 /**
@@ -158,5 +159,13 @@ export async function redeemAttachmentLink(
   );
   const needed = attachmentModules(row);
   if (needed.length === 0 || !needed.every((m) => hasModuleLevel(levels[m], "read"))) throw gone;
+  if (row.entityType === "expense_line" && row.entityId) {
+    await assertExpenseReceiptRead(db, payload.w, row.entityId, {
+      id: payload.u,
+      canManage: hasModuleLevel(levels.expenses, "manage"),
+    }).catch(() => {
+      throw gone;
+    });
+  }
   return row;
 }

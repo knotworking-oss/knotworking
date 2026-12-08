@@ -12,6 +12,7 @@ import type { InstalledAccountingAdapter } from "../registry";
 import { ApiError } from "../../errors";
 import { XeroHttpError, readXeroOrganisation, xeroAccountingRequest, xeroCurrency } from "../xero-http";
 
+type XeroDocument = Exclude<AccountingPosting, { kind: "expense_claim" }>;
 type Credit = Extract<AccountingPosting, { kind: "customer_credit_note" }>;
 
 const bindingSchema = z.object({
@@ -112,7 +113,7 @@ const xeroDocuments = {
     number: "CreditNoteNumber",
   },
 } as const satisfies Record<
-  AccountingPosting["kind"],
+  XeroDocument["kind"],
   {
     type: string;
     sourcePath: string;
@@ -121,7 +122,7 @@ const xeroDocuments = {
     number: string;
   }
 >;
-const contactOf = (document: AccountingPosting) =>
+const contactOf = (document: XeroDocument) =>
   document.kind === "purchase_invoice" ? document.supplierReference : document.customerReference;
 const creditReference = (postingKey: string, document: Credit) =>
   `KW ${postingKey} / ${document.originalInvoice.reference}`;
@@ -137,7 +138,7 @@ export function xeroDocumentIssues(
 ): string[] {
   const issues: string[] = [];
   const supplier = document.kind === "purchase_invoice";
-  if (!Object.hasOwn(xeroDocuments, document.kind)) issues.push("Xero can't receive this document type yet");
+  if (document.kind === "expense_claim") return ["This Xero adapter does not post employee expense claims"];
   if (document.kind !== "customer_credit_note") {
     if (!document.dueDate)
       issues.push(
@@ -293,7 +294,7 @@ export function createXeroAdapter(options: {
     .max(60000)
     .parse(options.timeoutMs ?? 10000);
   const transport = options.fetch ?? globalThis.fetch;
-  const urlFor = (postingKey: string, document: AccountingPosting) =>
+  const urlFor = (postingKey: string, document: XeroDocument) =>
     `${appUrl.origin}/${workspaceSlug}/${xeroDocuments[document.kind].sourcePath}/${document.sourceId}?accountingPosting=${postingKey}`;
   function prepare(postingKey: string, input: unknown) {
     z.uuid().parse(postingKey);
@@ -309,7 +310,8 @@ export function createXeroAdapter(options: {
         `The bill is in ${document.currency} but the Xero organisation uses ${binding.baseCurrency}`,
       );
     const issue = xeroDocumentIssues(document)[0];
-    if (issue) throw new PreflightIssue(issue);
+    if (document.kind === "expense_claim" || issue)
+      throw new PreflightIssue(issue ?? "Unsupported document type");
     return document;
   }
   /**
@@ -377,7 +379,7 @@ export function createXeroAdapter(options: {
       return null;
     return organisation;
   }
-  async function mappingIssue(request: Request, document: AccountingPosting) {
+  async function mappingIssue(request: Request, document: XeroDocument) {
     const id = contactOf(document).toLowerCase();
     const contact = (await lookup(`/Contacts/${id}`, request, (data) => activeContact.parse(data)))
       .Contacts[0]!;
@@ -411,14 +413,14 @@ export function createXeroAdapter(options: {
       return `Line ${index + 1} tax ${line.tax} is not ${rate}% of its net amount ${line.net} in Xero`;
     return null;
   }
-  function documentResponse(request: Request, document: AccountingPosting, externalId: string) {
+  function documentResponse(request: Request, document: XeroDocument, externalId: string) {
     z.uuid().parse(externalId);
     return request(`/${xeroDocuments[document.kind].collection}/${encodeURIComponent(externalId)}`);
   }
   function verifyDocument(
     data: unknown,
     postingKey: string,
-    document: AccountingPosting,
+    document: XeroDocument,
     externalId: string,
     checkAllocation = true,
   ): AccountingReceipt {
@@ -489,7 +491,7 @@ export function createXeroAdapter(options: {
       gross: document.gross,
     });
   }
-  async function findInvoice(request: Request, postingKey: string, document: AccountingPosting) {
+  async function findInvoice(request: Request, postingKey: string, document: XeroDocument) {
     // Purchase bill numbers are not unique. Look for the source URL under the original contact
     // and date, then verify the whole invoice by ID. Ambiguity and incomplete searches stay unknown.
     const candidates = z.object({

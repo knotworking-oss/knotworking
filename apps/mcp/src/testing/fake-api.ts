@@ -70,6 +70,7 @@ import { mountFakeMaintenance } from "./fake-maintenance";
 import { mountFakeAutomation } from "./fake-automation";
 import { mountFakeRoadmap } from "./fake-roadmap";
 import { mountFakeRiskRegister } from "./fake-risk-register";
+import { mountFakeExpenses } from "./fake-expenses";
 import { mountFakeServiceDesk } from "./fake-service-desk";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
@@ -394,6 +395,7 @@ export function createFakeApi() {
     risk: "manage",
     service_desk: "manage",
     contracts: "manage",
+    expenses: "manage",
   };
   /**
    * The token actions an owner or admin has enabled (Settings -> API access). Tests edit this set; the
@@ -417,6 +419,10 @@ export function createFakeApi() {
     ["patch", "/contracts/:id", "contracts.edit"],
     ["post", "/contracts/:id/renew", "contracts.manage"],
     ["post", "/contracts/:id/terminate", "contracts.manage"],
+    ["post", "/expenses/claims", "expenses.edit_drafts"],
+    ["post", "/expenses/claims/:id/lines", "expenses.edit_drafts"],
+    ["put", "/expenses/claims/:id/lines/:lineId", "expenses.edit_drafts"],
+    ["post", "/expenses/claims/:id/submit", "expenses.submit"],
   ];
   for (const [method, path, action] of gated) {
     app[method as "post"](`${ws}${path}`, async (c, next) => {
@@ -808,10 +814,15 @@ export function createFakeApi() {
     return c.json(backlinks("task", c.req.param("id")));
   });
 
+  const expenses = mountFakeExpenses(app, ws);
+
   /** A module record's files; the real API also checks the record exists and the module's `read` level. */
   app.get(`${ws}/attachments`, (c) => {
     const { entityType, entityId } = c.req.query();
-    const record = store.attachmentRecords[entityId ?? ""];
+    const expenseLine = entityType === "expense_line" && expenses.lines.find((line) => line.id === entityId);
+    const record = expenseLine
+      ? { locked: expenses.claim.status !== "draft" }
+      : store.attachmentRecords[entityId ?? ""];
     if (!record) return c.json(err("not_found", "The record not found"), 404);
     return c.json({
       attachments: store.attachments.filter((a) => a.entityType === entityType && a.entityId === entityId),
@@ -1297,6 +1308,7 @@ export function createFakeApi() {
     risk,
     serviceDesk,
     contracts,
+    expenses,
     itemsModule,
     recipesModule,
     specificationsModule,

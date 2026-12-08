@@ -1,4 +1,8 @@
-import { notificationListQuerySchema, notificationPreferencesSchema } from "@knotworking/core";
+import {
+  hasModuleLevel,
+  notificationListQuerySchema,
+  notificationPreferencesSchema,
+} from "@knotworking/core";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
@@ -21,6 +25,7 @@ const idParam = z.object({ id: z.uuid() });
 const see = (c: Context<WorkspaceEnv>) => ({
   tasks: canRead(c, "tasks"),
   documents: canRead(c, "docs"),
+  expenseReview: hasModuleLevel(c.var.workspace.modules.expenses, "manage"),
   modules: c.var.activeModules.filter((id) => canRead(c, id)),
 });
 

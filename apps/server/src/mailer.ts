@@ -6,6 +6,11 @@ export interface MailMessage {
   text: string;
   /** Optional HTML alternative to `text`. */
   html?: string;
+  /** Threading headers and a reply address (service desk replies). */
+  replyTo?: string;
+  messageId?: string;
+  inReplyTo?: string;
+  references?: string[];
 }
 
 export interface Mailer {

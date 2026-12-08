@@ -38,6 +38,7 @@ describe("Service desk tools", () => {
       const names = (await hidden.client.listTools()).tools.map((tool) => tool.name);
       expect(names).toContain("get_service_desk_ticket");
       expect(names).not.toContain("reply_to_service_desk_ticket");
+      expect(names).not.toContain("set_service_desk_ticket_waiting");
     } finally {
       await hidden.close();
     }
@@ -82,6 +83,28 @@ describe("Service desk tools", () => {
         expected_requester_email: null,
       });
       expect(pageOnly.data.emailState).toBe("none");
+
+      // Asking the requester something can pause the resolution clock, and resuming is a tool too.
+      const asked = await call("reply_to_service_desk_ticket", {
+        workspace: "acme",
+        task_id: taskId,
+        body: "Which browser do you use?",
+        expected_requester_email: null,
+        wait_on_requester: true,
+      });
+      expect(asked.isError).toBe(false);
+      expect(fake.serviceDesk.ticket.waitingOnRequester).toBe(true);
+      const waitTool = (await client.listTools()).tools.find(
+        (t) => t.name === "set_service_desk_ticket_waiting",
+      );
+      expect(waitTool?.annotations).toMatchObject({ readOnlyHint: false, openWorldHint: false });
+      const resumed = await call("set_service_desk_ticket_waiting", {
+        workspace: "acme",
+        task_id: taskId,
+        waiting: false,
+      });
+      expect(resumed.isError).toBe(false);
+      expect(fake.serviceDesk.ticket.waitingOnRequester).toBe(false);
     } finally {
       await close();
     }

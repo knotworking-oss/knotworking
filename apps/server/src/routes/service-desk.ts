@@ -127,6 +127,7 @@ export function serviceDeskRoutes(secret: string) {
               c.req.valid("param").taskId,
               c.req.valid("json").body,
               c.req.valid("json").expectedRequesterEmail,
+              c.req.valid("json").waitOnRequester,
             ),
             201,
           );

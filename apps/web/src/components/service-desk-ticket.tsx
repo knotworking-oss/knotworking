@@ -195,6 +195,8 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [body, setBody] = useState("");
+  const [waitAfterReply, setWaitAfterReply] = useState(false);
+  const resolved = !!ticket.resolvedAt;
   const api = ticketApi()[":taskId"];
   const param = { slug, taskId: ticket.taskId };
 
@@ -218,8 +220,18 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
     const recipient = ticket.requesterEmail;
     setBusy(true);
     try {
-      await unwrap(api.replies.$post({ param, json: { body, expectedRequesterEmail: recipient } }));
+      await unwrap(
+        api.replies.$post({
+          param,
+          json: {
+            body,
+            expectedRequesterEmail: recipient,
+            ...(waitAfterReply && !resolved ? { waitOnRequester: true } : {}),
+          },
+        }),
+      );
       setBody("");
+      setWaitAfterReply(false);
     } catch (err) {
       // The draft stays: the refreshed panel shows the new recipient before it is sent again.
       toast.error(
@@ -245,6 +257,9 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
     };
     if (await run(() => unwrap(api.$patch({ param, json })))) setEditing(false);
   }
+
+  const setWaiting = (waitingOnRequester: boolean) =>
+    run(() => unwrap(api.$patch({ param, json: { waitingOnRequester } })));
 
   async function copyLink(rotate: boolean) {
     if (rotate && !window.confirm("Make a new status link? Every link sent so far stops working.")) return;
@@ -272,7 +287,28 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
           </Button>
         )}
       </div>
-      <TicketTargets firstResponse={ticket.firstResponse} resolution={ticket.resolution} />
+      <TicketTargets
+        firstResponse={ticket.firstResponse}
+        resolution={ticket.resolution}
+        waitingSince={ticket.waitingSince}
+        businessHours={ticket.businessHours}
+      />
+      {canReply && !resolved && (
+        <p className="flex flex-wrap items-center gap-2 text-sm">
+          {ticket.waitingOnRequester ? (
+            <>
+              <span>Waiting on the requester. Their reply resumes the resolution clock.</span>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setWaiting(false)}>
+                Stop waiting
+              </Button>
+            </>
+          ) : (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void setWaiting(true)}>
+              Wait on requester
+            </Button>
+          )}
+        </p>
+      )}
       {editing && canReply ? (
         <form className="grid gap-3" onSubmit={saveRequester} aria-label="Requester">
           <RequesterFields
@@ -332,6 +368,7 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
                       : "Staff"}
                 </span>
                 <span title={message.createdAt}>{relativeTime(message.createdAt)}</span>
+                {message.direction === "inbound" && message.viaEmail && <span>by email</span>}
                 {note && (
                   <Badge variant={message.emailState === "failed" ? "destructive" : "outline"}>{note}</Badge>
                 )}
@@ -360,10 +397,20 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
               : "Shown on the status page. Add a requester email to send it by email too."}{" "}
             Use comments for internal notes.
           </p>
-          <div>
+          <div className="flex flex-wrap items-center gap-3">
             <Button type="submit" size="sm" disabled={busy || !body.trim()}>
               Send reply
             </Button>
+            {!resolved && !ticket.waitingOnRequester && (
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={waitAfterReply}
+                  onChange={(event) => setWaitAfterReply(event.target.checked)}
+                />
+                Wait for their answer
+              </label>
+            )}
           </div>
         </form>
       )}

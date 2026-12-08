@@ -440,7 +440,8 @@ export async function createTask(
 export async function updateTask(
   db: Executor,
   workspaceId: string,
-  actorId: string,
+  /** Null when a requester's reply reopens a service desk ticket. */
+  actorId: string | null,
   taskId: string,
   input: TaskUpdateInput,
   onNotified?: NotifiedCallback,

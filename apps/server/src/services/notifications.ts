@@ -645,7 +645,7 @@ export function notifyTaskCreated(
 export async function notifyTaskUpdated(
   tx: Transaction,
   workspaceId: string,
-  actorId: string,
+  actorId: string | null,
   before: TaskRow,
   after: TaskRow,
   newState: { name: string } | undefined,

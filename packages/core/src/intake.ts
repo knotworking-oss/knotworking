@@ -58,6 +58,13 @@ export const intakePublicSubmitSchema = intakeSubmitSchema.safeExtend({
     .optional(),
 });
 
+const emailMessageId = z
+  .string()
+  .trim()
+  .min(1)
+  .max(998)
+  .regex(/^[!-~]+$/);
+
 export const intakeEmailSchema = z.strictObject({
   messageId: z
     .string()
@@ -74,6 +81,12 @@ export const intakeEmailSchema = z.strictObject({
       name: z.string().trim().max(200).optional(),
     })
     .optional(),
+  /** The `In-Reply-To` header's message ID, so a service desk reply joins its ticket. */
+  inReplyTo: emailMessageId.optional(),
+  /** The `References` header's message IDs, oldest first. */
+  references: z.array(emailMessageId).max(100).optional(),
+  /** The recipient addresses (To and Cc), so a plus-addressed service desk reply joins its ticket. */
+  to: z.array(z.string().trim().toLowerCase().max(254).pipe(z.email())).max(50).optional(),
 });
 
 export type IntakeEmailInput = z.infer<typeof intakeEmailSchema>;

@@ -26,6 +26,7 @@ import {
   submitIntake,
 } from "../services/intake";
 import { emailNotifier } from "../services/notifications";
+import { deriveServiceDeskThreadKey } from "../services/service-desk";
 import { validate } from "../validate";
 
 const workspaceForm = z.object({ slug: z.string().min(1).max(100), formId: z.uuid().toLowerCase() });
@@ -131,6 +132,7 @@ const matches = (candidate: string | null | undefined, expected: string) =>
 
 export function publicIntakeRoutes(secret: string, emailSecret?: string) {
   const key = createHmac("sha256", secret).update("knotworking-intake-public/v1").digest();
+  const threadKey = deriveServiceDeskThreadKey(secret);
   const route = "/intake/:slug/:formId";
   const challenge = (slug: string, formId: string, issued: number) =>
     sign(key, `${slug}:${formId}:${issued}`);
@@ -184,6 +186,7 @@ export function publicIntakeRoutes(secret: string, emailSecret?: string) {
           channel: "email",
           actorId: null,
           input: c.req.valid("json"),
+          threadKey,
         });
         c.var.syncHub.nudge(result.workspaceId);
         return c.json({ received: true }, 202);

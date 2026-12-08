@@ -238,6 +238,7 @@ const GATED_TOOLS = [
   "post_stocktake",
   "cancel_production_batch",
   "reply_to_service_desk_ticket",
+  "set_service_desk_ticket_waiting",
 ];
 const WRITE_TOOLS = [
   "bulk_update_tasks",

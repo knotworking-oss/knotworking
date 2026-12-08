@@ -1,7 +1,7 @@
 "use client";
 
 import { IntakeQuestionInput } from "@/components/intake-submission";
-import { TargetBadge, TargetsEditor } from "@/components/service-desk";
+import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
 
 import {
   assetKinds,
@@ -44,6 +44,7 @@ import {
   type Priority,
   localIsoDate,
   type TagColorName,
+  defaultServiceDeskSchedule,
   defaultServiceDeskTargets,
 } from "@knotworking/core";
 import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
@@ -673,7 +674,7 @@ export function Showcase() {
           <Section
             id="service-desk"
             title="Service desk"
-            description="Ticket targets say their state in words; queues set targets per priority in hours."
+            description="Ticket targets say their state in words; queues set targets per priority in hours and optional business hours."
           >
             <Demo>
               <div className="grid gap-4 md:grid-cols-2">
@@ -688,8 +689,19 @@ export function Showcase() {
                   />
                   <TargetBadge label="First response" clock={{ dueAt: null, state: "met" }} />
                   <TargetBadge label="Resolution" clock={{ dueAt: null, state: "breached" }} />
+                  <TicketTargets
+                    firstResponse={{ dueAt: null, state: "met" }}
+                    resolution={{ dueAt: null, state: "on_track" }}
+                    waitingSince={new Date().toISOString()}
+                    businessHours
+                  />
                 </div>
                 <TargetsEditor value={defaultServiceDeskTargets} onChange={() => {}} />
+                <ScheduleEditor
+                  value={defaultServiceDeskSchedule("Europe/London")}
+                  defaultTimeZone="Europe/London"
+                  onChange={() => {}}
+                />
               </div>
             </Demo>
           </Section>

@@ -193,6 +193,8 @@ export const attachmentTargets = {
   npd_project: { module: "npd", label: "project", kinds: ["document", "photo", "specification"] },
   // The exercise plan, debrief notes and photos.
   defence_exercise: { module: "defence", label: "exercise", kinds: ["document", "photo"] },
+  // The signed contract, schedules, variations and correspondence of one term.
+  contract: { module: "contracts", label: "contract", kinds: ["document"] },
 } as const satisfies Record<string, AttachmentTargetDefinition>;
 export type AttachmentTargetType = keyof typeof attachmentTargets;
 

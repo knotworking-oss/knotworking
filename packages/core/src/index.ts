@@ -109,6 +109,7 @@ export * from "./automation-pipeline";
 export * from "./material-planning";
 export * from "./intake";
 export * from "./service-desk";
+export * from "./contracts";
 export * from "./roadmap";
 export * from "./cycles";
 export * from "./foodservice";

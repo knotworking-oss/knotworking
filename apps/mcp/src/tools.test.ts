@@ -61,6 +61,8 @@ const READ_TOOLS = [
   "list_service_desk_queues",
   "list_service_desk_tickets",
   "get_service_desk_ticket",
+  "list_contracts",
+  "get_contract",
   "list_views",
   "list_milestones",
   "list_initiatives",
@@ -98,6 +100,7 @@ const READ_TOOLS = [
   "list_testing_record_attachments",
   "list_npd_record_attachments",
   "list_defence_record_attachments",
+  "list_contracts_record_attachments",
   "get_sop",
   "list_outstanding_sop_reading",
   "list_sop_copies",
@@ -239,6 +242,9 @@ const GATED_TOOLS = [
   "cancel_production_batch",
   "reply_to_service_desk_ticket",
   "set_service_desk_ticket_waiting",
+  "save_contract",
+  "renew_contract",
+  "terminate_contract",
 ];
 const WRITE_TOOLS = [
   "bulk_update_tasks",

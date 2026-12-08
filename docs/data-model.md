@@ -219,6 +219,8 @@ Analytic queries never write: they run read-only under the analytic guard (`apps
 
 `service_desk_queues` holds one queue per team with its response and resolution targets per priority, optional business hours (`schedule`) and an optional reply address. `service_desk_tickets` marks a task as a ticket: queue, requester email and name, optional customer, the status-link nonce and the first response time. Due times are not stored; they derive from the ticket's creation time, the task's current priority, the queue's current targets and business hours, and `service_desk_pauses` (the intervals a ticket waited on the requester, at most one open). `service_desk_messages` is the requester-visible conversation and the durable outbox for requester email; an email reply keeps a digest of its relay message ID (`email_delivery_key`) so retries are idempotent. See [Service desk](service-desk.md).
 
+`contracts` (`0153_contracts`) is the contract register, one row per term: reference, title, type, the party (an optional customer, an optional supplier and/or `party_name`, at least one by check), owner, start and optional end date, auto-renew, notice period in days, value and currency, notes, and `previous_id` for a renewal (a partial unique index lets a live term be renewed once). Stored status is `draft`, `active`, `terminated` (with date, reason, who and when) or `renewed` (who and when); `expiring` and `expired` and the notice deadline (`end_date - notice_period_days`) are derived, never stored. Deleting is a soft delete (`deleted_at`). Sync rows carry ids and revisions only. See [Contracts](contracts.md).
+
 ## Roadmap
 
 `initiatives` holds a workspace initiative's name, description, optional member owner, project-style

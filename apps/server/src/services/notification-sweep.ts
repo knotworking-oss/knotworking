@@ -56,6 +56,7 @@ import { findReservedLotProblems, reservedLotDrafts } from "./reservation-alerts
 import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
 import { serviceDeskBreaches } from "./service-desk";
+import { contractAlertKey, contractAlerts } from "./contracts";
 import { getSiteDue } from "./site";
 import { workspaceTimeZone } from "./time-zone";
 import { getActiveWorkspaceModules } from "./workspace-modules";
@@ -121,6 +122,7 @@ const SWEPT_MODULES = [
   "production",
   "crm",
   "service_desk",
+  "contracts",
 ] as const satisfies readonly ModuleId[];
 
 /**
@@ -223,6 +225,7 @@ async function sweepWorkspace(
     if (active.has("production")) await sweepProduction(ctx);
     if (active.has("crm")) await sweepCrm(ctx);
     if (active.has("service_desk")) await sweepServiceDesk(ctx);
+    if (active.has("contracts")) await sweepContracts(ctx);
 
     const created = await insertNotifications(
       tx,
@@ -527,6 +530,39 @@ async function sweepServiceDesk(ctx: Ctx) {
       module: "service_desk",
       data: { taskTitle: breach.title, subjectId: breach.taskId, serviceTarget: breach.target },
       dedupeKey: `service-desk:${breach.taskId}:${breach.target}:${breach.dueAt}`,
+    });
+  }
+}
+
+const contractTypes = {
+  notice: "contract_notice_due",
+  expiring: "contract_expiring",
+  expired: "contract_expired",
+} as const;
+const contractStates = { notice: "soon", expiring: "expiring", expired: "expired" } as const;
+
+/**
+ * Active contract terms whose notice deadline or end date is coming up, or whose end date passed
+ * without a renewal or termination: to the owner while they can read Contracts, otherwise to the
+ * module's managers. Once per term and kind (a renewal is a new term, so it alerts afresh).
+ */
+async function sweepContracts(ctx: Ctx) {
+  const readers = new Set(audience(ctx.access, "contracts", "read"));
+  const managers = audience(ctx.access, "contracts", "manage");
+  if (readers.size === 0) return;
+  for (const alert of await contractAlerts(ctx.db, ctx.workspaceId, ctx.today, ctx.cutoff)) {
+    const { contract } = alert;
+    const recipients = contract.ownerId && readers.has(contract.ownerId) ? [contract.ownerId] : managers;
+    push(ctx, recipients, {
+      type: contractTypes[alert.kind],
+      module: "contracts",
+      data: {
+        title: `${contract.reference} ${contract.title}`,
+        subjectId: contract.id,
+        dueOn: alert.dueOn,
+        dueState: contractStates[alert.kind],
+      },
+      dedupeKey: contractAlertKey(alert.kind, contract.id),
     });
   }
 }

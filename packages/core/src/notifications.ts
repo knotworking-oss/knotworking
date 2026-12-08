@@ -36,6 +36,9 @@ export const notificationTypes = [
   "missed_clock_out",
   "crm_follow_up_due",
   "service_desk_sla_breached",
+  "contract_notice_due",
+  "contract_expiring",
+  "contract_expired",
   // Exceptions, created in the write transaction.
   "reading_out_of_limit",
   "readings_awaiting_review",
@@ -295,6 +298,21 @@ export const notificationTypeInfo: Record<
     description: "A follow-up you own on a lead or opportunity falls due",
     module: "crm",
   },
+  contract_notice_due: {
+    label: "Contract notice deadlines",
+    description: "The last day to give notice on a contract you own is coming up",
+    module: "contracts",
+  },
+  contract_expiring: {
+    label: "Contracts expiring",
+    description: "A contract you own is coming to the end of its term",
+    module: "contracts",
+  },
+  contract_expired: {
+    label: "Contracts expired",
+    description: "A contract you own passed its end date without being renewed or terminated",
+    module: "contracts",
+  },
 };
 
 export const notificationListQuerySchema = z.object({
@@ -443,6 +461,10 @@ export function notificationPath(n: {
       return n.data.subjectId && n.data.crmRecord
         ? `/crm/${n.data.crmRecord === "lead" ? "leads" : "opportunities"}/${n.data.subjectId}`
         : "/crm/follow-ups";
+    case "contract_notice_due":
+    case "contract_expiring":
+    case "contract_expired":
+      return n.data.subjectId ? `/contracts/${n.data.subjectId}` : "/contracts";
     case "reading_out_of_limit":
       return n.module === "site" ? "/site/storage" : "/haccp/deviations";
     case "readings_awaiting_review":
@@ -560,6 +582,12 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return `${actor} gave you a follow-up: ${title}${when}`;
     case "crm_follow_up_due":
       return `Follow-up ${title} ${state}${when}`;
+    case "contract_notice_due":
+      return `Notice on ${title} must be given by ${data.dueOn ?? "its deadline"}`;
+    case "contract_expiring":
+      return `${title} ends on ${data.dueOn ?? "its end date"}`;
+    case "contract_expired":
+      return `${title} ended on ${data.dueOn ?? "its end date"} and was not renewed`;
     default:
       return title;
   }

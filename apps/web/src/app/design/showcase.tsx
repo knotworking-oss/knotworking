@@ -2,6 +2,7 @@
 
 import { IntakeQuestionInput } from "@/components/intake-submission";
 import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
+import { ContractStatusBadge } from "@/components/contract-status";
 
 import {
   assetKinds,
@@ -46,6 +47,7 @@ import {
   type TagColorName,
   defaultServiceDeskSchedule,
   defaultServiceDeskTargets,
+  contractStatuses,
 } from "@knotworking/core";
 import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
 import { Badge } from "@knotworking/ui/components/badge";
@@ -310,6 +312,7 @@ const sections = [
   ["sales", "Sales documents"],
   ["hse", "HSE attention"],
   ["service-desk", "Service desk"],
+  ["contracts", "Contracts"],
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
@@ -702,6 +705,20 @@ export function Showcase() {
                   defaultTimeZone="Europe/London"
                   onChange={() => {}}
                 />
+              </div>
+            </Demo>
+          </Section>
+
+          <Section
+            id="contracts"
+            title="Contracts"
+            description="A term's status is derived from its dates: expiring from the notice deadline or 30 days before the end, expired after it."
+          >
+            <Demo>
+              <div className="flex flex-wrap gap-1.5">
+                {contractStatuses.map((status) => (
+                  <ContractStatusBadge key={status} status={status} />
+                ))}
               </div>
             </Demo>
           </Section>

@@ -35,6 +35,8 @@ export const tokenActionIds = [
   "intake.manage_forms",
   "service_desk.manage_queues",
   "service_desk.reply",
+  "contracts.edit",
+  "contracts.manage",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -55,6 +57,20 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     module: "intake",
     label: "Manage intake forms",
     description: "Tokens may configure, publish and disable intake forms and email routes.",
+    level: "manage",
+  },
+  "contracts.edit": {
+    id: "contracts.edit",
+    module: "contracts",
+    label: "Record and edit contracts",
+    description: "Tokens may add contracts to the register and change draft and active terms.",
+    level: "write",
+  },
+  "contracts.manage": {
+    id: "contracts.manage",
+    module: "contracts",
+    label: "Renew, terminate and delete contracts",
+    description: "Tokens may record renewals, terminate contracts and delete them from the register.",
     level: "manage",
   },
   "service_desk.manage_queues": {

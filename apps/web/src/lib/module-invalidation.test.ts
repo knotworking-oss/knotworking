@@ -38,6 +38,11 @@ describe("module read-model invalidation", () => {
     expect(shouldRefreshModulePage("/acme/service-desk", change("task"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/service-desk", change("stock_lot"))).toBe(false);
   });
+  it("refreshes the contract register when a contract changes", () => {
+    expect(shouldRefreshModulePage("/acme/contracts", change("contract"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/contracts/one", change("contract"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/contracts", change("stock_lot"))).toBe(false);
+  });
   it("refreshes a module's views when a soft dependency (`enhancedBy`) changes", () => {
     expect(shouldRefreshModulePage("/acme/haccp/deviations", change("production_batch"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/quality/complaints", change("stock_lot"))).toBe(true);

@@ -1,4 +1,9 @@
-import { sortKeyBetween, type SectionCreateInput, type SectionUpdateInput, type TaskActivitySource } from "@knotworking/core";
+import {
+  sortKeyBetween,
+  type SectionCreateInput,
+  type SectionUpdateInput,
+  type TaskActivitySource,
+} from "@knotworking/core";
 import {
   lockWorkspaceLog,
   projectSections,

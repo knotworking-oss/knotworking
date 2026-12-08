@@ -225,9 +225,7 @@ export const getTaskComments = cache((slug: string, id: string) =>
 
 /** The newest page of a task's history, interleaved with its comments on the task page. */
 export const getTaskActivity = cache((slug: string, id: string) =>
-  load((api) =>
-    unwrap(ws(api).tasks[":id"].activity.$get({ param: { slug, id }, query: { limit: "100" } })),
-  ),
+  load((api) => unwrap(ws(api).tasks[":id"].activity.$get({ param: { slug, id }, query: { limit: "100" } }))),
 );
 
 /** Files attached to a task, fetched per task like comments. */

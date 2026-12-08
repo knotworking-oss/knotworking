@@ -81,7 +81,13 @@ describe("task timeline", () => {
       ],
     );
     expect(timeline.map((item) => (item.kind === "activity" ? item.events.length : "comment"))).toEqual([
-      1, 1, 1, 1, 2, "comment", 1,
+      1,
+      1,
+      1,
+      1,
+      2,
+      "comment",
+      1,
     ]);
   });
 

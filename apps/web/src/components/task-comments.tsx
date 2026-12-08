@@ -94,11 +94,7 @@ export function TaskComments({
 
   // The task's own changes reach this tab through the sync log; refetch the newest history then.
   const live = idx.tasks.get(taskId);
-  const version = [
-    live?.updatedAt,
-    idx.blockedBy(taskId).length,
-    idx.blocking(taskId).length,
-  ].join("|");
+  const version = [live?.updatedAt, idx.blockedBy(taskId).length, idx.blocking(taskId).length].join("|");
   const seen = useRef(version);
   useEffect(() => {
     if (seen.current === version) return;
@@ -390,11 +386,7 @@ function ActivityItem({
             </>
           )}
           <span aria-hidden> · </span>
-          <time
-            dateTime={entry.at}
-            title={formatLongDate(entry.at, timeZone)}
-            suppressHydrationWarning
-          >
+          <time dateTime={entry.at} title={formatLongDate(entry.at, timeZone)} suppressHydrationWarning>
             {relativeTime(entry.at)}
           </time>
         </p>

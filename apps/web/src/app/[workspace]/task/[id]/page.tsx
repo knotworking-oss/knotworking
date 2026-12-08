@@ -48,18 +48,22 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 export default async function TaskPage({ params }: Props) {
   const { workspace: slug, id } = await params;
   const bootstrap = getBootstrap(slug);
-  const [boot, task, { comments }, activity, { attachments }, backlinks, time, following] = await Promise.all([
-    bootstrap,
-    getTask(slug, id),
-    getTaskComments(slug, id),
-    getTaskActivity(slug, id),
-    getTaskAttachments(slug, id),
-    getTaskBacklinks(slug, id),
-    bootstrap.then((boot) =>
-      boot.modules.some((m) => m.id === "time" && m.access !== "none") ? getTaskTimeEntries(slug, id) : null,
-    ),
-    getTaskFollowing(slug, id),
-  ]);
+  const [boot, task, { comments }, activity, { attachments }, backlinks, time, following] = await Promise.all(
+    [
+      bootstrap,
+      getTask(slug, id),
+      getTaskComments(slug, id),
+      getTaskActivity(slug, id),
+      getTaskAttachments(slug, id),
+      getTaskBacklinks(slug, id),
+      bootstrap.then((boot) =>
+        boot.modules.some((m) => m.id === "time" && m.access !== "none")
+          ? getTaskTimeEntries(slug, id)
+          : null,
+      ),
+      getTaskFollowing(slug, id),
+    ],
+  );
   const idx = indexWorkspace(boot);
   // The task's team is missing from the bootstrap when it has been archived.
   const team = idx.teams.get(task.teamId);

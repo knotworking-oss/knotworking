@@ -230,7 +230,12 @@ export async function deleteRelationsOfTask(
       source,
       row.kind === "blocks"
         ? { kind: "dependency_removed", blockingTaskId: row.blockingTaskId, blockedTaskId: row.blockedTaskId }
-        : { kind: "link_removed", link: row.kind, fromTaskId: row.blockingTaskId, toTaskId: row.blockedTaskId },
+        : {
+            kind: "link_removed",
+            link: row.kind,
+            fromTaskId: row.blockingTaskId,
+            toTaskId: row.blockedTaskId,
+          },
     );
   }
   return removed.map(relationDeleteChange);

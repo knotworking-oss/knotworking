@@ -240,7 +240,9 @@ function describeEvent(details: TaskActivityDetails, names: ActivityNames, taskI
         "another task",
       );
       if (details.kind === "dependency_added")
-        return blocked ? `marked the task as blocked by ${counterpart}` : `marked the task as blocking ${counterpart}`;
+        return blocked
+          ? `marked the task as blocked by ${counterpart}`
+          : `marked the task as blocking ${counterpart}`;
       return blocked ? `removed the block by ${counterpart}` : `removed the block on ${counterpart}`;
     }
     case "link_added":

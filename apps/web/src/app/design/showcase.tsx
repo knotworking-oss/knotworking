@@ -6,6 +6,7 @@ import { ExpenseStatusBadge } from "@/components/expense-status";
 import { BookingStatusBadge, BookingTimeline, ResourceKindBadge } from "@/components/bookings";
 import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
 import { ContractStatusBadge } from "@/components/contract-status";
+import { FieldJobPriorityBadge, FieldJobStatusBadge } from "@/components/field-job-status";
 
 import {
   assetKinds,
@@ -53,6 +54,8 @@ import {
   defaultServiceDeskSchedule,
   defaultServiceDeskTargets,
   contractStatuses,
+  fieldJobPriorities,
+  fieldJobStatuses,
 } from "@knotworking/core";
 import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
 import { Badge } from "@knotworking/ui/components/badge";
@@ -387,6 +390,7 @@ const sections = [
   ["contracts", "Contracts"],
   ["expenses", "Expenses"],
   ["bookings", "Bookings"],
+  ["field-service", "Field service"],
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
@@ -854,6 +858,23 @@ export function Showcase() {
                   canBookForOthers={false}
                   onOpenBooking={() => {}}
                 />
+              </div>
+            </Demo>
+          </Section>
+
+          <Section
+            id="field-service"
+            title="Field service"
+            description="A job runs unscheduled → scheduled → en route → on site → completed → signed off. Only high and urgent priorities are flagged."
+          >
+            <Demo>
+              <div className="flex flex-wrap gap-1.5">
+                {fieldJobStatuses.map((status) => (
+                  <FieldJobStatusBadge key={status} status={status} />
+                ))}
+                {fieldJobPriorities.map((priority) => (
+                  <FieldJobPriorityBadge key={priority} priority={priority} />
+                ))}
               </div>
             </Demo>
           </Section>

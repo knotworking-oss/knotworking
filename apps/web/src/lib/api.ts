@@ -10,6 +10,7 @@ import {
   type CostingBatchListStatus,
   type CostingPeriod,
   type ContractListQuery,
+  type FieldJobListQuery,
   type CrmActivityListQuery,
   type CrmLeadListQuery,
   type CrmOpportunityListQuery,
@@ -178,6 +179,31 @@ export const getContracts = (
 
 export const getContract = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).contracts[":id"].$get({ param: { slug, id } })));
+
+export const getFieldJobs = (
+  slug: string,
+  query: { [K in Exclude<keyof FieldJobListQuery, "status">]?: string } & {
+    status?: FieldJobListQuery["status"];
+  },
+) => load((api) => unwrap(ws(api)["field-service"].jobs.$get({ param: { slug }, query })));
+export const getFieldJob = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api)["field-service"].jobs[":id"].$get({ param: { slug, id } })));
+export const getMyFieldJobs = (slug: string) =>
+  load((api) => unwrap(ws(api)["field-service"]["my-jobs"].$get({ param: { slug } })));
+export const getFieldDispatch = (slug: string, from: string, days: number) =>
+  load((api) =>
+    unwrap(ws(api)["field-service"].dispatch.$get({ param: { slug }, query: { from, days: String(days) } })),
+  );
+export const getFieldJobTypes = (slug: string) =>
+  load((api) => unwrap(ws(api)["field-service"].types.$get({ param: { slug } })));
+export const getFieldSchedules = (slug: string, status: "active" | "paused" | "ended" | "all" = "all") =>
+  load((api) => unwrap(ws(api)["field-service"].schedules.$get({ param: { slug }, query: { status } })));
+
+export type FieldJobRow = Awaited<ReturnType<typeof getFieldJobs>>["jobs"][number];
+export type FieldJobDetail = Awaited<ReturnType<typeof getFieldJob>>;
+export type FieldJobType = Awaited<ReturnType<typeof getFieldJobTypes>>["types"][number];
+export type FieldSchedule = Awaited<ReturnType<typeof getFieldSchedules>>["schedules"][number];
+export type FieldDispatch = Awaited<ReturnType<typeof getFieldDispatch>>;
 
 export type ContractRow = Awaited<ReturnType<typeof getContracts>>["contracts"][number];
 export type ContractDetail = Awaited<ReturnType<typeof getContract>>;
@@ -1907,6 +1933,8 @@ export const getServiceDeskTickets = (
 ) => load((api) => unwrap(ws(api)["service-desk"].tickets.$get({ param: { slug }, query })));
 export const getServiceDeskSatisfaction = (slug: string) =>
   load((api) => unwrap(ws(api)["service-desk"].satisfaction.$get({ param: { slug } })));
+export const getServiceDeskTicket = (slug: string, taskId: string) =>
+  load((api) => unwrap(ws(api)["service-desk"].tickets[":taskId"].$get({ param: { slug, taskId } })));
 export type ServiceDeskQueue = Awaited<ReturnType<typeof getServiceDeskQueues>>["queues"][number];
 export type ServiceDeskTicketRow = Awaited<ReturnType<typeof getServiceDeskTickets>>["items"][number];
 

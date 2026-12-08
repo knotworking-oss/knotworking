@@ -56,6 +56,13 @@ describe("module read-model invalidation", () => {
     expect(shouldRefreshModulePage("/acme/bookings/mine", change("asset"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/bookings", change("stock_lot"))).toBe(false);
   });
+
+  it("refreshes field service pages when a job changes", () => {
+    expect(shouldRefreshModulePage("/acme/field-service", change("field_job"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/field-service/dispatch", change("field_job"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/field-service/schedules", change("field_job_schedule"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/field-service", change("stock_lot"))).toBe(false);
+  });
   it("refreshes a module's views when a soft dependency (`enhancedBy`) changes", () => {
     expect(shouldRefreshModulePage("/acme/haccp/deviations", change("production_batch"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/quality/complaints", change("stock_lot"))).toBe(true);

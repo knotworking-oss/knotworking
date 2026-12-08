@@ -9,7 +9,12 @@ import { formatLongDate } from "@/lib/format";
 import { printDateTime } from "@/lib/print";
 import { CreditDraft, InvoiceApproval, InvoiceEditor, XeroPaymentStatus } from "../invoice-controls";
 
-const sourcePaths = { sales: "sales", despatch: "despatch", service: "client-services" } as const;
+const sourcePaths = {
+  sales: "sales",
+  despatch: "despatch",
+  service: "client-services",
+  field_job: "field-service/jobs",
+} as const;
 
 export default async function Page({ params }: { params: Promise<{ workspace: string; id: string }> }) {
   const { workspace: slug, id } = await params;

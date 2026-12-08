@@ -121,7 +121,7 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
     validate("param", linkTaskParam.extend({ linkId: z.uuid() })),
     async (c) => {
       const { id, linkId } = c.req.valid("param");
-      await deleteTaskLink(c.var.db, c.var.workspace.id, c.var.user.id, id, linkId);
+      await deleteTaskLink(c.var.db, c.var.workspace.id, c.var.user.id, id, linkId, c.var.credential.kind);
       return c.body(null, 204);
     },
   )
@@ -265,6 +265,7 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
         c.req.valid("json"),
         { slug: c.var.workspace.slug, canUse: (moduleId) => canRead(c, moduleId) },
         emailNotifier(c.var),
+        c.var.credential.kind,
       ),
       201,
     ),
@@ -286,6 +287,12 @@ export const taskRoutes = new Hono<WorkspaceEnv>()
       ),
   )
   .delete("/projects/:id", requireWriter, validate("param", idParam), async (c) => {
-    await deleteProject(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await deleteProject(
+      c.var.db,
+      c.var.workspace.id,
+      c.var.user.id,
+      c.req.valid("param").id,
+      c.var.credential.kind,
+    );
     return c.body(null, 204);
   });

@@ -44,6 +44,14 @@ export const projectSectionRoutes = new Hono<WorkspaceEnv>()
   )
   .delete("/projects/:id/sections/:sectionId", requireWriter, validate("param", section), async (c) => {
     const { id, sectionId } = c.req.valid("param");
-    await changeSection(c.var.db, c.var.workspace.id, id, sectionId, c.var.user.id, null);
+    await changeSection(
+      c.var.db,
+      c.var.workspace.id,
+      id,
+      sectionId,
+      c.var.user.id,
+      null,
+      c.var.credential.kind,
+    );
     return c.body(null, 204);
   });

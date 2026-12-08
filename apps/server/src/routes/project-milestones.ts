@@ -53,6 +53,14 @@ export const projectMilestoneRoutes = new Hono<WorkspaceEnv>()
   )
   .delete("/projects/:id/milestones/:milestoneId", requireWriter, validate("param", milestone), async (c) => {
     const { id, milestoneId } = c.req.valid("param");
-    await changeMilestone(c.var.db, c.var.workspace.id, id, milestoneId, c.var.user.id, null);
+    await changeMilestone(
+      c.var.db,
+      c.var.workspace.id,
+      id,
+      milestoneId,
+      c.var.user.id,
+      null,
+      c.var.credential.kind,
+    );
     return c.body(null, 204);
   });

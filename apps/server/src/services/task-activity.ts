@@ -33,6 +33,11 @@ export function taskActivityChanges(
   return changes;
 }
 
+/**
+ * Writes one event per task in the caller's transaction, beside its sync changes. Automated
+ * changes (rules, recurring tasks, pipelines) carry no actor: the rule or schedule owner stays
+ * on the sync log, but the history reads "Automation".
+ */
 export async function recordTaskActivity(
   tx: Transaction,
   workspaceId: string,
@@ -41,15 +46,41 @@ export async function recordTaskActivity(
   source: TaskActivitySource,
   details: TaskActivityDetails,
 ) {
+  if (taskIds.length === 0) return;
+  const actor = source === "automation" ? null : actorId;
   const events = await tx
     .insert(taskEvents)
-    .values(taskIds.map((taskId) => ({ workspaceId, taskId, actorId, source, details })))
+    .values(taskIds.map((taskId) => ({ workspaceId, taskId, actorId: actor, source, details })))
     .returning({ id: taskEvents.id, taskId: taskEvents.taskId });
   if (source === "automation" || details.kind === "cycle_changed") return;
   const triggers = activityTriggers(details);
   for (const event of events) {
     await queueAutomationEvent(tx, workspaceId, event.taskId, event.id, triggers);
   }
+}
+
+/**
+ * Records field changes that a structural edit made to many tasks: a deleted workflow state,
+ * label, project, milestone or section. Each task gets its own `updated` event. These are
+ * clean-up, not task edits, so they don't run automation rules.
+ */
+export async function recordTaskCascade(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string | null,
+  source: TaskActivitySource,
+  updates: { taskId: string; changes: Partial<Record<TaskActivityField, TaskActivityChange>> }[],
+) {
+  const rows = updates
+    .filter((update) => Object.keys(update.changes).length > 0)
+    .map(({ taskId, changes }) => ({
+      workspaceId,
+      taskId,
+      actorId,
+      source,
+      details: { kind: "updated", changes } satisfies TaskActivityDetails,
+    }));
+  for (let at = 0; at < rows.length; at += 500) await tx.insert(taskEvents).values(rows.slice(at, at + 500));
 }
 
 export async function listTaskActivity(

@@ -1,6 +1,7 @@
 import {
   sortKeyBetween,
   type ProjectCreateInput,
+  type TaskActivitySource,
   type ProjectStatus,
   type ProjectUpdateInput,
 } from "@knotworking/core";
@@ -23,6 +24,7 @@ import {
 import { and, asc, count, eq, inArray, isNull, max } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { assertRefs } from "./refs";
+import { recordTaskCascade } from "./task-activity";
 
 type ProjectRow = typeof projects.$inferSelect;
 type Change = Parameters<typeof recordChanges>[3][number];
@@ -201,7 +203,13 @@ export async function updateProject(
  * foreign key's `set null` only fires on hard deletes), and its team links are
  * removed, each recorded so clients converge.
  */
-export async function deleteProject(db: Database, workspaceId: string, actorId: string, projectId: string) {
+export async function deleteProject(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  projectId: string,
+  source: TaskActivitySource = "internal",
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     // Acceptance links a newly created project in the same transaction. An existing project
@@ -244,11 +252,29 @@ export async function deleteProject(db: Database, workspaceId: string, actorId: 
       .set({ deletedAt: new Date() })
       .where(and(eq(projectSections.projectId, projectId), isNull(projectSections.deletedAt)))
       .returning({ id: projectSections.id });
+    const attached = await tx
+      .select({ id: tasks.id, milestoneId: tasks.milestoneId, sectionId: tasks.sectionId })
+      .from(tasks)
+      .where(and(eq(tasks.projectId, projectId), isNull(tasks.deletedAt)));
     const detachedTasks = await tx
       .update(tasks)
       .set({ projectId: null, milestoneId: null, sectionId: null })
       .where(and(eq(tasks.projectId, projectId), isNull(tasks.deletedAt)))
       .returning();
+    await recordTaskCascade(
+      tx,
+      workspaceId,
+      actorId,
+      source,
+      attached.map((task) => ({
+        taskId: task.id,
+        changes: {
+          projectId: { from: projectId, to: null },
+          ...(task.milestoneId ? { milestoneId: { from: task.milestoneId, to: null } } : {}),
+          ...(task.sectionId ? { sectionId: { from: task.sectionId, to: null } } : {}),
+        },
+      })),
+    );
     const detachedDocs = await tx
       .update(documents)
       .set({ projectId: null })

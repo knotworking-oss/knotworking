@@ -16,6 +16,7 @@ import {
   type ClauseAssessmentStatus,
   type ClauseImportInput,
   type ClauseTaskInput,
+  type TaskActivitySource,
   type GapAnalysisQuery,
   type StandardCreateInput,
   type StandardUpdateInput,
@@ -777,6 +778,7 @@ export async function raiseClauseTask(
   actor: string,
   id: string,
   input: ClauseTaskInput,
+  source: TaskActivitySource = "internal",
 ) {
   const clause = await findClause(db, ws, id);
   const standard = await findStandard(db, ws, clause.standardId);
@@ -790,12 +792,19 @@ export async function raiseClauseTask(
     throw new ApiError(409, "no_open_finding", "Only a gap or partial compliance needs a task to close it");
   return db.transaction(async (tx) => {
     // A savepoint inside this transaction: a failure rolls back the link too.
-    const task = await createTask(tx as unknown as Database, ws, actor, {
-      teamId: input.teamId,
-      title: `${standard.code} ${clause.ref}: ${clause.title}`.slice(0, 512),
-      assigneeId: input.assigneeId ?? latest.ownerUserId ?? null,
-      dueDate: input.dueDate ?? latest.dueOn ?? null,
-    });
+    const task = await createTask(
+      tx as unknown as Database,
+      ws,
+      actor,
+      {
+        teamId: input.teamId,
+        title: `${standard.code} ${clause.ref}: ${clause.title}`.slice(0, 512),
+        assigneeId: input.assigneeId ?? latest.ownerUserId ?? null,
+        dueDate: input.dueDate ?? latest.dueOn ?? null,
+      },
+      undefined,
+      source,
+    );
     const [link] = await tx
       .insert(governanceClauseTasks)
       .values({ workspaceId: ws, clauseId: id, taskId: task.id, createdBy: actor })

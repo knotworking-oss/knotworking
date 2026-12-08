@@ -3,6 +3,7 @@ import {
   sortKeysBetween,
   workflowStateTypes,
   type LabelCreateInput,
+  type TaskActivitySource,
   type LabelUpdateInput,
   type TeamCreateInput,
   type TeamUpdateInput,
@@ -27,6 +28,7 @@ import { cycleTeamChanges, cycleTeamEnabled } from "./cycles";
 import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { relationChangesForTeamVisibility } from "./task-relations";
+import { recordTaskCascade } from "./task-activity";
 import { lifecycleFor } from "./tasks";
 
 /**
@@ -451,6 +453,7 @@ export async function deleteState(
   actorId: string,
   stateId: string,
   moveTasksTo?: string,
+  source: TaskActivitySource = "internal",
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspace(tx, workspaceId);
@@ -473,6 +476,13 @@ export async function deleteState(
       });
       if (target.teamId !== state.teamId) throw badRequest("moveTasksTo must be a state of the same team");
       changes.push(...taskChanges(await placeTasks(tx, inState, target.id, target.type, state.type)));
+      await recordTaskCascade(
+        tx,
+        workspaceId,
+        actorId,
+        source,
+        inState.map((task) => ({ taskId: task.id, changes: { stateId: { from: stateId, to: target.id } } })),
+      );
     }
 
     await tx.update(workflowStates).set({ deletedAt: new Date() }).where(eq(workflowStates.id, stateId));
@@ -568,14 +578,44 @@ export async function updateLabel(
 }
 
 /** Deletes a label and takes it off every task that had it. */
-export async function deleteLabel(db: Database, workspaceId: string, actorId: string, labelId: string) {
+export async function deleteLabel(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  labelId: string,
+  source: TaskActivitySource = "internal",
+) {
   await db.transaction(async (tx) => {
     await lockWorkspace(tx, workspaceId);
     await getLabel(tx, workspaceId, labelId);
+    // The label sets of the live tasks that lose it, for their history.
+    const holders = tx
+      .select({ taskId: taskLabels.taskId })
+      .from(taskLabels)
+      .where(eq(taskLabels.labelId, labelId));
+    const affected = await tx
+      .select({ taskId: taskLabels.taskId, labelId: taskLabels.labelId })
+      .from(taskLabels)
+      .innerJoin(tasks, and(eq(tasks.id, taskLabels.taskId), isNull(tasks.deletedAt)))
+      .where(and(inArray(taskLabels.taskId, holders), isNull(taskLabels.deletedAt)));
+    const before = new Map<string, string[]>();
+    for (const row of affected) before.set(row.taskId, [...(before.get(row.taskId) ?? []), row.labelId]);
     const removed = await tx
       .delete(taskLabels)
       .where(eq(taskLabels.labelId, labelId))
       .returning({ id: taskLabels.id });
+    await recordTaskCascade(
+      tx,
+      workspaceId,
+      actorId,
+      source,
+      [...before].map(([taskId, from]) => ({
+        taskId,
+        changes: {
+          labelIds: { from: [...from].sort(), to: from.filter((id) => id !== labelId).sort() },
+        },
+      })),
+    );
     await tx.update(labels).set({ deletedAt: new Date() }).where(eq(labels.id, labelId));
     await recordChanges(tx, workspaceId, actorId, [
       ...removed.map((r) => ({ entity: "task_label" as const, entityId: r.id, action: "delete" as const })),

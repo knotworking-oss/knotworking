@@ -234,6 +234,7 @@ export const governanceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.credential.kind,
         ),
         201,
       );

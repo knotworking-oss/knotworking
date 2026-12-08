@@ -204,9 +204,18 @@ See [Risk register](risk-register.md).
 
 ## Task activity
 
-The task page fetches Activity on demand. `GET /tasks/:id/activity` requires Tasks read access and supports read-scoped tokens. It returns the newest events first, with a default limit of 25 and a maximum of 100. Pass `nextCursor` as `before` for older entries. MCP exposes the same history through `list_task_activity`.
+The task page shows history in its Activity stream, interleaved with the comments, oldest first. Each change is a compact line ("Ada changed status from Todo to Done"). Changes by the same person through the same source within five minutes, with no comment between them, merge into one line whose field changes are netted out; it expands to list each change. Reordering is left out, and a batch whose edits cancel out shows nothing. **Comments** hides the history (the choice is remembered in the browser), and **Show older activity** loads earlier pages. The page renders the newest 100 events and refetches the newest page when the task changes through sync.
 
-Task creation, direct edits including label changes, and explicit dependency additions and removals are recorded in the task write transaction. Dependency events appear on both tasks. Description edits record whether a description was present before and after. Events identify the actor and whether the write came through a session, a personal token or an internal service. History starts with this migration.
+`GET /tasks/:id/activity` requires Tasks read access and supports read-scoped tokens. It returns the newest events first, with a default limit of 25 and a maximum of 100. Pass `nextCursor` as `before` for older entries. MCP exposes the same history through `list_task_activity`.
+
+Every path that changes a task records an event in the same transaction as its sync change:
+
+- Task creation, edits including labels, bulk edits, duplication and deletion.
+- Dependencies (`dependency_added`, `dependency_removed`) and related or duplicate links (`link_added`, `link_removed` with `link` and `fromTaskId`/`toTaskId`; for duplicates `fromTaskId` is the duplicate). Both tasks get the event. Deleting a task records the removal of its relations on the tasks at the other end.
+- Clean-up after a structural delete: tasks moved out of a deleted workflow state, a deleted label coming off its tasks, and tasks detached from a deleted project, milestone or section. These record the field change on each task but do not run automation rules.
+- Cycle changes and cycle rollover (`cycle_changed`), visible to readers with Cycles access.
+
+`source` says how the change arrived: `session` (the app), `token` (an API token or MCP, with the token's owner as actor), `automation` (rules, recurring tasks and pipeline steps, with no actor; the rule or schedule owner remains on the sync log), `form` or `email` (Intake submissions and service desk requester replies, with no actor unless a signed-in member submitted the form) and `internal` (server sweeps such as cycle rollover, with no actor). Calendar sync changes meetings, not tasks, so it writes no task history. Description edits record whether a description was present before and after. History starts with the activity migration.
 
 ## Automation module
 

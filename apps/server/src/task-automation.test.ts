@@ -171,10 +171,22 @@ describe("task automation", () => {
     await tick();
     await tick();
     expect(await (await call(`/tasks/${taskId}`)).json()).toMatchObject({ assigneeId: userId });
+    // Automated changes are recorded with their source and no human actor.
+    const history = await (await call(`/tasks/${taskId}/activity`)).json();
+    expect(history.events[0]).toMatchObject({
+      actorId: null,
+      source: "automation",
+      details: { kind: "updated", changes: { assigneeId: { from: null, to: userId } } },
+    });
+    expect(history.events[1]).toMatchObject({ source: "session", details: { kind: "updated" } });
     const automation = await (await call("/automation")).json();
     expect(automation.runs).toMatchObject([{ ruleId: id, taskId, status: "completed" }]);
     expect(automation.runs).toHaveLength(1);
-    expect((await (await call(path)).json()).recurrence.previousTaskId).not.toBe(taskId);
+    const { recurrence: generated } = await (await call(path)).json();
+    expect(generated.previousTaskId).not.toBe(taskId);
+    expect((await (await call(`/tasks/${generated.previousTaskId}/activity`)).json()).events).toMatchObject([
+      { actorId: null, source: "automation", details: { kind: "created" } },
+    ]);
     await call(path, "DELETE");
   });
 

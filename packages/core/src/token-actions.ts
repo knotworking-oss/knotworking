@@ -41,6 +41,7 @@ export const tokenActionIds = [
   "service_desk.reply",
   "contracts.edit",
   "contracts.manage",
+  "bookings.manage_resources",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -120,6 +121,14 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     description:
       "Tokens may open tickets, change requesters, post replies that are emailed to a ticket's requester, and mark tickets as waiting on the requester.",
     level: "write",
+  },
+  "bookings.manage_resources": {
+    id: "bookings.manage_resources",
+    module: "bookings",
+    label: "Manage bookable resources",
+    description:
+      "Tokens may add, edit, archive and restore bookable rooms, equipment and vehicles and change their booking rules.",
+    level: "manage",
   },
   "purchasing.send": {
     id: "purchasing.send",
@@ -268,6 +277,7 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("stock", "Apply or reverse retail counts", "sign_off"),
   // Sign-offs and approvals.
   personOnly("purchase_requests", "Decide or withdraw purchase requests", "sign_off"),
+  personOnly("bookings", "Approve or reject bookings", "sign_off"),
   personOnly("invoicing", "Approve or discard customer invoices and credit notes", "sign_off"),
   personOnly("client_services", "Sign client service quote and delivery decisions", "sign_off"),
   personOnly("crm", "Hand off won opportunities to an order or delivery project", "sign_off"),

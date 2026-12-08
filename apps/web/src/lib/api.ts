@@ -1,6 +1,8 @@
 import { ApiError, createApiClient, unwrap } from "@knotworking/api-client";
 import {
   type AssetKind,
+  type BookingResourceKind,
+  type BookingStatus,
   hasModuleLevel,
   type AllergenCode,
   type ClauseAssessmentStatus,
@@ -1899,6 +1901,44 @@ export const getServiceDeskTickets = (
 ) => load((api) => unwrap(ws(api)["service-desk"].tickets.$get({ param: { slug }, query })));
 export type ServiceDeskQueue = Awaited<ReturnType<typeof getServiceDeskQueues>>["queues"][number];
 export type ServiceDeskTicketRow = Awaited<ReturnType<typeof getServiceDeskTickets>>["items"][number];
+
+/** Bookings module: bookable resources (see `bookingResourceListQuerySchema`). */
+export const getBookingResources = (
+  slug: string,
+  query: {
+    q?: string;
+    kind?: BookingResourceKind;
+    status?: "active" | "archived" | "all";
+    limit?: string;
+  } = {},
+) => load((api) => unwrap(ws(api).bookings.resources.$get({ param: { slug }, query })));
+export const getBookingResource = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).bookings.resources[":id"].$get({ param: { slug, id } })));
+/** Active resources (of a kind) and their pending and confirmed bookings between two instants. */
+export const getBookingTimeline = (
+  slug: string,
+  query: { from: string; to: string; kind?: BookingResourceKind; resourceId?: string },
+) => load((api) => unwrap(ws(api).bookings.timeline.$get({ param: { slug }, query })));
+/** Bookings (see `bookingListQuerySchema`). */
+export const getBookings = (
+  slug: string,
+  query: {
+    resourceId?: string;
+    from?: string;
+    to?: string;
+    mine?: "true" | "false";
+    awaitingDecision?: "true" | "false";
+    status?: BookingStatus | "active";
+    q?: string;
+    order?: "asc" | "desc";
+    limit?: string;
+    offset?: string;
+  },
+) => load((api) => unwrap(ws(api).bookings.$get({ param: { slug }, query })));
+export const getBooking = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).bookings[":id"].$get({ param: { slug, id } })));
+export type BookingResourceRow = Awaited<ReturnType<typeof getBookingResources>>["resources"][number];
+export type BookingRow = Awaited<ReturnType<typeof getBookings>>["bookings"][number];
 
 export const getRoadmap = (slug: string) => load((api) => unwrap(ws(api).roadmap.$get({ param: { slug } })));
 export const getRoadmapGoals = (slug: string) =>

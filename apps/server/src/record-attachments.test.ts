@@ -10,6 +10,7 @@ import {
 } from "@knotworking/core";
 import {
   riskRegisterRisks,
+  bookingResources,
   hseRecords,
   hseVersions,
   hseEntries,
@@ -316,6 +317,12 @@ describe("attachments on module records", () => {
             accountCode: "travel",
             description: "Train ticket",
           })
+          .returning(),
+      ),
+      booking_resource: await one(
+        db
+          .insert(bookingResources)
+          .values({ workspaceId: w, name: "Fixture room", kind: "room" })
           .returning(),
       ),
       hse_record: hseRecord,

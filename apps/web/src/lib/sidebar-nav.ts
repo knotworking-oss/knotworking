@@ -3,6 +3,7 @@ import {
   BookOpen,
   Boxes,
   Bug,
+  CalendarCheck,
   CalendarClock,
   CalendarDays,
   CalendarRange,
@@ -509,6 +510,24 @@ export const navAreas: readonly NavArea[] = [
             icon: Settings2,
             show: needs("expenses", "manage"),
           },
+        ],
+      },
+    ],
+  },
+  {
+    id: "bookings",
+    label: "Bookings",
+    description: "Book rooms, equipment and vehicles",
+    icon: CalendarCheck,
+    group: "Work",
+    visible: needs("bookings"),
+    keywords: ["book a room", "meeting rooms", "resources", "reservations", "vehicles", "equipment"],
+    sections: [
+      {
+        items: [
+          { label: "Timeline", path: "bookings", icon: CalendarRange, exact: true },
+          { label: "My bookings", path: "bookings/mine", icon: CalendarCheck },
+          { label: "Resources", path: "bookings/resources", icon: Boxes },
         ],
       },
     ],

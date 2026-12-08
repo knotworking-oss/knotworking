@@ -49,6 +49,13 @@ describe("module read-model invalidation", () => {
     expect(shouldRefreshModulePage("/acme/expenses/settings", change("expense_settings"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/expenses/approval", change("crm_lead"))).toBe(false);
   });
+
+  it("refreshes bookings when bookings, resources or linked assets change", () => {
+    expect(shouldRefreshModulePage("/acme/bookings", change("booking"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/bookings/resources/one", change("booking_resource"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/bookings/mine", change("asset"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/bookings", change("stock_lot"))).toBe(false);
+  });
   it("refreshes a module's views when a soft dependency (`enhancedBy`) changes", () => {
     expect(shouldRefreshModulePage("/acme/haccp/deviations", change("production_batch"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/quality/complaints", change("stock_lot"))).toBe(true);

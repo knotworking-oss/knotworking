@@ -3,6 +3,7 @@
 import { IntakeQuestionInput } from "@/components/intake-submission";
 import { RiskHeatMap, RiskScore } from "@/components/risk-register";
 import { ExpenseStatusBadge } from "@/components/expense-status";
+import { BookingStatusBadge, BookingTimeline, ResourceKindBadge } from "@/components/bookings";
 import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
 import { ContractStatusBadge } from "@/components/contract-status";
 
@@ -308,6 +309,72 @@ import { HseAttention } from "@/components/hse-attention";
 import { SalesStatusBadge } from "@/components/sales-status-badge";
 import { useAutosave } from "@/lib/use-autosave";
 
+const demoResource = {
+  assetId: null,
+  location: null,
+  description: null,
+  status: "active" as const,
+  requiresApproval: false,
+  minDurationMinutes: null,
+  maxDurationMinutes: null,
+  maxAdvanceDays: null,
+  bufferMinutes: 0,
+  revision: 1,
+};
+const demoBookingResources = [
+  {
+    ...demoResource,
+    id: "room-1",
+    name: "Meeting room 2",
+    kind: "room" as const,
+    capacity: 8,
+    location: "First floor",
+  },
+  {
+    ...demoResource,
+    id: "van-1",
+    name: "Delivery van",
+    kind: "vehicle" as const,
+    capacity: 3,
+    requiresApproval: true,
+  },
+];
+const demoBookings = [
+  {
+    id: "b1",
+    resourceId: "room-1",
+    title: "Launch review",
+    startsAt: "2026-12-08T10:00:00Z",
+    endsAt: "2026-12-08T11:30:00Z",
+    status: "confirmed" as const,
+    bookedBy: "me",
+    createdBy: "me",
+    bookedByName: "Ada Park",
+  },
+  {
+    id: "b2",
+    resourceId: "room-1",
+    title: "Interviews",
+    startsAt: "2026-12-08T13:00:00Z",
+    endsAt: "2026-12-08T16:00:00Z",
+    status: "confirmed" as const,
+    bookedBy: "u2",
+    createdBy: "u2",
+    bookedByName: "Marcus Chen",
+  },
+  {
+    id: "b3",
+    resourceId: "van-1",
+    title: "Supplier pickup",
+    startsAt: "2026-12-08T08:00:00Z",
+    endsAt: "2026-12-08T12:00:00Z",
+    status: "pending" as const,
+    bookedBy: "u3",
+    createdBy: "u3",
+    bookedByName: "Noor Haddad",
+  },
+];
+
 const sections = [
   ["foundations", "Foundations"],
   ["buttons", "Buttons"],
@@ -319,6 +386,7 @@ const sections = [
   ["service-desk", "Service desk"],
   ["contracts", "Contracts"],
   ["expenses", "Expenses"],
+  ["bookings", "Bookings"],
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
@@ -754,6 +822,38 @@ export function Showcase() {
                 {(["draft", "submitted", "approved", "rejected", "paid"] as const).map((status) => (
                   <ExpenseStatusBadge key={status} status={status} />
                 ))}
+              </div>
+            </Demo>
+          </Section>
+
+          <Section
+            id="bookings"
+            title="Bookings"
+            description="A day of bookable resources: drag across free time to book; dashed blocks wait for approval."
+          >
+            <Demo>
+              <div className="space-y-4">
+                <div className="flex flex-wrap gap-1.5">
+                  <BookingStatusBadge status="confirmed" />
+                  <BookingStatusBadge status="pending" />
+                  <BookingStatusBadge status="rejected" />
+                  <BookingStatusBadge status="cancelled" />
+                  <ResourceKindBadge kind="room" />
+                  <ResourceKindBadge kind="vehicle" archived />
+                </div>
+                <BookingTimeline
+                  slug="design"
+                  view="day"
+                  date="2026-12-08"
+                  timeZone="Europe/London"
+                  resources={demoBookingResources}
+                  bookings={demoBookings}
+                  members={[]}
+                  viewerId="me"
+                  canBook={false}
+                  canBookForOthers={false}
+                  onOpenBooking={() => {}}
+                />
               </div>
             </Demo>
           </Section>

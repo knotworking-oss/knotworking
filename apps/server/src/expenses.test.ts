@@ -56,9 +56,9 @@ describe("Expenses", () => {
       body: form,
     });
   }
-  async function ok(input: Response | Promise<Response>, status = 200) {
+  async function ok(input: Response | Promise<Response>, status = 200): Promise<any> {
     const res = await input;
-    const body = await res.json();
+    const body = (await res.json()) as any;
     expect(res.status, JSON.stringify(body)).toBe(status);
     return body;
   }

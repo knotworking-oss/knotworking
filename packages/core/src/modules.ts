@@ -165,7 +165,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["tasks", "customers", "accounting"],
     defaultAccess: "role",
     defaultActive: false,
-    syncEntities: ["expense_claim", "expense_settings", "expense_line"],
+    syncEntities: ["expense_claim", "expense_settings"],
   },
   roadmap: {
     id: "roadmap",

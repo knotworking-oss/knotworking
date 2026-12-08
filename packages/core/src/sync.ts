@@ -30,6 +30,9 @@ export const syncEntityTypes = [
   "service_desk_ticket",
   "expense_claim",
   "expense_settings",
+  // Bookings module: resources (metadata) and bookings (times, status and who, never notes).
+  "booking_resource",
+  "booking",
   "workspace",
   /** Enabled modules changed. Clients fetch a new snapshot under the new scope. */
   "workspace_modules",

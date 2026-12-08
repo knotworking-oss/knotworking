@@ -55,6 +55,7 @@ import { registerIntakeTools } from "./tools/intake";
 import { registerRiskRegisterTools } from "./tools/risk-register";
 import { registerExpenseTools } from "./tools/expenses";
 import { registerServiceDeskTools } from "./tools/service-desk";
+import { registerBookingTools } from "./tools/bookings";
 import { registerTaskTools } from "./tools/tasks";
 import { registerCycleTools } from "./tools/cycles";
 import { registerTimeTools } from "./tools/time";
@@ -417,6 +418,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   registerRiskRegisterTools(workspaceTools);
   registerServiceDeskTools(workspaceTools);
   registerExpenseTools(workspaceTools);
+  registerBookingTools(workspaceTools);
   registerCycleTools(workspaceTools);
   registerAutomationTools(workspaceTools);
   registerRoadmapTools(workspaceTools);

@@ -59,6 +59,9 @@ export const notificationTypes = [
   "purchase_request_decided",
   "crm_follow_up_assigned",
   "service_desk_reply_received",
+  "booking_approval_requested",
+  "booking_decided",
+  "booking_cancelled",
 ] as const;
 export type NotificationType = (typeof notificationTypes)[number];
 
@@ -302,6 +305,21 @@ export const notificationTypeInfo: Record<
     description: "A manager rejects your expense claim",
     module: "expenses",
   },
+  booking_approval_requested: {
+    label: "Bookings awaiting approval",
+    description: "Someone books a resource that needs approval and you can decide it",
+    module: "bookings",
+  },
+  booking_decided: {
+    label: "Booking decisions",
+    description: "A manager approves or rejects a booking you made",
+    module: "bookings",
+  },
+  booking_cancelled: {
+    label: "Cancelled bookings",
+    description: "Someone else cancels a booking you made or attend",
+    module: "bookings",
+  },
   purchase_request_submitted: {
     label: "Purchase request awaiting approval",
     description: "A purchase request was assigned to you for approval",
@@ -413,6 +431,9 @@ export interface NotificationData {
   crmRecord?: "lead" | "opportunity";
   /** `reserved_lot_problem`: what is wrong with the reserved lot (`snippet` words it). */
   reservationProblem?: "quarantine" | "rejected" | "short";
+  /** Bookings: when the booking starts (ISO instant) and the resource's name (`title` is the booking's). */
+  startsAt?: string;
+  resourceName?: string;
   /** `service_desk_sla_breached`: which target the ticket missed. */
   serviceTarget?: "first_response" | "resolution";
 }
@@ -486,6 +507,10 @@ export function notificationPath(n: {
     case "purchase_request_submitted":
     case "purchase_request_decided":
       return n.data.subjectId ? `/purchase-requests/${n.data.subjectId}` : "/purchase-requests";
+    case "booking_approval_requested":
+    case "booking_decided":
+    case "booking_cancelled":
+      return n.data.subjectId ? `/bookings/${n.data.subjectId}` : "/bookings/mine";
     case "crm_follow_up_assigned":
     case "crm_follow_up_due":
       return n.data.subjectId && n.data.crmRecord
@@ -610,6 +635,12 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return `${actor} rejected your expense claim "${title}"`;
     case "purchase_request_submitted":
       return `${actor} sent you a purchase request to review`;
+    case "booking_approval_requested":
+      return `${actor} asked to book ${data.resourceName ?? "a resource"}: "${title}"`;
+    case "booking_decided":
+      return `${actor} ${data.stateName === "confirmed" ? "approved" : "rejected"} your booking of ${data.resourceName ?? "a resource"}: "${title}"`;
+    case "booking_cancelled":
+      return `${actor} cancelled the booking of ${data.resourceName ?? "a resource"}: "${title}"`;
     case "purchase_request_decided":
       return `${actor} ${data.stateName === "approved" ? "approved" : "rejected"} your purchase request`;
     case "sop_ack_overdue":

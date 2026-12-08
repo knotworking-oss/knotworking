@@ -131,10 +131,13 @@ describe("API access toggles (token actions)", () => {
       "expenses.submit",
       "service_desk.manage_queues",
       "service_desk.reply",
+      "bookings.manage_resources",
     ]);
     expect(member.personOnly).toEqual(
       personOnlyActions.filter((a) =>
-        ["cycles", "automation", "purchase_requests", "service_desk", "expenses"].includes(a.module),
+        ["cycles", "automation", "purchase_requests", "service_desk", "expenses", "bookings"].includes(
+          a.module,
+        ),
       ),
     );
   });

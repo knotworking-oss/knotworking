@@ -65,6 +65,9 @@ const ACTOR_TYPES: readonly string[] = [
   "purchase_request_submitted",
   "purchase_request_decided",
   "crm_follow_up_assigned",
+  "booking_approval_requested",
+  "booking_decided",
+  "booking_cancelled",
 ];
 
 function summary(n: Notification) {

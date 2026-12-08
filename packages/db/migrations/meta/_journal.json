@@ -974,6 +974,13 @@
       "when": 1796749650731,
       "tag": "0155_expenses",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1796752849028,
+      "tag": "0156_bookings",
+      "breakpoints": true
     }
   ]
 }

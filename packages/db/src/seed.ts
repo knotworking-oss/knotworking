@@ -9,6 +9,8 @@ import { eq } from "drizzle-orm";
 import { createPasswordUser } from "./accounts";
 import type { Database } from "./client";
 import {
+  bookingResources,
+  bookings,
   documents,
   taskLabels,
   meetingAttendees,
@@ -735,6 +737,7 @@ export async function seed(db: Database): Promise<{ skipped: boolean; workspaceS
         with: [marcus, tomas],
       },
     ];
+    const meetingIds = new Map<string, string>();
     for (const m of meetingSeeds) {
       const [row] = await tx
         .insert(meetings)
@@ -748,6 +751,7 @@ export async function seed(db: Database): Promise<{ skipped: boolean; workspaceS
           documentId: m.doc ?? null,
         })
         .returning();
+      meetingIds.set(m.title, row!.id);
       await tx.insert(meetingAttendees).values([
         {
           workspaceId,
@@ -768,6 +772,89 @@ export async function seed(db: Database): Promise<{ skipped: boolean; workspaceS
         })),
       ]);
     }
+
+    // ── Bookable rooms and a van (seen once the bookings module is switched on) ──
+    const [meetingRoom, focusRoom, van] = await tx
+      .insert(bookingResources)
+      .values([
+        {
+          workspaceId,
+          name: "Meeting room 2",
+          kind: "room" as const,
+          capacity: 8,
+          location: "First floor",
+          description: "Screen, whiteboard and a video bar.",
+          maxDurationMinutes: 240,
+          createdBy: ada.id,
+        },
+        {
+          workspaceId,
+          name: "Focus room",
+          kind: "room" as const,
+          capacity: 2,
+          location: "Ground floor",
+          maxDurationMinutes: 120,
+          maxAdvanceDays: 14,
+          createdBy: ada.id,
+        },
+        {
+          workspaceId,
+          name: "Delivery van",
+          kind: "vehicle" as const,
+          capacity: 3,
+          location: "Yard",
+          description: "Keys at reception. Return with at least a quarter tank.",
+          requiresApproval: true,
+          bufferMinutes: 30,
+          createdBy: ada.id,
+        },
+      ])
+      .returning();
+    await tx.insert(bookings).values([
+      {
+        workspaceId,
+        resourceId: meetingRoom!.id,
+        title: "Launch content review",
+        startsAt: at(2, 11),
+        endsAt: at(2, 12),
+        bookedBy: priya.id,
+        createdBy: priya.id,
+        attendeeIds: [noor.id, ada.id],
+        meetingId: meetingIds.get("Launch content review") ?? null,
+      },
+      {
+        workspaceId,
+        resourceId: focusRoom!.id,
+        title: "Interview prep",
+        startsAt: at(1, 9),
+        endsAt: at(1, 10, 30),
+        bookedBy: marcus.id,
+        createdBy: marcus.id,
+      },
+      {
+        workspaceId,
+        resourceId: van!.id,
+        title: "Trade show stand drop-off",
+        startsAt: at(3, 8),
+        endsAt: at(3, 13),
+        bookedBy: tomas.id,
+        createdBy: tomas.id,
+        notes: "Stand panels and two boxes of brochures.",
+        status: "confirmed" as const,
+        decidedBy: ada.id,
+        decidedAt: at(0, 9),
+      },
+      {
+        workspaceId,
+        resourceId: van!.id,
+        title: "Supplier pickup",
+        startsAt: at(4, 14),
+        endsAt: at(4, 16),
+        bookedBy: noor.id,
+        createdBy: noor.id,
+        status: "pending" as const,
+      },
+    ]);
   });
 
   return { skipped: false, workspaceSlug: WORKSPACE_SLUG };

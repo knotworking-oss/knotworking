@@ -73,6 +73,7 @@ export const moduleIds = [
   "cycles",
   "food_diary",
   "menus",
+  "bookings",
 ] as const;
 export type ModuleId = (typeof moduleIds)[number];
 
@@ -115,6 +116,16 @@ export interface ModuleDefinition {
 }
 
 export const modules: Record<ModuleId, ModuleDefinition> = {
+  bookings: {
+    id: "bookings",
+    name: "Bookings",
+    description: "Book rooms, equipment and vehicles, with optional approval and no double bookings.",
+    dependsOn: [],
+    enhancedBy: ["assets", "calendar"],
+    defaultAccess: "role",
+    defaultActive: false,
+    syncEntities: ["booking_resource", "booking"],
+  },
   intake: {
     id: "intake",
     name: "Intake",

@@ -1,6 +1,7 @@
 import { attachmentTargets, type AttachmentTargetType, type ModuleId } from "@knotworking/core";
 import {
   riskRegisterRisks,
+  bookingResources,
   hseRecords,
   hseEntries,
   hsePermits,
@@ -60,6 +61,8 @@ const targets: Record<
   { table: TargetTable; locked: (row: Row) => boolean }
 > = {
   risk_register_risk: { table: riskRegisterRisks, locked: (r) => r.status === "closed" },
+  // Reference files for a room, vehicle or piece of equipment: never final.
+  booking_resource: { table: bookingResources, locked: () => false },
   hse_record: { table: hseRecords, locked: () => true },
   hse_entry: { table: hseEntries, locked: () => true },
   hse_permit: { table: hsePermits, locked: () => true },

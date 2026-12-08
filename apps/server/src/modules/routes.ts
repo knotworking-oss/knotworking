@@ -15,6 +15,7 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/risk(\/|$)/, "risk"],
   [/^\/service-desk(\/|$)/, "service_desk"],
   [/^\/expenses(\/|$)/, "expenses"],
+  [/^\/bookings(\/|$)/, "bookings"],
   [/^\/roadmap(\/|$)/, "roadmap"],
   [/^\/cycles(\/|$)/, "cycles"],
   [/^\/automation(\/|$)/, "automation"],

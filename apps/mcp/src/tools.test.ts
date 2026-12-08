@@ -17,6 +17,11 @@ afterEach(async () => {
 });
 
 const READ_TOOLS = [
+  "list_booking_resources",
+  "get_booking_resource",
+  "list_bookings",
+  "get_booking",
+  "find_free_booking_slots",
   "list_cycle_reports",
   "list_checklist_templates",
   "get_checklist_template",
@@ -111,6 +116,7 @@ const READ_TOOLS = [
   "list_npd_record_attachments",
   "list_defence_record_attachments",
   "list_contracts_record_attachments",
+  "list_bookings_record_attachments",
   "get_sop",
   "list_outstanding_sop_reading",
   "list_sop_copies",
@@ -259,12 +265,16 @@ const GATED_TOOLS = [
   "create_expense_claim",
   "save_expense_line",
   "submit_expense_claim",
+  "save_booking_resource",
 ];
 const WRITE_TOOLS = [
   "create_risk",
   "update_risk",
   "add_risk_treatment_action",
   "bulk_update_tasks",
+  "book_resource",
+  "change_booking",
+  "cancel_booking",
   "save_crm_lead",
   "convert_crm_lead",
   "save_crm_opportunity",

@@ -1,10 +1,23 @@
 import { createHmac } from "node:crypto";
 import { defaultServiceDeskTargets, newId, type ServiceDeskQueueInput } from "@knotworking/core";
-import { notifications, serviceDeskMessages, serviceDeskTickets } from "@knotworking/db";
+import {
+  notifications,
+  serviceDeskMessages,
+  serviceDeskTickets,
+  tasks,
+  workflowStates,
+} from "@knotworking/db";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sweepDueNotifications } from "./services/notification-sweep";
-import { deriveServiceDeskLinkKey, sendServiceDeskEmails, ticketToken } from "./services/service-desk";
+import {
+  deriveServiceDeskLinkKey,
+  deriveServiceDeskThreadKey,
+  sendServiceDeskEmails,
+  threadReferenceTask,
+  ticketThreadReference,
+  ticketToken,
+} from "./services/service-desk";
 import { APP_URL, makeApp, signIn, TEST_SECRET, type TestCtx } from "./test-utils";
 
 // Built, not a literal: a fake relay credential of the shape secret scanners flag.
@@ -369,5 +382,254 @@ describe("service desk", () => {
       headers,
     });
     expect(link.status).toBe(403);
+  });
+  describe("email threading", () => {
+    const threadKey = deriveServiceDeskThreadKey(TEST_SECRET);
+    let form: { id: string; revision: string };
+    const relay = (json: Record<string, unknown>) =>
+      ctx.req(`/v1/public/intake/acme/${form.id}/email`, {
+        method: "POST",
+        headers: {
+          authorization: `Bearer ${createHmac("sha256", emailSecret).update(`knotworking-intake-email/v1:acme:${form.id}`).digest("hex")}`,
+        },
+        json,
+      });
+    const ticketsOf = async (email: string) =>
+      ctx.handle.db.select().from(serviceDeskTickets).where(eq(serviceDeskTickets.requesterEmail, email));
+    const messagesOf = async (taskId: string) =>
+      ctx.handle.db
+        .select()
+        .from(serviceDeskMessages)
+        .where(eq(serviceDeskMessages.taskId, taskId))
+        .orderBy(serviceDeskMessages.createdAt);
+    const stateTypeOf = async (taskId: string) =>
+      (
+        await ctx.handle.db
+          .select({ type: workflowStates.type })
+          .from(tasks)
+          .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
+          .where(eq(tasks.id, taskId))
+      )[0]!.type;
+
+    beforeAll(async () => {
+      form = await publicForm();
+      const current = (await (await call("/service-desk/queues")).json()).queues[0];
+      const saved = await call(`/service-desk/queues/${current.id}`, "PUT", {
+        revision: current.revision,
+        queue: { ...queueInput({ name: current.name }), replyAddress: "support@acme.test" },
+      });
+      expect(saved.status, await saved.clone().text()).toBe(200);
+    });
+
+    it("makes references only the server can verify", () => {
+      const taskId = newId();
+      const reference = ticketThreadReference(threadKey, taskId);
+      expect(reference).toMatch(/^sd[a-z2-7]{42}$/);
+      expect(threadReferenceTask(threadKey, reference)).toBe(taskId);
+      expect(threadReferenceTask(threadKey, reference.toUpperCase())).toBe(taskId);
+      expect(threadReferenceTask(deriveServiceDeskThreadKey("another secret"), reference)).toBeNull();
+      const tampered = reference.slice(0, -1) + (reference.endsWith("a") ? "b" : "a");
+      expect(threadReferenceTask(threadKey, tampered)).toBeNull();
+    });
+
+    it("threads the requester's emailed reply into the ticket and reopens it", async () => {
+      expect(
+        (
+          await relay({
+            messageId: "<first@mail.test>",
+            subject: "Laptop won't boot",
+            text: "It beeps three times.",
+            from: { address: "pat@customer.test", name: "Pat" },
+          })
+        ).status,
+      ).toBe(202);
+      const [ticket] = await ticketsOf("pat@customer.test");
+      const taskId = ticket!.taskId;
+      const reply = await call(`/service-desk/tickets/${taskId}/replies`, "POST", {
+        body: "Hold the power button.",
+      });
+      expect(reply.status, await reply.clone().text()).toBe(201);
+      await vi.waitFor(async () => {
+        await sendServiceDeskEmails(ctx.handle.db);
+        expect(ctx.mailer.sent.some((m) => m.to === "pat@customer.test")).toBe(true);
+      });
+      const mail = ctx.mailer.sent.find((m) => m.to === "pat@customer.test")!;
+      const reference = ticketThreadReference(threadKey, taskId);
+      expect(mail.messageId).toMatch(new RegExp(`^<${reference}\\.[0-9a-f]{32}@`));
+      expect(mail.references).toEqual([mail.inReplyTo]);
+      expect(mail.replyTo).toBe(`support+${reference}@acme.test`);
+
+      // Resolved, then the requester answers by email: the reply joins the ticket and reopens it.
+      expect((await call(`/intake/triage/${taskId}`, "POST", { action: "accept" })).status).toBe(200);
+      expect((await call(`/tasks/${taskId}`, "PATCH", { stateId: doneStateId })).status).toBe(200);
+      const answer = {
+        messageId: "<second@mail.test>",
+        subject: "Re: Laptop won't boot",
+        text: `Still beeping.\n\nOn Mon, Support <support@acme.test> wrote:\n> Hold the power button.`,
+        from: { address: "pat@customer.test" },
+        inReplyTo: mail.messageId,
+        references: ["<unrelated@mail.test>", mail.messageId],
+      };
+      expect((await relay(answer)).status).toBe(202);
+      expect(await ticketsOf("pat@customer.test")).toHaveLength(1);
+      const inbound = (await messagesOf(taskId)).filter((m) => m.direction === "inbound");
+      expect(inbound.map((m) => m.body)).toEqual(["Still beeping."]);
+      expect(await stateTypeOf(taskId)).toBe("unstarted");
+      const detail = await (await call(`/service-desk/tickets/${taskId}`)).json();
+      expect(detail.messages.at(-1)).toMatchObject({ direction: "inbound", viaEmail: true });
+
+      // Relay retries are idempotent; the same message ID with another body is a conflict.
+      expect((await relay(answer)).status).toBe(202);
+      expect((await messagesOf(taskId)).filter((m) => m.direction === "inbound")).toHaveLength(1);
+      expect((await relay({ ...answer, text: "Something else" })).status).toBe(409);
+
+      // A plus-addressed recipient alone is enough.
+      expect(
+        (
+          await relay({
+            messageId: "<third@mail.test>",
+            subject: "One more thing",
+            text: "It's a 2019 model.",
+            from: { address: "pat@customer.test" },
+            to: [`support+${reference}@acme.test`],
+          })
+        ).status,
+      ).toBe(202);
+      expect((await messagesOf(taskId)).filter((m) => m.direction === "inbound")).toHaveLength(2);
+    });
+
+    it("opens a new request for other senders, forged references and closed tickets", async () => {
+      await relay({
+        messageId: "<origin@mail.test>",
+        subject: "Original",
+        text: "Hello",
+        from: { address: "lee@customer.test" },
+      });
+      const [ticket] = await ticketsOf("lee@customer.test");
+      const reference = ticketThreadReference(threadKey, ticket!.taskId);
+      // Someone else replying on the thread doesn't get into the ticket.
+      await relay({
+        messageId: "<intruder@mail.test>",
+        subject: "Re: Original",
+        text: "Let me in",
+        from: { address: "mallory@evil.test" },
+        inReplyTo: `<${reference}@app.test>`,
+      });
+      expect(await ticketsOf("mallory@evil.test")).toHaveLength(1);
+      // A reference made without the key names nothing.
+      const forged = `sd${"a".repeat(42)}`;
+      await relay({
+        messageId: "<forged@mail.test>",
+        subject: "Re: Original",
+        text: "Guess",
+        from: { address: "lee@customer.test" },
+        inReplyTo: `<${forged}@app.test>`,
+      });
+      expect(await ticketsOf("lee@customer.test")).toHaveLength(2);
+      // A declined (canceled) ticket takes the reply but stays closed.
+      expect((await call(`/intake/triage/${ticket!.taskId}`, "POST", { action: "decline" })).status).toBe(
+        200,
+      );
+      await relay({
+        messageId: "<late@mail.test>",
+        subject: "Re: Original",
+        text: "Any news?",
+        from: { address: "lee@customer.test" },
+        references: [`<${reference}@app.test>`],
+      });
+      expect(await stateTypeOf(ticket!.taskId)).toBe("canceled");
+      expect((await messagesOf(ticket!.taskId)).map((m) => m.body)).toEqual(["Any news?"]);
+    });
+  });
+
+  it("pauses the resolution clock while waiting on the requester", async () => {
+    const task = await call("/tasks", "POST", { title: "Need a screenshot", teamId, priority: 2 });
+    const { id: taskId } = await task.json();
+    await call("/service-desk/tickets", "POST", {
+      taskId,
+      requesterEmail: "wait@example.com",
+      requesterName: null,
+      customerId: null,
+    });
+    const before = (await (await call(`/service-desk/tickets/${taskId}`)).json()).ticket;
+    const asked = await call(`/service-desk/tickets/${taskId}/replies`, "POST", {
+      body: "Could you send a screenshot?",
+      waitOnRequester: true,
+    });
+    expect(asked.status, await asked.clone().text()).toBe(201);
+    const waiting = (await (await call(`/service-desk/tickets/${taskId}`)).json()).ticket;
+    expect(waiting).toMatchObject({ waitingOnRequester: true, firstResponse: { state: "met" } });
+    expect(Date.parse(waiting.resolution.dueAt)).toBeGreaterThanOrEqual(Date.parse(before.resolution.dueAt));
+    const token = ticketToken(key, taskId, await nonceOf(taskId));
+    expect((await (await statusPage(taskId, token)).json()).status).toBe("waiting");
+
+    // The requester's answer resumes the clock.
+    expect((await statusPage(taskId, token, "POST", { body: "Attached below" })).status).toBe(201);
+    const resumed = (await (await call(`/service-desk/tickets/${taskId}`)).json()).ticket;
+    expect(resumed).toMatchObject({ waitingOnRequester: false, waitingSince: null });
+    expect((await (await statusPage(taskId, token)).json()).status).toBe("received");
+
+    // Staff can set and clear it too.
+    expect(
+      (await call(`/service-desk/tickets/${taskId}`, "PATCH", { waitingOnRequester: true })).status,
+    ).toBe(200);
+    expect(
+      (await call(`/service-desk/tickets/${taskId}`, "PATCH", { waitingOnRequester: true })).status,
+    ).toBe(200);
+    expect(
+      (await call(`/service-desk/tickets/${taskId}`, "PATCH", { waitingOnRequester: false })).status,
+    ).toBe(200);
+    expect((await (await call(`/service-desk/tickets/${taskId}`)).json()).ticket.waitingOnRequester).toBe(
+      false,
+    );
+  });
+
+  it("counts targets in the queue's business hours", async () => {
+    const task = await call("/tasks", "POST", { title: "Out of hours", teamId, priority: 1 });
+    const { id: taskId } = await task.json();
+    await call("/service-desk/tickets", "POST", {
+      taskId,
+      requesterEmail: null,
+      requesterName: null,
+      customerId: null,
+    });
+    await ctx.handle.db
+      .update(serviceDeskTickets)
+      .set({ createdAt: new Date(Date.now() - 2 * 3_600_000) })
+      .where(eq(serviceDeskTickets.taskId, taskId));
+    const breachedIds = async () =>
+      (await (await call("/service-desk/tickets?status=breached")).json()).items.map(
+        (t: { taskId: string }) => t.taskId,
+      );
+    expect(await breachedIds()).toContain(taskId);
+
+    // Closed yesterday, today and tomorrow (UTC): the urgent hour hasn't started counting.
+    const day = (offset: number) => new Date(Date.now() + offset * 86_400_000).toISOString().slice(0, 10);
+    const allDay = [{ start: "00:00", end: "24:00" }];
+    const schedule = {
+      timezone: "UTC",
+      week: { mon: allDay, tue: allDay, wed: allDay, thu: allDay, fri: allDay, sat: allDay, sun: allDay },
+      closedDates: [day(-1), day(0), day(1)],
+    };
+    const current = (await (await call("/service-desk/queues")).json()).queues[0];
+    const saved = await call(`/service-desk/queues/${current.id}`, "PUT", {
+      revision: current.revision,
+      queue: { ...queueInput({ name: current.name }), schedule },
+    });
+    expect(saved.status, await saved.clone().text()).toBe(200);
+    expect((await (await call("/service-desk/queues")).json()).queues[0].schedule).toEqual(schedule);
+    expect(await breachedIds()).not.toContain(taskId);
+    const ticket = (await (await call(`/service-desk/tickets/${taskId}`)).json()).ticket;
+    expect(ticket).toMatchObject({ businessHours: true, firstResponse: { state: "on_track" } });
+    expect(ticket.firstResponse.dueAt).toBe(`${day(2)}T01:00:00.000Z`);
+    const swept = await sweepDueNotifications(ctx.handle.db, { activeModules: [...modules], workspaceId });
+    expect(swept.created.filter((n) => n.data.subjectId === taskId)).toHaveLength(0);
+
+    const reset = await call(`/service-desk/queues/${current.id}`, "PUT", {
+      revision: (await saved.json()).revision,
+      queue: { ...queueInput({ name: current.name }), schedule: null },
+    });
+    expect(reset.status).toBe(200);
+    expect(await breachedIds()).toContain(taskId);
   });
 });

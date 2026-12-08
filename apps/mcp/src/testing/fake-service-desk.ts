@@ -14,6 +14,8 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
     name: "Support",
     enabled: true,
     targets: defaultServiceDeskTargets,
+    schedule: null,
+    replyAddress: null,
     revision: newId(),
   };
   const taskId = newId();
@@ -34,6 +36,9 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
     createdAt: "2026-11-12T12:00:00.000Z",
     firstRespondedAt: null as string | null,
     resolvedAt: null,
+    businessHours: false,
+    waitingOnRequester: false,
+    waitingSince: null as string | null,
     firstResponse: { dueAt: "2026-11-12T13:00:00.000Z", state: "on_track" },
     resolution: { dueAt: "2026-11-12T20:00:00.000Z", state: "on_track" },
   };
@@ -44,6 +49,7 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
     body: string;
     createdAt: string;
     emailState: string;
+    viaEmail: boolean;
   }[] = [];
   /** The query of every ticket list call, so tests can check what the tools forward. */
   const listQueries: Record<string, string>[] = [];
@@ -67,7 +73,11 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
   );
   app.post(`${ws}/service-desk/tickets/:taskId/replies`, async (c) => {
     if (c.req.param("taskId") !== taskId) return c.json(err("not_found", "Ticket not found"), 404);
-    const json = (await c.req.json()) as { body: string; expectedRequesterEmail?: string | null };
+    const json = (await c.req.json()) as {
+      body: string;
+      expectedRequesterEmail?: string | null;
+      waitOnRequester?: boolean;
+    };
     const body = json.body.trim();
     if (!body) return c.json(err("bad_request", "Write a reply"), 400);
     if (json.expectedRequesterEmail !== undefined && json.expectedRequesterEmail !== ticket.requesterEmail)
@@ -79,9 +89,22 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
       body,
       createdAt: new Date().toISOString(),
       emailState: ticket.requesterEmail ? "pending" : "none",
+      viaEmail: false,
     };
     messages.push(message);
+    if (json.waitOnRequester) setWaiting(true);
     return c.json({ id: message.id, emailState: message.emailState }, 201);
+  });
+  const setWaiting = (waiting: boolean) => {
+    ticket.waitingOnRequester = waiting;
+    ticket.waitingSince = waiting ? (ticket.waitingSince ?? new Date().toISOString()) : null;
+  };
+  app.patch(`${ws}/service-desk/tickets/:taskId`, async (c) => {
+    if (c.req.param("taskId") !== taskId) return c.json(err("not_found", "Ticket not found"), 404);
+    const json = (await c.req.json()) as { waitingOnRequester?: unknown };
+    if (typeof json.waitingOnRequester !== "boolean") return c.json(err("bad_request", "Invalid body"), 400);
+    setWaiting(json.waitingOnRequester);
+    return c.json({ ok: true });
   });
   return { taskId, queue, ticket, messages, listQueries };
 }

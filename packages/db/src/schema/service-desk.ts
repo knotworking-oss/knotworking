@@ -1,4 +1,4 @@
-import type { ServiceDeskTargets } from "@knotworking/core";
+import type { ServiceDeskSchedule, ServiceDeskTargets } from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import { boolean, check, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { teams, users } from "../schema";
@@ -18,6 +18,10 @@ export const serviceDeskQueues = pgTable(
     name: text("name").notNull(),
     enabled: boolean("enabled").notNull(),
     targets: jsonb("targets").$type<ServiceDeskTargets>().notNull(),
+    /** Business hours the targets count against; null runs them in calendar time. */
+    schedule: jsonb("schedule").$type<ServiceDeskSchedule>(),
+    /** Where the email relay takes replies for this queue; reply emails plus-address it. */
+    replyAddress: text("reply_address"),
     revision: uuid("revision").notNull(),
     ...timestamps(),
   },
@@ -90,9 +94,14 @@ export const serviceDeskMessages = pgTable(
     emailLeaseToken: uuid("email_lease_token"),
     emailSentAt: ts("email_sent_at"),
     emailLastError: text("email_last_error"),
+    /** An inbound reply by email: a digest of the relay's form and message ID, so retries are idempotent. */
+    emailDeliveryKey: text("email_delivery_key"),
   },
   (t) => [
     index("service_desk_messages_ticket_idx").on(t.taskId, t.createdAt),
+    uniqueIndex("service_desk_messages_delivery_key")
+      .on(t.workspaceId, t.emailDeliveryKey)
+      .where(sql`${t.emailDeliveryKey} is not null`),
     index("service_desk_messages_outbox_idx")
       .on(t.emailNextAttemptAt)
       .where(sql`${t.emailState} = 'pending'`),
@@ -105,5 +114,32 @@ export const serviceDeskMessages = pgTable(
       "service_desk_messages_email_check",
       sql`(${t.emailState} = 'none' and ${t.emailTo} is null) or (${t.direction} = 'outbound' and ${t.emailTo} is not null)`,
     ),
+  ],
+);
+
+/**
+ * Time a ticket spent waiting on the requester: its resolution clock doesn't run. At most one open
+ * pause per ticket; a requester reply or staff close it.
+ */
+export const serviceDeskPauses = pgTable(
+  "service_desk_pauses",
+  {
+    id: pk(),
+    workspaceId: workspaceRef(),
+    taskId: uuid("task_id")
+      .notNull()
+      .references(() => serviceDeskTickets.taskId, { onDelete: "cascade" }),
+    startedAt: ts("started_at").notNull().defaultNow(),
+    startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
+    endedAt: ts("ended_at"),
+    /** Null when the requester's reply (or nobody, on a resolved ticket) ended it. */
+    endedBy: uuid("ended_by").references(() => users.id, { onDelete: "set null" }),
+  },
+  (t) => [
+    index("service_desk_pauses_ticket_idx").on(t.taskId, t.startedAt),
+    uniqueIndex("service_desk_pauses_open_key")
+      .on(t.taskId)
+      .where(sql`${t.endedAt} is null`),
+    check("service_desk_pauses_order_check", sql`${t.endedAt} is null or ${t.endedAt} >= ${t.startedAt}`),
   ],
 );

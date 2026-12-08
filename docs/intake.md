@@ -24,16 +24,19 @@ Set `INTAKE_EMAIL_SECRET` to a randomly generated secret of at least 32 characte
 
 Compute the form's Bearer credential as the lowercase hex HMAC-SHA256 of the UTF-8 string `knotworking-intake-email/v1:{workspaceSlug}:{formId}`, keyed by the UTF-8 installation relay secret. Give each relay only the derived credentials it needs. Rotating the installation secret invalidates all derived credentials. A workspace slug change requires regenerating that workspace's credentials.
 
-Have the relay POST JSON to `/v1/public/intake/{workspaceSlug}/{formId}/email` with `Authorization: Bearer <derived credential>`. Through the web reverse proxy prepend `/api` to that path. Use HTTPS for external relay traffic. The JSON has three string properties and an optional sender.
+Have the relay POST JSON to `/v1/public/intake/{workspaceSlug}/{formId}/email` with `Authorization: Bearer <derived credential>`. Through the web reverse proxy prepend `/api` to that path. Use HTTPS for external relay traffic. The JSON has three string properties, an optional sender and optional threading fields.
 
-| Property    | Contract                                                                                                                                                               |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `messageId` | Stable, printable ASCII identifier, 1–512 characters, reused with the same payload on every delivery retry. Use a provider identifier or normalized header Message-ID. |
-| `subject`   | Up to 512 characters, mapped to the required task title.                                                                                                               |
-| `text`      | Decoded plain-text body, up to 10,000 characters, mapped only if the form includes Description.                                                                        |
-| `from`      | Optional `{ "address", "name" }` for the sender the relay verified. Used only as the requester when the receiving team has a [service desk](service-desk.md) queue.    |
+| Property     | Contract                                                                                                                                                               |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `messageId`  | Stable, printable ASCII identifier, 1–512 characters, reused with the same payload on every delivery retry. Use a provider identifier or normalized header Message-ID. |
+| `subject`    | Up to 512 characters, mapped to the required task title.                                                                                                               |
+| `text`       | Decoded plain-text body, up to 10,000 characters, mapped only if the form includes Description.                                                                        |
+| `from`       | Optional `{ "address", "name" }` for the sender the relay verified. Used only as the requester when the receiving team has a [service desk](service-desk.md) queue.    |
+| `inReplyTo`  | Optional. The `In-Reply-To` header's message ID, unaltered.                                                                                                            |
+| `references` | Optional. The `References` header's message IDs, oldest first (up to 100).                                                                                             |
+| `to`         | Optional. The recipient addresses (To and Cc, up to 50).                                                                                                               |
 
-Use the same relay delivery identifier for every retry. Handle 202 as accepted, back off on 429, and investigate a persistent 4xx before replaying. An email-enabled form can require title and description, since those are the only email mappings. The API accepts normalized JSON. Parsing MIME, converting HTML-only mail to text, message size policy, attachment handling and mailbox hosting belong to the relay. Knotworking stores the submitted text as validated document text and never executes or renders it as HTML. Public and relay tasks have a null creator and record their source as `form` or `email`.
+With the [service desk](service-desk.md#email-replies) on, a verified sender's reply that carries one of a ticket's thread references (in `inReplyTo`, `references` or a plus-addressed `to`) joins that ticket instead of opening a new one; pass the threading fields whenever you have them. Use the same relay delivery identifier for every retry. Handle 202 as accepted, back off on 429, and investigate a persistent 4xx before replaying. An email-enabled form can require title and description, since those are the only email mappings. The API accepts normalized JSON. Parsing MIME, converting HTML-only mail to text, message size policy, attachment handling and mailbox hosting belong to the relay. Knotworking stores the submitted text as validated document text and never executes or renders it as HTML. Public and relay tasks have a null creator and record their source as `form` or `email`.
 
 ## Task and sync behavior
 

@@ -2,9 +2,11 @@
 
 import {
   defaultServiceDeskTargets,
+  effectiveTimeZone,
   serviceDeskPriorityKeys,
   serviceDeskQueueSchema,
   type ServiceDeskQueueInput,
+  type ServiceDeskSchedule,
   type ServiceDeskTargets,
 } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
@@ -12,7 +14,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { intakeControl } from "@/components/intake-submission";
-import { priorityLabels, TargetsEditor, targetSummary, TicketTargets } from "@/components/service-desk";
+import {
+  priorityLabels,
+  ScheduleEditor,
+  TargetsEditor,
+  targetSummary,
+  TicketTargets,
+} from "@/components/service-desk";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import type { ServiceDeskQueue, ServiceDeskTicketRow } from "@/lib/api";
 import { relativeTime } from "@/lib/relative-time";
@@ -106,7 +114,11 @@ export function ServiceDeskView({
                     ].join(" · ")}
                   </span>
                 </div>
-                <TicketTargets firstResponse={ticket.firstResponse} resolution={ticket.resolution} />
+                <TicketTargets
+                  firstResponse={ticket.firstResponse}
+                  resolution={ticket.resolution}
+                  waitingSince={ticket.waitingSince}
+                />
               </li>
             ))}
           </ul>
@@ -149,6 +161,7 @@ export function ServiceDeskView({
                 {idx.teams.get(queue.teamId)?.name ?? "Archived team"}
               </span>
               {!queue.enabled && <span className="text-sm">Disabled</span>}
+              {queue.schedule && <span className="text-sm text-muted-foreground">Business hours</span>}
               <span className="mr-auto text-sm text-muted-foreground">
                 {serviceDeskPriorityKeys
                   .slice(0, 2)
@@ -202,8 +215,17 @@ function QueueEditor({
           teamId: queue.teamId,
           enabled: queue.enabled,
           targets: queue.targets as ServiceDeskTargets,
+          schedule: (queue.schedule as ServiceDeskSchedule | null) ?? null,
+          replyAddress: queue.replyAddress ?? null,
         }
-      : { name: "Support", teamId: teams[0]?.id ?? "", enabled: true, targets: defaultServiceDeskTargets },
+      : {
+          name: "Support",
+          teamId: teams[0]?.id ?? "",
+          enabled: true,
+          targets: defaultServiceDeskTargets,
+          schedule: null,
+          replyAddress: null,
+        },
   );
   // The revision this draft started from: a live refresh mustn't let it overwrite a newer save.
   const [baseRevision] = useState(queue?.revision);
@@ -215,7 +237,9 @@ function QueueEditor({
     event.preventDefault();
     const parsed = serviceDeskQueueSchema.safeParse(draft);
     if (!parsed.success) {
-      setError("Give the queue a name and a team, and targets between 1 minute and 365 days.");
+      setError(
+        "Give the queue a name and a team, targets between 1 minute and 365 days, business hours like 09:00–17:00 in order with a known time zone and YYYY-MM-DD closed dates, and a reply address with at most 19 characters before the @.",
+      );
       return;
     }
     setBusy(true);
@@ -280,8 +304,31 @@ function QueueEditor({
       </div>
       <TargetsEditor value={draft.targets} onChange={(targets) => patch({ targets })} disabled={busy} />
       <p className="text-xs text-muted-foreground">
-        Targets run in calendar time. Leave a cell blank for no target.
+        Leave a cell blank for no target. The resolution clock pauses while a ticket waits on the requester.
       </p>
+      <ScheduleEditor
+        value={draft.schedule ?? null}
+        defaultTimeZone={effectiveTimeZone(idx.boot.workspace.timeZone).timeZone}
+        onChange={(schedule) => patch({ schedule })}
+        disabled={busy}
+      />
+      <label className="grid max-w-sm gap-1 text-sm">
+        Reply address
+        <input
+          className={intakeControl}
+          type="email"
+          maxLength={254}
+          placeholder="support@example.com"
+          value={draft.replyAddress ?? ""}
+          onChange={(e) => patch({ replyAddress: e.target.value.trim() || null })}
+          aria-describedby="queue-reply-address-help"
+        />
+        <span id="queue-reply-address-help" className="text-xs text-muted-foreground">
+          Optional. The address your email relay sends to this team&apos;s intake form. Reply emails set
+          Reply-To to its plus address (support+reference@…), so the requester&apos;s answers join their
+          ticket.
+        </span>
+      </label>
       {error && (
         <p role="alert" className="text-sm text-destructive">
           {error}

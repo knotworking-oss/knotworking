@@ -91,6 +91,6 @@ external email.
 
 ## Not in the first release
 
-Business hours and pausing targets while waiting on the requester, inbound email threading
-(replies by email arrive as new submissions), customer login, satisfaction surveys, canned
-replies, attachments on public messages, and per-customer target overrides.
+Customer login, satisfaction surveys, canned replies, attachments on public messages, and
+per-customer target overrides. Business hours, pausing targets while waiting on the requester and
+inbound email threading followed in [their own plan](service-desk-threading-hours.md).

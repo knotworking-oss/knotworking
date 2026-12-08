@@ -36,6 +36,7 @@ import { and, asc, count, desc, eq, gte, isNull, lt, lte, or } from "drizzle-orm
 import { ApiError, badRequest, notFound } from "../errors";
 import { setCustomFieldValue } from "./custom-fields";
 import {
+  deliverNotifications,
   memberAccess,
   notifyTriageItemAdded,
   type NotificationRow,
@@ -44,7 +45,7 @@ import {
 import { createTaskLink } from "./task-links";
 import { createTask, updateTask } from "./tasks";
 import { queueAutomationEvent, withAutomationScope } from "./automation-events";
-import { openTicketForSubmission } from "./service-desk";
+import { openTicketForSubmission, threadEmailReply } from "./service-desk";
 
 type Form = typeof intakeForms.$inferSelect;
 type Field = IntakeFormInput["fields"][number];
@@ -262,7 +263,13 @@ export async function saveIntakeForm(
 type Submission =
   | { channel: "member"; actorId: string; workspaceId: string; input: IntakeSubmitInput }
   | { channel: "public"; actorId: null; input: IntakeSubmitInput }
-  | { channel: "email"; actorId: null; input: IntakeEmailInput };
+  | {
+      channel: "email";
+      actorId: null;
+      input: IntakeEmailInput;
+      /** Verifies service desk thread references, so replies to a ticket join it. */
+      threadKey?: Buffer;
+    };
 
 function missingAnswer(field: Field, answer: unknown) {
   if (answer !== undefined && answer !== "" && !(Array.isArray(answer) && !answer.length)) return false;
@@ -311,7 +318,19 @@ export async function submitIntake(
     if (existing) {
       if (existing.payloadHash !== payloadHash)
         throw new ApiError(409, "delivery_conflict", "The delivery key was already used");
-      return { taskId: existing.taskId, workspaceId: workspace.id, notices: [] };
+      return { taskId: existing.taskId, workspaceId: workspace.id, notices: [], threaded: false };
+    }
+    // A requester's reply to a ticket joins it instead of opening another (and notifies at once).
+    if (submission.channel === "email" && submission.threadKey) {
+      const threaded = await threadEmailReply(
+        tx,
+        workspace.id,
+        current.active,
+        form.id,
+        submission.input,
+        submission.threadKey,
+      );
+      if (threaded) return { ...threaded, workspaceId: workspace.id, threaded: true };
     }
     if ("revision" in input && input.revision !== form.revision) {
       throw new ApiError(409, "form_changed", "Reload the form before submitting");
@@ -419,9 +438,10 @@ export async function submitIntake(
       )
       .map(([id]) => id);
     const notices = await notifyTriageItemAdded(tx, workspace.id, actorId, task, recipients);
-    return { taskId: task.id, workspaceId: workspace.id, notices };
+    return { taskId: task.id, workspaceId: workspace.id, notices, threaded: false };
   });
   if (channel === "member" && result.notices.length) onNotified?.(result.notices);
+  if (result.threaded) void deliverNotifications(db, result.notices);
   return result;
 }
 

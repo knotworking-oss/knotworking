@@ -12,6 +12,7 @@ type View = InferResponseType<Endpoint["$get"], 200>;
 const statusLabels: Record<View["status"], string> = {
   received: "Received",
   in_progress: "In progress",
+  waiting: "Waiting for your reply",
   resolved: "Resolved",
   closed: "Closed",
 };
@@ -113,7 +114,7 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
   }
 
   if (!view) return <p role={message ? "alert" : "status"}>{message || "Loading your request…"}</p>;
-  const open = view.status === "received" || view.status === "in_progress";
+  const open = view.status !== "resolved" && view.status !== "closed";
   return (
     <>
       <div className="space-y-1">
@@ -166,9 +167,12 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
             Leave this empty
             <input name="website" tabIndex={-1} autoComplete="off" />
           </label>
-          {!open && (
+          {view.status === "resolved" && (
+            <p className="text-sm text-muted-foreground">This request is resolved. Replying reopens it.</p>
+          )}
+          {view.status === "closed" && (
             <p className="text-sm text-muted-foreground">
-              This request is {statusLabels[view.status].toLowerCase()}. The team will still see your reply.
+              This request is closed. The team will still see your reply.
             </p>
           )}
           {message && (

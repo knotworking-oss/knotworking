@@ -61,7 +61,8 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     id: "service_desk.manage_queues",
     module: "service_desk",
     label: "Manage service desk queues",
-    description: "Tokens may create, edit and disable service desk queues and their response targets.",
+    description:
+      "Tokens may create, edit and disable service desk queues, their response targets, business hours and reply addresses.",
     level: "manage",
   },
   "service_desk.reply": {
@@ -69,7 +70,7 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     module: "service_desk",
     label: "Reply to requesters",
     description:
-      "Tokens may open tickets, change requesters and post replies that are emailed to a ticket's requester.",
+      "Tokens may open tickets, change requesters, post replies that are emailed to a ticket's requester, and mark tickets as waiting on the requester.",
     level: "write",
   },
   "purchasing.send": {

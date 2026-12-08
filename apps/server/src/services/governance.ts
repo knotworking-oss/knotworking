@@ -1185,12 +1185,20 @@ export async function signReview(
       let taskId: string | null = null;
       if (tasksActive && d.ownerUserId && r.followUpTeamId) {
         // Savepoint inside this transaction: a failure rolls back the signing too.
-        const task = await createTask(tx as unknown as Database, workspaceId, actorId, {
-          teamId: r.followUpTeamId,
-          title: `${r.title}: ${d.decision}`.slice(0, 512),
-          assigneeId: d.ownerUserId,
-          dueDate: d.dueOn,
-        });
+        // Signing is session-only (`forbidTokens`).
+        const task = await createTask(
+          tx as unknown as Database,
+          workspaceId,
+          actorId,
+          {
+            teamId: r.followUpTeamId,
+            title: `${r.title}: ${d.decision}`.slice(0, 512),
+            assigneeId: d.ownerUserId,
+            dueDate: d.dueOn,
+          },
+          undefined,
+          "session",
+        );
         taskId = task.id;
       }
       decisions.push({ ...d, taskId });

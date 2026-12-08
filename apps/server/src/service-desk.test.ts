@@ -475,6 +475,11 @@ describe("service desk", () => {
       const inbound = (await messagesOf(taskId)).filter((m) => m.direction === "inbound");
       expect(inbound.map((m) => m.body)).toEqual(["Still beeping."]);
       expect(await stateTypeOf(taskId)).toBe("unstarted");
+      expect((await (await call(`/tasks/${taskId}/activity`)).json()).events[0]).toMatchObject({
+        actorId: null,
+        source: "email",
+        details: { kind: "updated", changes: { stateId: { to: expect.any(String) } } },
+      });
       const detail = await (await call(`/service-desk/tickets/${taskId}`)).json();
       expect(detail.messages.at(-1)).toMatchObject({ direction: "inbound", viaEmail: true });
 

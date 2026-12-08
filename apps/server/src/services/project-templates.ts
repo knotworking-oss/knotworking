@@ -7,6 +7,7 @@ import {
   type ModuleId,
   type PlannedTemplateTask,
   type ProjectFromTemplateInput,
+  type TaskActivitySource,
 } from "@knotworking/core";
 import type { Database } from "@knotworking/db";
 import { ApiError, badRequest } from "../errors";
@@ -88,6 +89,7 @@ export async function createProjectFromTemplate(
   input: ProjectFromTemplateInput,
   creator: TemplateCreator,
   onNotified: NotifiedCallback,
+  source: TaskActivitySource = "internal",
 ) {
   const notified: NotificationRow[] = [];
   const result = await executeLedgerCommand(
@@ -144,6 +146,7 @@ export async function createProjectFromTemplate(
             assigneeId: input.leadId,
           },
           (created) => notified.push(...created),
+          source,
         );
       }
       return { id: project.id };

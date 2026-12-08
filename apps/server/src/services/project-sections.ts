@@ -1,4 +1,9 @@
-import { sortKeyBetween, type SectionCreateInput, type SectionUpdateInput } from "@knotworking/core";
+import {
+  sortKeyBetween,
+  type SectionCreateInput,
+  type SectionUpdateInput,
+  type TaskActivitySource,
+} from "@knotworking/core";
 import {
   lockWorkspaceLog,
   projectSections,
@@ -10,6 +15,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, isNull, max } from "drizzle-orm";
 import { badRequest, notFound } from "../errors";
+import { recordTaskCascade } from "./task-activity";
 
 function sectionRows(db: Executor, workspaceId: string, projectId?: string, id?: string) {
   return db
@@ -82,6 +88,7 @@ export async function changeSection(
   id: string,
   actorId: string,
   input: SectionUpdateInput | null,
+  source: TaskActivitySource = "internal",
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -101,6 +108,13 @@ export async function changeSection(
         .set({ sectionId: null })
         .where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.sectionId, id), isNull(tasks.deletedAt)))
         .returning();
+      await recordTaskCascade(
+        tx,
+        workspaceId,
+        actorId,
+        source,
+        detached.map((task) => ({ taskId: task.id, changes: { sectionId: { from: id, to: null } } })),
+      );
       await recordChanges(tx, workspaceId, actorId, [
         { entity: "project_section", entityId: id, action: "delete" },
       ]);

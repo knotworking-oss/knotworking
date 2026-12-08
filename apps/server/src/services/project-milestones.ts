@@ -1,4 +1,9 @@
-import { sortKeyBetween, type MilestoneCreateInput, type MilestoneUpdateInput } from "@knotworking/core";
+import {
+  sortKeyBetween,
+  type MilestoneCreateInput,
+  type MilestoneUpdateInput,
+  type TaskActivitySource,
+} from "@knotworking/core";
 import {
   lockWorkspaceLog,
   projectMilestones,
@@ -10,6 +15,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, isNull, max } from "drizzle-orm";
 import { badRequest, notFound } from "../errors";
+import { recordTaskCascade } from "./task-activity";
 
 export async function listProjectMilestones(db: Executor, workspaceId: string, projectId?: string) {
   const rows = await db
@@ -91,6 +97,7 @@ export async function changeMilestone(
   id: string,
   actorId: string,
   input: MilestoneUpdateInput | null,
+  source: TaskActivitySource = "internal",
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -134,6 +141,13 @@ export async function changeMilestone(
         .set({ milestoneId: null })
         .where(and(eq(tasks.workspaceId, workspaceId), eq(tasks.milestoneId, id), isNull(tasks.deletedAt)))
         .returning();
+      await recordTaskCascade(
+        tx,
+        workspaceId,
+        actorId,
+        source,
+        detached.map((task) => ({ taskId: task.id, changes: { milestoneId: { from: id, to: null } } })),
+      );
       await recordChanges(tx, workspaceId, actorId, [
         { entity: "project_milestone", entityId: id, action: "delete" },
       ]);

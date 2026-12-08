@@ -196,6 +196,11 @@ describe("intake and triage", () => {
     expect(
       await ctx.handle.db.select().from(automationRuns).where(eq(automationRuns.taskId, taskId)),
     ).toHaveLength(1);
+    // The public submission has no human actor; the triage decision is the member's.
+    expect((await (await call(`/tasks/${taskId}/activity`)).json()).events).toMatchObject([
+      { source: "session", actorId: expect.any(String), details: { kind: "updated" } },
+      { source: "form", actorId: null, details: { kind: "created" } },
+    ]);
   });
 
   it("snoozes, wakes, declines and links duplicates through the task lifecycle", async () => {
@@ -219,6 +224,10 @@ describe("intake and triage", () => {
     });
     expect(await (await call(`/tasks/${taskId}/links`)).json()).toMatchObject({
       links: [{ kind: "duplicate_of", task: { id: other } }],
+    });
+    expect((await (await call(`/tasks/${other}/activity`)).json()).events[0]).toMatchObject({
+      source: "session",
+      details: { kind: "link_added", link: "duplicate_of", fromTaskId: taskId, toTaskId: other },
     });
     expect((await call(`/intake/triage/${other}`, "POST", { action: "decline" })).status).toBe(200);
     expect((await call(`/intake/triage/${other}`, "POST", { action: "accept" })).status).toBe(409);

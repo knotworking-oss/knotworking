@@ -205,12 +205,39 @@ export async function deleteTaskRelation(
   });
 }
 
-/** Removes a deleted task's relations (in the caller's transaction) and returns their tombstones. */
-export async function deleteRelationsOfTask(tx: Transaction, taskId: string): Promise<ChangeList> {
+/**
+ * Removes a deleted task's relations (in the caller's transaction), records the removal in the
+ * history of each task at the other end, and returns their tombstones.
+ */
+export async function deleteRelationsOfTask(
+  tx: Transaction,
+  workspaceId: string,
+  taskId: string,
+  actorId: string | null,
+  source: TaskActivitySource,
+): Promise<ChangeList> {
   const removed = await tx
     .delete(taskRelations)
     .where(or(eq(taskRelations.blockingTaskId, taskId), eq(taskRelations.blockedTaskId, taskId)))
     .returning();
+  for (const row of removed) {
+    const other = row.blockingTaskId === taskId ? row.blockedTaskId : row.blockingTaskId;
+    await recordTaskActivity(
+      tx,
+      workspaceId,
+      [other],
+      actorId,
+      source,
+      row.kind === "blocks"
+        ? { kind: "dependency_removed", blockingTaskId: row.blockingTaskId, blockedTaskId: row.blockedTaskId }
+        : {
+            kind: "link_removed",
+            link: row.kind,
+            fromTaskId: row.blockingTaskId,
+            toTaskId: row.blockedTaskId,
+          },
+    );
+  }
   return removed.map(relationDeleteChange);
 }
 

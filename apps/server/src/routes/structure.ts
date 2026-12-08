@@ -127,6 +127,7 @@ export const structureRoutes = new Hono<WorkspaceEnv>()
         c.var.user.id,
         c.req.valid("param").id,
         c.req.valid("query").moveTasksTo,
+        c.var.credential.kind,
       );
       return c.body(null, 204);
     },
@@ -153,6 +154,12 @@ export const structureRoutes = new Hono<WorkspaceEnv>()
       ),
   )
   .delete("/labels/:id", requireAdmin, validate("param", idParam), async (c) => {
-    await deleteLabel(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await deleteLabel(
+      c.var.db,
+      c.var.workspace.id,
+      c.var.user.id,
+      c.req.valid("param").id,
+      c.var.credential.kind,
+    );
     return c.body(null, 204);
   });

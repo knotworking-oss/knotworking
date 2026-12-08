@@ -12,6 +12,7 @@ import {
 import { and, asc, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import type { NotifiedCallback } from "./notifications";
+import { recordTaskActivity } from "./task-activity";
 import { assertLiveTasks, reachesTask, taskLinkChange } from "./task-relations";
 import { updateTask } from "./tasks";
 
@@ -92,6 +93,12 @@ export async function createTaskLink(
         kind === "related" ? "These tasks are already related" : "This task already has an original",
       );
     }
+    await recordTaskActivity(tx, workspaceId, [id, targetId], actorId, source, {
+      kind: "link_added",
+      link: kind,
+      fromTaskId: id,
+      toTaskId: targetId,
+    });
     let notified: Parameters<NotifiedCallback>[0] = [];
     if (kind === "duplicate_of" && input.close) {
       const [state] = await tx
@@ -138,6 +145,7 @@ export async function deleteTaskLink(
   actorId: string,
   id: string,
   linkId: string,
+  source: TaskActivitySource = "internal",
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -155,5 +163,11 @@ export async function deleteTaskLink(
       .returning();
     if (!row) throw notFound("Task link");
     await recordChanges(tx, workspaceId, actorId, [taskLinkChange(row)]);
+    await recordTaskActivity(tx, workspaceId, [row.blockingTaskId, row.blockedTaskId], actorId, source, {
+      kind: "link_removed",
+      link: row.kind === "duplicate_of" ? "duplicate_of" : "related",
+      fromTaskId: row.blockingTaskId,
+      toTaskId: row.blockedTaskId,
+    });
   });
 }

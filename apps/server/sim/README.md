@@ -44,6 +44,33 @@ sync-log rows with SQL. `measure.sim.ts` (set `TIER`) times every read route wit
 targeted ledger reads, single writes, 20 concurrent writers, 30 concurrent readers, and readers mixed with
 writers. Tune Postgres first (shared_buffers, work_mem) and run `analyze` after each load.
 
+## Planner startup at scale
+
+`sim/scale/planner-bootstrap.sim.ts` measures the browser's windowed bootstrap (`GET /bootstrap?taskWindow=recent`)
+on the demo workspace, then after adding a realistic open set (1,500 open tasks and 600 closed inside the 30-day
+window), then after adding 50,000 tasks closed between 31 days and three years ago. For each step it reports the
+task count, payload bytes (raw and gzipped) and the median, fastest and slowest server time over seven requests
+after a warm-up, and times the two queries that read the tasks table (the windowed task list and the
+`closedWindow` counts) on their own. It also times the full-replica bootstrap once the history is in. It fails if the history changes
+which tasks the windowed snapshot holds or grows it by more than 2 KB, and writes `sim/out/planner-bootstrap.json`.
+Times are the server's: the in-process request plus reading the body, without network or browser parsing.
+
+```bash
+# In-memory PGlite: under a minute and about 1.4 GB of memory. On a shared machine, take the heavy-command lock.
+flock /mnt/wdblack/server-migration/src/.knotworking-heavy.lock \
+  npx vitest run -c sim/vitest.sim.config.ts sim/scale/planner-bootstrap.sim.ts
+
+# A representative deployment: an empty, tuned Postgres database and larger sizes.
+createdb simplanner
+SIM_PG_URL=postgres://user:pass@localhost:5432/simplanner SIM_PLANNER_CLOSED=250000 SIM_PLANNER_OPEN=5000 \
+  npx vitest run -c sim/vitest.sim.config.ts sim/scale/planner-bootstrap.sim.ts
+```
+
+`SIM_PLANNER_CLOSED`, `SIM_PLANNER_OPEN`, `SIM_PLANNER_RECENT` and `SIM_PLANNER_RUNS` set the sizes and repetitions.
+`SIM_PLANNER_FULL=0` skips the full-replica bootstrap, which serialises every task. Recreate the database between
+Postgres runs. PGlite runs in one thread beside the app, so treat its times as relative: compare the steps of one run,
+not runs on different machines.
+
 ## What it checks
 
 - **Ledger**: the server's stock levels against an independent model kept by the simulation, every

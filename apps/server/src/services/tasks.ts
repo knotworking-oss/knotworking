@@ -623,7 +623,7 @@ export async function deleteTask(
       .returning({ id: tasks.id });
     if (!row) throw notFound("Task");
     // Dependencies on a deleted task go with it (tombstones), so nothing stays "blocked" by it.
-    const relationTombstones = await deleteRelationsOfTask(tx, taskId);
+    const relationTombstones = await deleteRelationsOfTask(tx, workspaceId, taskId, actorId, source);
     await recordChanges(tx, workspaceId, actorId, [
       { entity: "task", entityId: taskId, action: "delete" },
       ...relationTombstones,

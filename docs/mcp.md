@@ -210,7 +210,7 @@ Every workspace-scoped tool takes an optional `workspace` slug (see `KNOTWORKING
 
 **Paging.** `list_tasks`, `search_tasks`, `list_projects`, `list_documents` and `list_comments` take `limit` (defaults unchanged) and `offset` (default 0) and return `total`, `offset`, `returned` and `hasMore`. `list_comments` without `offset` shows the _newest_ `limit` comments of a long thread (its `offset` says where that window starts); pass `offset: 0` to page forward from the oldest.
 
-The `task_activity` resource in `find_records` (tool `list_task_activity`) reads the newest events for a task by ID. It accepts `limit` (1–100, default 25) and `before`. Pass the returned `nextCursor` as `before` for the next page.
+The `task_activity` resource in `find_records` (tool `list_task_activity`) reads the newest events for a task by ID. It accepts `limit` (1–100, default 25) and `before`. Pass the returned `nextCursor` as `before` for the next page. Changes made through the MCP server are recorded with `source: "token"` and the token owner as actor; automated changes have `source: "automation"` and no actor (see [Task activity](modules.md#task-activity)).
 
 With Automation enabled, use the `task_recurrences` resource (`list_task_recurrences` and `get_task_recurrence`) to see repeat schedules and their next dates. Use the source task's UUID to look up a schedule. `set_task_recurrence` creates, updates or pauses a schedule and requires write access to Tasks and Automation.
 

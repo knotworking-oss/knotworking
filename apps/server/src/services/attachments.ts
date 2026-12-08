@@ -34,6 +34,16 @@ import { expenseClaimChange, expenseReceiptForWrite } from "./expenses";
 
 type AttachmentRow = typeof attachments.$inferSelect;
 
+/**
+ * A candidate's files (recruitment) never enter the sync log as `attachment` entries: a file name
+ * can name the person, and attachment entries go to every reader of the module. The change
+ * advances the candidate instead, whose entries only recruitment managers receive.
+ */
+const candidateFileChange = (entityType: string | null | undefined, entityId: string | null | undefined) =>
+  entityType === "recruitment_candidate" && entityId
+    ? ({ entity: "recruitment_candidate", entityId, action: "upsert", data: { id: entityId } } as const)
+    : null;
+
 /** Wire format (and sync-log payload). The storage key and workspace id stay on the server. */
 export function serializeAttachment(row: AttachmentRow): Attachment {
   return {
@@ -221,7 +231,14 @@ export async function insertAttachment(
     .returning();
   const attachment = serializeAttachment(row!);
   await recordChanges(tx, workspaceId, actorId, [
-    parentChange ?? { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
+    parentChange ??
+      // A candidate's files advance the candidate instead (its sync entry reaches managers only).
+      candidateFileChange(fields.entityType, fields.entityId) ?? {
+        entity: "attachment",
+        entityId: row!.id,
+        action: "upsert",
+        data: { ...attachment },
+      },
   ]);
   return attachment;
 }
@@ -318,7 +335,13 @@ export async function deleteAttachment(
     if (block) throw block;
     await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, id));
     await recordChanges(tx, workspaceId, actor.id, [
-      claim ? expenseClaimChange(claim) : { entity: "attachment", entityId: id, action: "delete" },
+      claim
+        ? expenseClaimChange(claim)
+        : (candidateFileChange(row.entityType, row.entityId) ?? {
+            entity: "attachment",
+            entityId: id,
+            action: "delete",
+          }),
     ]);
     return row.storageKey;
   });
@@ -375,14 +398,21 @@ export async function replaceAttachment(
         })
         .returning();
       const attachment = serializeAttachment(row!);
+      const privateFile = candidateFileChange(old.entityType, old.entityId);
       const changes: Parameters<typeof recordChanges>[3] = [
         claim
           ? expenseClaimChange(claim)
-          : { entity: "attachment", entityId: row!.id, action: "upsert", data: { ...attachment } },
+          : (privateFile ?? {
+              entity: "attachment",
+              entityId: row!.id,
+              action: "upsert",
+              data: { ...attachment },
+            }),
       ];
       if (!block) {
         await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, old.id));
-        if (!claim) changes.push({ entity: "attachment", entityId: old.id, action: "delete" });
+        if (!claim && !privateFile)
+          changes.push({ entity: "attachment", entityId: old.id, action: "delete" });
       }
       await recordChanges(tx, workspaceId, actor.id, changes);
       return {

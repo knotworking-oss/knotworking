@@ -80,7 +80,8 @@ describe("parseActiveModules", () => {
         id !== "waste" &&
         id !== "pos_import" &&
         id !== "menus" &&
-        id !== "bookings",
+        id !== "bookings" &&
+        id !== "recruitment",
     );
     expect(parseActiveModules(undefined)).toEqual(standard);
     expect(parseActiveModules("  ")).toEqual(standard);
@@ -290,6 +291,7 @@ describe("resolveModuleAccess", () => {
       food_diary: "none",
       menus: "none",
       bookings: "none",
+      recruitment: "none",
     });
   });
 

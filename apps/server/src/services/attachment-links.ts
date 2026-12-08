@@ -13,6 +13,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { notFound } from "../errors";
 import { findAttachment } from "./attachments";
 import { assertExpenseReceiptRead } from "./expenses";
+import { assertCandidateVisible, recruitmentViewer } from "./recruitment";
 import { memberModuleLevels } from "./module-access";
 
 /**
@@ -164,6 +165,16 @@ export async function redeemAttachmentLink(
       id: payload.u,
       canManage: hasModuleLevel(levels.expenses, "manage"),
     }).catch(() => {
+      throw gone;
+    });
+  }
+  if (row.entityType === "recruitment_candidate" && row.entityId) {
+    await assertCandidateVisible(
+      db,
+      payload.w,
+      row.entityId,
+      recruitmentViewer(payload.u, levels.recruitment),
+    ).catch(() => {
       throw gone;
     });
   }

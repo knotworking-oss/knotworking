@@ -151,6 +151,13 @@ export const attachmentTargets = {
     label: "public ticket message",
     kinds: ["document"],
   },
+  // A CV, cover letter, portfolio or certificate. Restricted beyond the module: only managers and
+  // the hiring teams of the candidate's openings (checked by the server per record).
+  recruitment_candidate: {
+    module: "recruitment",
+    label: "candidate",
+    kinds: ["document", "certificate", "photo"],
+  },
   hse_record: { module: "hse", label: "HSE register", kinds: ["document", "certificate"] },
   hse_entry: { module: "hse", label: "HSE verification", kinds: ["document", "certificate", "photo"] },
   hse_permit: {

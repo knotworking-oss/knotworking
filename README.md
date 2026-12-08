@@ -4,19 +4,19 @@ Tasks, projects, meetings and a team wiki in one workspace for any kind of team:
 
 Use Knotworking in a browser or through the [Tauri desktop app](#desktop-app). The desktop app loads the web interface from your server.
 
-|                         |                                                                                                                                                                                                                     |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Tasks**               | Teams with custom workflows, priorities, labels, estimates, subtasks; list and board views                                                                                                                          |
-| **Projects**            | Cross-team projects with status, health, lead, dates and live progress                                                                                                                                              |
-| **Calendar**            | Team meetings with two-way Google Calendar and Outlook / Microsoft 365 sync, RSVPs, video links and linked notes                                                                                                    |
-| **Docs**                | Nested wiki pages with block-based rich content                                                                                                                                                                     |
-| **Manufacturing**       | Opt-in modules: items and suppliers, recipes, SOPs, stock, demand, production, HACCP, quality, purchasing and invoices, costing, site programmes, and labels and nutrition (see [docs/modules.md](docs/modules.md)) |
-| **Workforce**           | Opt-in modules: the staff register, training matrix and sign-off, and attendance with a tablet kiosk, payroll export and roll calls                                                                                 |
-| **Business operations** | Projects from onboarding and client kickoff templates, internal purchase approvals, room, equipment and vehicle bookings, and fixed-fee or hourly service quotes with delivery projects and draft billing exports   |
-| **Field service**       | Opt-in jobs at customer sites: a dispatch board per technician with double bookings flagged, a phone-friendly My jobs page, parts and photos, customer sign-off with a drawn signature, and recurring visits        |
-| **Risk register**       | Opt-in enterprise risks with a configurable 5×5 matrix, controls, treatment actions, review history and notifications                                                                                               |
-| **Expenses**            | Opt-in staff expense claims with receipts, mileage, approvals, reimbursements and reports by person, category or month                                                                                              |
-| **UI**                  | [shadcn/ui](https://ui.shadcn.com) (Radix + Tailwind) with ⌘K search (titles and doc and task text), dark mode — browse it at `/design`                                                                             |
+|                         |                                                                                                                                                                                                                         |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Tasks**               | Teams with custom workflows, priorities, labels, estimates, subtasks; list and board views                                                                                                                              |
+| **Projects**            | Cross-team projects with status, health, lead, dates and live progress                                                                                                                                                  |
+| **Calendar**            | Team meetings with two-way Google Calendar and Outlook / Microsoft 365 sync, RSVPs, video links and linked notes                                                                                                        |
+| **Docs**                | Nested wiki pages with block-based rich content                                                                                                                                                                         |
+| **Manufacturing**       | Opt-in modules: items and suppliers, recipes, SOPs, stock, demand, production, HACCP, quality, purchasing and invoices, costing, site programmes, and labels and nutrition (see [docs/modules.md](docs/modules.md))     |
+| **Workforce**           | Opt-in modules: the staff register, training matrix and sign-off, attendance with a tablet kiosk, payroll export and roll calls, and recruitment with a pipeline board, blind interview feedback and hiring into People |
+| **Business operations** | Projects from onboarding and client kickoff templates, internal purchase approvals, room, equipment and vehicle bookings, and fixed-fee or hourly service quotes with delivery projects and draft billing exports       |
+| **Field service**       | Opt-in jobs at customer sites: a dispatch board per technician with double bookings flagged, a phone-friendly My jobs page, parts and photos, customer sign-off with a drawn signature, and recurring visits            |
+| **Risk register**       | Opt-in enterprise risks with a configurable 5×5 matrix, controls, treatment actions, review history and notifications                                                                                                   |
+| **Expenses**            | Opt-in staff expense claims with receipts, mileage, approvals, reimbursements and reports by person, category or month                                                                                                  |
+| **UI**                  | [shadcn/ui](https://ui.shadcn.com) (Radix + Tailwind) with ⌘K search (titles and doc and task text), dark mode — browse it at `/design`                                                                                 |
 
 ## Quick start
 
@@ -125,6 +125,7 @@ docs/           Architecture, data model and design system guides
 - [Field service](docs/field-service.md) — jobs at customer sites, dispatch, on-site sign-off and recurring visits
 - [Contracts](docs/contracts.md) — customer and supplier contract register with renewals, notice deadlines and expiry alerts
 - [Bookings](docs/bookings.md) — book rooms, equipment and vehicles with per-resource rules, approval and no double bookings
+- [Recruitment](docs/recruitment.md) — openings, a candidate pipeline, blind interview feedback, offers and hiring into People, with candidate data restricted to hiring teams
 - [Customer self-service links](docs/customer-access.md) — share issued quotes and invoices or provide customer-visible delivery status
 - [Modules](docs/modules.md) — switching modules on per environment, per-member access, and the contract for new modules
 - [Facilities and outlets](docs/facilities.md) — site register, report access and stock and production views

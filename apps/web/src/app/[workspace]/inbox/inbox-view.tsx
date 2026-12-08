@@ -68,6 +68,8 @@ const ACTOR_TYPES: readonly string[] = [
   "booking_approval_requested",
   "booking_decided",
   "booking_cancelled",
+  "recruitment_application_received",
+  "recruitment_interview_assigned",
 ];
 
 function summary(n: Notification) {

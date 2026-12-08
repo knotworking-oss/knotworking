@@ -43,6 +43,7 @@ const pages: Record<string, ModuleId> = {
   "service-desk": "service_desk",
   expenses: "expenses",
   bookings: "bookings",
+  recruitment: "recruitment",
   items: "items",
   recipes: "recipes",
   stock: "stock",

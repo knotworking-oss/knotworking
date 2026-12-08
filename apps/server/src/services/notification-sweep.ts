@@ -56,6 +56,8 @@ import { findReservedLotProblems, reservedLotDrafts } from "./reservation-alerts
 import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
 import { risksDueForReview } from "./risk-register";
+import { anonymiseExpiredCandidates, feedbackDue, memberSeesOpening } from "./recruitment";
+import type { Storage } from "../storage";
 import { serviceDeskBreaches } from "./service-desk";
 import { contractAlertKey, contractAlerts } from "./contracts";
 import { getSiteDue } from "./site";
@@ -91,6 +93,8 @@ export interface SweepOptions {
   /** Only this workspace (the admin route); default every workspace. */
   workspaceId?: string;
   now?: Date;
+  /** File storage, to delete the files of candidates the recruitment retention anonymises. */
+  storage?: Pick<Storage, "delete">;
 }
 
 export interface SweepResult {
@@ -125,6 +129,7 @@ const SWEPT_MODULES = [
   "risk",
   "service_desk",
   "contracts",
+  "recruitment",
 ] as const satisfies readonly ModuleId[];
 
 /**
@@ -150,6 +155,9 @@ export async function sweepDueNotifications(db: Database, options: SweepOptions)
       const result = await sweepWorkspace(db, ws.id, options);
       created.push(...result.created);
       email.push(...result.email);
+      // Files of anonymised candidates: removed once their rows are gone (best effort).
+      for (const key of result.storageKeys)
+        await options.storage?.delete(key).catch((err) => console.error(`Could not remove ${key}`, err));
     } catch (err) {
       console.error(`[notifications] sweep of workspace ${ws.id} failed`, err);
       if (options.workspaceId) throw err;
@@ -177,13 +185,13 @@ async function sweepWorkspace(
   db: Database,
   workspaceId: string,
   options: SweepOptions,
-): Promise<{ created: NotificationRow[]; email: NotificationRow[] }> {
+): Promise<{ created: NotificationRow[]; email: NotificationRow[]; storageKeys: string[] }> {
   return db.transaction(async (tx) => {
     const lockKey = `knotworking:notification-sweep:${workspaceId}`;
     const [lock] = rowsOf<{ locked: boolean }>(
       await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${lockKey}, 0)) as locked`),
     );
-    if (!lock?.locked) return { created: [], email: [] };
+    if (!lock?.locked) return { created: [], email: [], storageKeys: [] };
 
     const activeModules = await getActiveWorkspaceModules(tx, workspaceId, options.activeModules);
     const active = new Set(activeModules);
@@ -229,6 +237,12 @@ async function sweepWorkspace(
     if (active.has("risk")) await sweepRiskReviews(ctx);
     if (active.has("service_desk")) await sweepServiceDesk(ctx, active.has("customers"));
     if (active.has("contracts")) await sweepContracts(ctx);
+    const storageKeys: string[] = [];
+    if (active.has("recruitment")) {
+      await sweepRecruitmentFeedback(ctx);
+      // Retention: erase candidates whose applications all closed long enough ago.
+      storageKeys.push(...(await anonymiseExpiredCandidates(tx, workspaceId, now)).storageKeys);
+    }
 
     const created = await insertNotifications(
       tx,
@@ -243,7 +257,11 @@ async function sweepWorkspace(
         .values(swept.map((module) => ({ workspaceId, module })))
         .onConflictDoNothing();
     }
-    return { created, email: created.filter((n) => n.module !== null && seeded.has(n.module)) };
+    return {
+      created,
+      email: created.filter((n) => n.module !== null && seeded.has(n.module)),
+      storageKeys,
+    };
   });
 }
 
@@ -566,6 +584,25 @@ async function sweepContracts(ctx: Ctx) {
         dueState: contractStates[alert.kind],
       },
       dedupeKey: contractAlertKey(alert.kind, contract.id),
+    });
+  }
+}
+
+/**
+ * Interview feedback still owed once an interview has ended: to each interviewer who hasn't
+ * submitted and can still see the candidate. Once per interviewer and interview. Names the
+ * opening, never the candidate.
+ */
+async function sweepRecruitmentFeedback(ctx: Ctx) {
+  const since = new Date(ctx.now.getTime() - NOTIFY_LOOKBACK_DAYS * DAY_MS);
+  for (const due of await feedbackDue(ctx.db, ctx.workspaceId, since, ctx.now)) {
+    if (!memberSeesOpening(due.interviewerId, ctx.access.get(due.interviewerId), due.opening)) continue;
+    ctx.drafts.push({
+      userId: due.interviewerId,
+      type: "recruitment_feedback_due",
+      module: "recruitment",
+      data: { title: due.opening.title, subjectId: due.applicationId, dueOn: null, dueState: "due" },
+      dedupeKey: `recruitment-feedback:${due.interviewId}`,
     });
   }
 }
@@ -925,7 +962,7 @@ async function sweepProduction(ctx: Ctx) {
  */
 export function startNotificationSweep(
   db: Database,
-  options: { activeModules: readonly ModuleId[]; intervalMs: number },
+  options: { activeModules: readonly ModuleId[]; intervalMs: number; storage?: Pick<Storage, "delete"> },
   log: Pick<Console, "error" | "log"> = console,
 ) {
   let running = false;
@@ -933,7 +970,10 @@ export function startNotificationSweep(
     if (running) return;
     running = true;
     try {
-      const { created } = await sweepDueNotifications(db, { activeModules: options.activeModules });
+      const { created } = await sweepDueNotifications(db, {
+        activeModules: options.activeModules,
+        storage: options.storage,
+      });
       if (created.length) log.log(`[notifications] sweep created ${created.length} notifications`);
     } catch (err) {
       log.error("[notifications] sweep failed", err);

@@ -363,6 +363,7 @@ const SPECIALIST_READERS = new Set([
   "get_field_dispatch_board",
   "get_attachment_link",
   "get_expense_settings",
+  "get_recruitment_board",
 ]);
 
 describe("structure", () => {

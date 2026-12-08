@@ -50,6 +50,18 @@ describe("module read-model invalidation", () => {
     expect(shouldRefreshModulePage("/acme/expenses/approval", change("crm_lead"))).toBe(false);
   });
 
+  it("refreshes recruitment pages when its records or People change", () => {
+    expect(shouldRefreshModulePage("/acme/recruitment", change("recruitment_opening"))).toBe(true);
+    expect(
+      shouldRefreshModulePage("/acme/recruitment/applications/one", change("recruitment_application")),
+    ).toBe(true);
+    expect(shouldRefreshModulePage("/acme/recruitment/candidates/one", change("recruitment_candidate"))).toBe(
+      true,
+    );
+    expect(shouldRefreshModulePage("/acme/recruitment", change("staff"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/recruitment", change("booking"))).toBe(false);
+  });
+
   it("refreshes bookings when bookings, resources or linked assets change", () => {
     expect(shouldRefreshModulePage("/acme/bookings", change("booking"))).toBe(true);
     expect(shouldRefreshModulePage("/acme/bookings/resources/one", change("booking_resource"))).toBe(true);

@@ -22,6 +22,7 @@ import { canRead } from "../middleware/modules";
 import { createNudgeWaiter } from "../nudge-wait";
 import { attachmentRoutes } from "./attachments";
 import { filterChangesByModule, redactChanges, redactMeeting } from "../services/redact";
+import { recruitmentViewer } from "../services/recruitment";
 import { search } from "../services/search";
 import { isApiTokenValid } from "../services/api-tokens";
 import { memberModuleLevels } from "../services/module-access";
@@ -248,6 +249,9 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
                 canManage: hasModuleLevel(c.var.workspace.modules.expenses, "manage"),
               },
             }
+          : {}),
+        ...(canRead(c, "recruitment")
+          ? { recruitment: recruitmentViewer(c.var.user.id, c.var.workspace.modules.recruitment) }
           : {}),
       }),
     ),

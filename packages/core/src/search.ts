@@ -11,7 +11,15 @@ export const SEARCH_MIN_QUERY_LENGTH = 2;
 export const SEARCH_MAX_QUERY_LENGTH = 200;
 export const SEARCH_MAX_TERMS = 8;
 
-export const searchScopes = ["all", "documents", "tasks", "risks", "expenses", "field_jobs"] as const;
+export const searchScopes = [
+  "all",
+  "documents",
+  "tasks",
+  "risks",
+  "expenses",
+  "field_jobs",
+  "recruitment",
+] as const;
 export type SearchScope = (typeof searchScopes)[number];
 
 export const searchQuerySchema = z.object({
@@ -57,6 +65,9 @@ export interface SearchResponse {
   fieldJobs?: SearchHit[];
   tasks: TaskSearchHit[];
   expenseClaims?: SearchHit[];
+  /** Recruitment: openings for every reader; candidates only for those who may see them. */
+  recruitmentOpenings?: SearchHit[];
+  recruitmentCandidates?: SearchHit[];
 }
 
 /**

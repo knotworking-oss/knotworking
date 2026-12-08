@@ -67,6 +67,7 @@ export const notificationRoutes = new Hono<WorkspaceEnv>()
     const { created } = await sweepDueNotifications(c.var.db, {
       activeModules: c.var.activeModules,
       workspaceId: c.var.workspace.id,
+      storage: c.var.storage,
     });
     return c.json({ created: created.length });
   });

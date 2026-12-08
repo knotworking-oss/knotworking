@@ -80,6 +80,19 @@ export function redactChanges(viewer: Viewer, changes: SyncChange[]): SyncChange
       const reviewer = change.data?.status !== "draft" && hasModuleLevel(viewer.modules?.expenses, "manage");
       return change.data && (own || reviewer) ? [change] : [];
     }
+    // Recruitment: an application goes to managers and to its opening's hiring team with write
+    // (`team` is stamped at write time and never sent on); a candidate entry only to managers.
+    if (change.entity === "recruitment_application") {
+      const level = viewer.modules?.recruitment;
+      const team = Array.isArray(change.data?.team) ? (change.data.team as string[]) : [];
+      const sees =
+        hasModuleLevel(level, "manage") || (hasModuleLevel(level, "write") && team.includes(viewer.userId));
+      if (!sees || !change.data) return [];
+      const { team: _team, ...data } = change.data;
+      return [{ ...change, data }];
+    }
+    if (change.entity === "recruitment_candidate")
+      return hasModuleLevel(viewer.modules?.recruitment, "manage") ? [change] : [];
     if (change.entity === "task_view") {
       const view = change.data;
       if (!view || (view.scope === "personal" && view.ownerId !== viewer.userId)) return [];

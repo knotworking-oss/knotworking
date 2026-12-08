@@ -65,6 +65,9 @@ export const notificationTypes = [
   "field_job_assigned",
   "field_job_rescheduled",
   "field_job_signed_off",
+  "recruitment_application_received",
+  "recruitment_interview_assigned",
+  "recruitment_feedback_due",
 ] as const;
 export type NotificationType = (typeof notificationTypes)[number];
 
@@ -323,6 +326,21 @@ export const notificationTypeInfo: Record<
     description: "Someone else cancels a booking you made or attend",
     module: "bookings",
   },
+  recruitment_application_received: {
+    label: "New applications",
+    description: "Someone adds an application to an opening you are on the hiring team of",
+    module: "recruitment",
+  },
+  recruitment_interview_assigned: {
+    label: "Interviews assigned",
+    description: "You are named as an interviewer",
+    module: "recruitment",
+  },
+  recruitment_feedback_due: {
+    label: "Interview feedback due",
+    description: "An interview you took part in has ended and your feedback isn't in yet",
+    module: "recruitment",
+  },
   purchase_request_submitted: {
     label: "Purchase request awaiting approval",
     description: "A purchase request was assigned to you for approval",
@@ -529,6 +547,11 @@ export function notificationPath(n: {
     case "booking_decided":
     case "booking_cancelled":
       return n.data.subjectId ? `/bookings/${n.data.subjectId}` : "/bookings/mine";
+    // Recruitment: the subject is the application (never the candidate's name in the data).
+    case "recruitment_application_received":
+    case "recruitment_interview_assigned":
+    case "recruitment_feedback_due":
+      return n.data.subjectId ? `/recruitment/applications/${n.data.subjectId}` : "/recruitment/interviews";
     case "crm_follow_up_assigned":
     case "crm_follow_up_due":
       return n.data.subjectId && n.data.crmRecord
@@ -663,6 +686,12 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return `${actor} ${data.stateName === "confirmed" ? "approved" : "rejected"} your booking of ${data.resourceName ?? "a resource"}: "${title}"`;
     case "booking_cancelled":
       return `${actor} cancelled the booking of ${data.resourceName ?? "a resource"}: "${title}"`;
+    case "recruitment_application_received":
+      return `${actor} added an application to the opening "${title}"`;
+    case "recruitment_interview_assigned":
+      return `${actor} asked you to interview for the opening "${title}"`;
+    case "recruitment_feedback_due":
+      return `Your interview feedback for the opening "${title}" is due`;
     case "purchase_request_decided":
       return `${actor} ${data.stateName === "approved" ? "approved" : "rejected"} your purchase request`;
     case "sop_ack_overdue":

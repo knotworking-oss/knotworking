@@ -114,6 +114,7 @@ export * from "./service-desk";
 export * from "./contracts";
 export * from "./bookings";
 export * from "./field-service";
+export * from "./recruitment";
 export * from "./roadmap";
 export * from "./cycles";
 export * from "./foodservice";

@@ -45,6 +45,8 @@ export const tokenActionIds = [
   "bookings.manage_resources",
   "field_service.jobs",
   "field_service.manage",
+  "recruitment.manage_openings",
+  "recruitment.hire",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -154,6 +156,21 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     label: "Manage bookable resources",
     description:
       "Tokens may add, edit, archive and restore bookable rooms, equipment and vehicles and change their booking rules.",
+    level: "manage",
+  },
+  "recruitment.manage_openings": {
+    id: "recruitment.manage_openings",
+    module: "recruitment",
+    label: "Manage openings",
+    description: "Tokens may create and edit openings, change their status, hiring team and pipeline stages.",
+    level: "manage",
+  },
+  "recruitment.hire": {
+    id: "recruitment.hire",
+    module: "recruitment",
+    label: "Hire candidates",
+    description:
+      "Tokens may hire a candidate, creating their People staff record from the candidate's name, the opening and the offer's start date. The token's owner also needs People write access.",
     level: "manage",
   },
   "purchasing.send": {
@@ -304,6 +321,9 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   // Sign-offs and approvals.
   personOnly("purchase_requests", "Decide or withdraw purchase requests", "sign_off"),
   personOnly("bookings", "Approve or reject bookings", "sign_off"),
+  personOnly("recruitment", "Submit interview feedback", "attestation"),
+  personOnly("recruitment", "Set recruitment stages and candidate retention", "safety"),
+  personOnly("recruitment", "Anonymise a candidate now", "safety"),
   personOnly("invoicing", "Approve or discard customer invoices and credit notes", "sign_off"),
   personOnly("client_services", "Sign client service quote and delivery decisions", "sign_off"),
   personOnly("crm", "Hand off won opportunities to an order or delivery project", "sign_off"),

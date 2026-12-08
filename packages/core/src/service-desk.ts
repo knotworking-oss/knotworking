@@ -38,6 +38,34 @@ export const serviceDeskTargetsSchema = z.strictObject({
 });
 export type ServiceDeskTargets = z.infer<typeof serviceDeskTargetsSchema>;
 
+/** A missing field inherits the queue's value. Null explicitly removes that target. */
+const targetOverride = serviceDeskTargetSchema.partial();
+export const serviceDeskTargetOverridesSchema = z.strictObject({
+  urgent: targetOverride.optional(),
+  high: targetOverride.optional(),
+  medium: targetOverride.optional(),
+  low: targetOverride.optional(),
+  none: targetOverride.optional(),
+});
+export type ServiceDeskTargetOverrides = z.infer<typeof serviceDeskTargetOverridesSchema>;
+
+export const serviceDeskCannedReplySchema = z.strictObject({
+  queueId: id.nullable(),
+  title: z.string().trim().min(1).max(120),
+  body: z.string().trim().min(1).max(10_000),
+});
+export type ServiceDeskCannedReplyInput = z.infer<typeof serviceDeskCannedReplySchema>;
+export const SERVICE_DESK_STATUS_PLACEHOLDER = "{{status_link}}";
+
+export const serviceDeskRatings = ["good", "okay", "bad"] as const;
+export type ServiceDeskRating = (typeof serviceDeskRatings)[number];
+export const serviceDeskSurveyResponseSchema = z.strictObject({
+  rating: z.enum(serviceDeskRatings),
+  comment: z.string().trim().max(2000).optional(),
+});
+
+export const SERVICE_DESK_MAX_FILES = 5;
+
 /** A sensible starting point for a new queue (calendar time). */
 export const defaultServiceDeskTargets: ServiceDeskTargets = {
   urgent: { firstResponseMinutes: 60, resolutionMinutes: 8 * 60 },
@@ -122,6 +150,7 @@ export const serviceDeskQueueSchema = z.strictObject({
   schedule: serviceDeskScheduleSchema.nullable().optional(),
   /** The address the email relay routes to this queue's intake form (null: none). Omitted on an edit: unchanged. */
   replyAddress: serviceDeskReplyAddressSchema.nullable().optional(),
+  satisfactionSurvey: z.boolean().optional(),
 });
 export type ServiceDeskQueueInput = z.infer<typeof serviceDeskQueueSchema>;
 const requesterName = z.string().trim().max(200);

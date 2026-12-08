@@ -1,10 +1,12 @@
 "use client";
 
 import { createApiClient, unwrap, type ApiClient, type InferResponseType } from "@knotworking/api-client";
+import { SERVICE_DESK_MAX_FILES, SERVICE_DESK_STATUS_PLACEHOLDER } from "@knotworking/core";
+import { ReplyFiles, replyFormData } from "@/components/service-desk-files";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 type Endpoint = ApiClient["v1"]["public"]["service-desk"][":slug"][":taskId"];
 type View = InferResponseType<Endpoint["$get"], 200>;
@@ -20,7 +22,7 @@ const unavailable = "This link is unavailable. Use the link in the latest email 
 const endpoint = (slug: string, taskId: string) =>
   createApiClient(`${window.location.origin}/api`).v1.public["service-desk"][":slug"][":taskId"];
 // The token lives in the URL fragment, which browsers never send: it travels only in this header.
-const requestOptions = (token: string) => ({
+export const requestOptions = (token: string) => ({
   headers: { Authorization: `Bearer ${token}` },
   init: { credentials: "omit" as const, cache: "no-store" as const },
 });
@@ -32,6 +34,8 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
   const [token, setToken] = useState("");
   const [message, setMessage] = useState("");
   const [body, setBody] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [composerVersion, setComposerVersion] = useState(0);
   const [busy, setBusy] = useState(false);
   const [sent, setSent] = useState(false);
   // Bumped on every credential change; results of requests from an earlier one are dropped.
@@ -65,6 +69,8 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
       setMessage("");
       setSent(false);
       setBody("");
+      setFiles([]);
+      setComposerVersion((version) => version + 1);
       setBusy(false);
       if (!/^[A-Za-z0-9_-]{43}$/.test(credential)) {
         setMessage(unavailable);
@@ -79,17 +85,23 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
 
   async function reply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!body.trim()) return;
+    if ((!body.trim() && !files.length) || files.length > SERVICE_DESK_MAX_FILES) return;
     const website = String(new FormData(event.currentTarget).get("website") ?? "");
     const run = generation.current;
     const stale = () => run !== generation.current;
     setBusy(true);
     setMessage("");
     try {
-      const res = await endpoint(slug, taskId).replies.$post(
-        { param: { slug, taskId }, json: { body, website } },
-        requestOptions(token),
-      );
+      const api = endpoint(slug, taskId);
+      const options = requestOptions(token);
+      const res = files.length
+        ? await fetch(api.replies["with-files"].$url({ param: { slug, taskId } }), {
+            ...options.init,
+            headers: options.headers,
+            method: "POST",
+            body: replyFormData({ body, website }, files),
+          })
+        : await api.replies.$post({ param: { slug, taskId }, json: { body, website } }, options);
       if (stale()) return;
       // The typed client only knows the success status.
       const status: number = res.status;
@@ -102,14 +114,41 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
         setMessage("You've sent a lot of replies in the last hour. Try again later.");
         return;
       }
+      if (status === 413) {
+        setMessage("The attached files are too large. Try smaller files.");
+        return;
+      }
       if (!res.ok) throw new Error();
       setBody("");
+      setFiles([]);
+      setComposerVersion((version) => version + 1);
       setSent(true);
       await load(token);
     } catch {
       if (!stale()) setMessage("Your reply could not be sent. Try again.");
     } finally {
       if (!stale()) setBusy(false);
+    }
+  }
+
+  async function download(file: { id: string; filename: string }) {
+    const run = generation.current;
+    try {
+      const response = await endpoint(slug, taskId).attachments[":attachmentId"].$get(
+        { param: { slug, taskId, attachmentId: file.id } },
+        requestOptions(token),
+      );
+      if (!response.ok) throw new Error();
+      const blob = await response.blob();
+      if (generation.current !== run) return;
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.filename;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch {
+      if (generation.current === run) setMessage("The attachment could not be downloaded.");
     }
   }
 
@@ -128,6 +167,11 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
           Opened {when(view.openedAt)} · Updated {when(view.updatedAt)}
         </p>
       </div>
+      {view.surveyLink && (
+        <a className="inline-block text-sm underline" href={view.surveyLink}>
+          Rate the support you received
+        </a>
+      )}
       <Card className="gap-4 p-5 sm:p-6">
         <h2 className="font-medium">Conversation</h2>
         {view.messages.length ? (
@@ -143,7 +187,37 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
                   </span>{" "}
                   · {when(m.createdAt)}
                 </p>
-                <p className="text-sm break-words whitespace-pre-wrap">{m.body}</p>
+                {m.body && (
+                  <p className="text-sm break-words whitespace-pre-wrap">
+                    {m.direction === "outbound"
+                      ? m.body.split(SERVICE_DESK_STATUS_PLACEHOLDER).map((part, i) => (
+                          <Fragment key={i}>
+                            {i > 0 && (
+                              <a className="underline" href={`#${token}`}>
+                                View request status
+                              </a>
+                            )}
+                            {part}
+                          </Fragment>
+                        ))
+                      : m.body}
+                  </p>
+                )}
+                {!!m.attachments.length && (
+                  <ul className="mt-2 grid gap-1">
+                    {m.attachments.map((file) => (
+                      <li key={file.id}>
+                        <button
+                          type="button"
+                          className="text-left text-sm break-all underline"
+                          onClick={() => void download(file)}
+                        >
+                          {file.filename}
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
               </li>
             ))}
           </ol>
@@ -163,6 +237,7 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
               }}
             />
           </label>
+          <ReplyFiles key={composerVersion} files={files} disabled={busy} onChange={setFiles} />
           <label className="absolute left-[-9999px]" aria-hidden>
             Leave this empty
             <input name="website" tabIndex={-1} autoComplete="off" />
@@ -181,7 +256,11 @@ export function RequestStatus({ slug, taskId }: { slug: string; taskId: string }
             </p>
           )}
           {sent && <p role="status">Your reply was sent.</p>}
-          <Button className="justify-self-start" type="submit" disabled={busy || !body.trim()}>
+          <Button
+            className="justify-self-start"
+            type="submit"
+            disabled={busy || (!body.trim() && !files.length) || files.length > SERVICE_DESK_MAX_FILES}
+          >
             {busy ? "Sending…" : "Send reply"}
           </Button>
         </form>

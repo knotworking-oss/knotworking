@@ -29,6 +29,7 @@ import { and, asc, eq, inArray, isNotNull, isNull, ne, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { relationChangesForTeamVisibility } from "./task-relations";
 import { recordTaskCascade } from "./task-activity";
+import { queueSatisfactionSurvey } from "./service-desk";
 import { lifecycleFor } from "./tasks";
 
 /**
@@ -354,6 +355,8 @@ async function placeTasks(
       .set({ stateId, ...lifecycleFor(type, task) })
       .where(eq(tasks.id, task.id))
       .returning();
+    if (row!.completedAt && !task.completedAt)
+      await queueSatisfactionSurvey(tx, task.workspaceId, task.id, row!.completedAt);
     placed.push(row!);
   }
   return placed;

@@ -1,12 +1,19 @@
 "use client";
 
+import {
+  attachmentContentPath,
+  SERVICE_DESK_MAX_FILES,
+  SERVICE_DESK_STATUS_PLACEHOLDER,
+} from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { SalesPicker } from "@/app/[workspace]/sales/sales-picker";
+import { ReplyFiles, replyFormData } from "@/components/service-desk-files";
 import { intakeControl } from "@/components/intake-submission";
 import { TicketTargets } from "@/components/service-desk";
-import { ApiError, browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { ApiError, browserApi, errorMessage, unwrap, unwrapEmpty } from "@/lib/auth-client";
 import { relativeTime } from "@/lib/relative-time";
 import { useWorkspace } from "@/lib/workspace-store";
 
@@ -65,7 +72,12 @@ export function ServiceDeskTicket({ taskId, teamId }: { taskId: string; teamId: 
         changes.some(
           (c) => (c.entity === "service_desk_ticket" || c.entity === "task") && c.entityId === taskId,
         ) ||
-        changes.some((c) => c.entity === "service_desk_queue")
+        changes.some(
+          (c) =>
+            c.entity === "service_desk_queue" ||
+            c.entity === "service_desk_customer_target" ||
+            c.entity === "customer",
+        )
       )
         void refresh();
     });
@@ -185,7 +197,7 @@ function RequesterFields({
 
 function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => void }) {
   const { slug, can, idx } = useWorkspace();
-  const { ticket, messages } = detail;
+  const { ticket, messages, satisfaction } = detail;
   const canReply = can("service_desk", "write") && can("tasks", "write");
   const canManage = can("service_desk", "manage");
   // Copying the link reads the ticket; a new link changes it.
@@ -195,10 +207,20 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [body, setBody] = useState("");
+  const [files, setFiles] = useState<File[]>([]);
+  const [draftEmail, setDraftEmail] = useState<string | null | undefined>();
+  const [composerVersion, setComposerVersion] = useState(0);
+
   const [waitAfterReply, setWaitAfterReply] = useState(false);
   const resolved = !!ticket.resolvedAt;
   const api = ticketApi()[":taskId"];
   const param = { slug, taskId: ticket.taskId };
+
+  const changedRequester = draftEmail !== undefined && draftEmail !== ticket.requesterEmail;
+
+  function rememberRequester() {
+    setDraftEmail((current) => (current === undefined ? ticket.requesterEmail : current));
+  }
 
   async function run(action: () => Promise<unknown>) {
     setBusy(true);
@@ -216,21 +238,24 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
 
   async function reply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!body.trim()) return;
-    const recipient = ticket.requesterEmail;
+    if ((!body.trim() && !files.length) || files.length > SERVICE_DESK_MAX_FILES || changedRequester) return;
     setBusy(true);
     try {
-      await unwrap(
-        api.replies.$post({
-          param,
-          json: {
-            body,
-            expectedRequesterEmail: recipient,
-            ...(waitAfterReply && !resolved ? { waitOnRequester: true } : {}),
-          },
-        }),
-      );
+      const json = {
+        body,
+        expectedRequesterEmail: draftEmail === undefined ? ticket.requesterEmail : draftEmail,
+        ...(waitAfterReply && !resolved ? { waitOnRequester: true } : {}),
+      };
+      if (files.length) {
+        const url = api.replies["with-files"].$url({ param });
+        await unwrapEmpty(fetch(url, { method: "POST", body: replyFormData(json, files) }));
+      } else {
+        await unwrap(api.replies.$post({ param, json }));
+      }
       setBody("");
+      setFiles([]);
+      setDraftEmail(undefined);
+      setComposerVersion((version) => version + 1);
       setWaitAfterReply(false);
     } catch (err) {
       // The draft stays: the refreshed panel shows the new recipient before it is sent again.
@@ -349,6 +374,30 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
           )}
         </p>
       )}
+      {can("customers") && (
+        <TicketCustomer
+          key={ticket.customerId ?? ""}
+          customerId={ticket.customerId}
+          canEdit={canReply}
+          save={(customerId) => run(() => unwrap(api.$patch({ param, json: { customerId } })))}
+        />
+      )}
+      {!!satisfaction.length && (
+        <div className="grid gap-1 text-sm">
+          <h3 className="font-medium">Requester satisfaction</h3>
+          <ul className="grid gap-1">
+            {satisfaction.map((rating) => (
+              <li key={rating.id}>
+                <span className="capitalize">{rating.rating}</span>
+                {rating.respondedAt && (
+                  <span className="text-muted-foreground"> · {relativeTime(rating.respondedAt)}</span>
+                )}
+                {rating.comment && <p className="break-words whitespace-pre-wrap">{rating.comment}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <ol className="grid gap-3" aria-label="Conversation with the requester">
         {messages.map((message) => {
           const note = message.direction === "outbound" ? emailNote[message.emailState] : null;
@@ -373,7 +422,21 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
                   <Badge variant={message.emailState === "failed" ? "destructive" : "outline"}>{note}</Badge>
                 )}
               </p>
-              <p className="text-sm whitespace-pre-wrap">{message.body}</p>
+              {message.body && <p className="text-sm break-words whitespace-pre-wrap">{message.body}</p>}
+              {!!message.attachments.length && (
+                <ul className="mt-2 grid gap-1">
+                  {message.attachments.map((file) => (
+                    <li key={file.id}>
+                      <a
+                        className="text-sm break-all underline"
+                        href={`/api${attachmentContentPath(slug, file.id)}?download=1`}
+                      >
+                        {file.filename}
+                      </a>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </li>
           );
         })}
@@ -381,6 +444,25 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
       {messages.length === 0 && <p className="text-sm text-muted-foreground">No public replies yet.</p>}
       {canReply && (
         <form className="grid gap-2" onSubmit={reply}>
+          <InsertSavedReply
+            slug={slug}
+            taskId={ticket.taskId}
+            queueId={ticket.queueId}
+            disabled={busy}
+            onInsert={(draft) => {
+              const combined = body
+                ? `${body}
+
+${draft}`
+                : draft;
+              if (combined.length > 10_000) {
+                toast.error("The reply can be at most 10,000 characters.");
+                return;
+              }
+              rememberRequester();
+              setBody(combined);
+            }}
+          />
           <label className="grid gap-1 text-sm">
             Reply to the requester
             <textarea
@@ -388,9 +470,37 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
               rows={3}
               maxLength={10000}
               value={body}
-              onChange={(event) => setBody(event.target.value)}
+              onChange={(event) => {
+                rememberRequester();
+                setBody(event.target.value);
+              }}
             />
           </label>
+          <ReplyFiles
+            key={composerVersion}
+            files={files}
+            disabled={busy}
+            onChange={(next) => {
+              rememberRequester();
+              setFiles(next);
+            }}
+          />
+          {body.includes(SERVICE_DESK_STATUS_PLACEHOLDER) && (
+            <p className="text-xs text-muted-foreground">The status link is filled in for the requester.</p>
+          )}
+          {changedRequester && (
+            <div className="flex flex-wrap items-center gap-2 text-sm" role="status">
+              The requester changed while you were writing.
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setDraftEmail(ticket.requesterEmail)}
+              >
+                Use the current requester
+              </Button>
+            </div>
+          )}
           <p className="text-xs text-muted-foreground">
             {ticket.requesterEmail
               ? `Emailed to ${ticket.requesterEmail} with the status link, and shown on the status page.`
@@ -398,7 +508,16 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
             Use comments for internal notes.
           </p>
           <div className="flex flex-wrap items-center gap-3">
-            <Button type="submit" size="sm" disabled={busy || !body.trim()}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                busy ||
+                changedRequester ||
+                (!body.trim() && !files.length) ||
+                files.length > SERVICE_DESK_MAX_FILES
+              }
+            >
               Send reply
             </Button>
             {!resolved && !ticket.waitingOnRequester && (
@@ -415,5 +534,196 @@ function TicketPanel({ detail, onChange }: { detail: Detail; onChange: () => voi
         </form>
       )}
     </section>
+  );
+}
+
+function InsertSavedReply({
+  slug,
+  taskId,
+  queueId,
+  disabled,
+  onInsert,
+}: {
+  slug: string;
+  taskId: string;
+  queueId: string;
+  disabled: boolean;
+  onInsert: (body: string) => void;
+}) {
+  const [replies, setReplies] = useState<{ id: string; title: string }[]>();
+  const [loading, setLoading] = useState(false);
+  const [selected, setSelected] = useState("");
+  const { sync } = useWorkspace();
+  useEffect(
+    () =>
+      sync.onChanges((changes) => {
+        if (changes.some((change) => change.entity === "service_desk_canned_reply")) {
+          setReplies(undefined);
+          setSelected("");
+        }
+      }),
+    [sync],
+  );
+
+  async function load() {
+    setLoading(true);
+    try {
+      const result = await unwrap(
+        browserApi().v1.workspaces[":slug"]["service-desk"]["canned-replies"].$get({
+          param: { slug },
+          query: { queueId },
+        }),
+      );
+      setReplies(result.replies);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function insert() {
+    setLoading(true);
+    try {
+      const result = await unwrap(
+        ticketApi()[":taskId"]["canned-replies"][":cannedId"].$get({
+          param: { slug, taskId, cannedId: selected },
+        }),
+      );
+      onInsert(result.body);
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  if (!replies)
+    return (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="justify-self-start"
+        disabled={disabled || loading}
+        onClick={() => void load()}
+      >
+        Use a saved reply
+      </Button>
+    );
+  if (!replies.length)
+    return <p className="text-sm text-muted-foreground">No saved replies for this queue.</p>;
+  return (
+    <div className="flex flex-wrap gap-2">
+      <select
+        aria-label="Saved reply"
+        className={intakeControl}
+        value={selected}
+        onChange={(event) => setSelected(event.target.value)}
+        disabled={disabled || loading}
+      >
+        <option value="">Choose a saved reply</option>
+        {replies.map((reply) => (
+          <option key={reply.id} value={reply.id}>
+            {reply.title}
+          </option>
+        ))}
+      </select>
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        onClick={() => void insert()}
+        disabled={!selected || disabled || loading}
+      >
+        Insert reply
+      </Button>
+    </div>
+  );
+}
+
+function TicketCustomer({
+  customerId,
+  canEdit,
+  save,
+}: {
+  customerId: string | null;
+  canEdit: boolean;
+  save: (id: string | null) => Promise<boolean>;
+}) {
+  const { slug } = useWorkspace();
+  const [editing, setEditing] = useState(false);
+  const [choice, setChoice] = useState("");
+  const [label, setLabel] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!customerId) return;
+    let active = true;
+    void unwrap(
+      browserApi().v1.workspaces[":slug"].customers[":id"].$get({ param: { slug, id: customerId } }),
+    )
+      .then((customer) => {
+        if (active) setName(customer.name);
+      })
+      .catch(() => {
+        if (active) setName("Linked customer");
+      });
+    return () => {
+      active = false;
+    };
+  }, [slug, customerId]);
+
+  async function link(id: string | null) {
+    setBusy(true);
+    try {
+      if (await save(id)) setEditing(false);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-2 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-muted-foreground">Customer</span>
+        {customerId ? <span>{name || "Linked customer"}</span> : <span>None</span>}
+        {canEdit && (
+          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(!editing)}>
+            {editing ? "Cancel" : customerId ? "Change customer" : "Link customer"}
+          </Button>
+        )}
+        {editing && customerId && (
+          <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void link(null)}>
+            Unlink
+          </Button>
+        )}
+      </div>
+      {editing && (
+        <div className="grid max-w-md gap-2">
+          <SalesPicker
+            slug={slug}
+            kind="customers"
+            value={choice}
+            label={label}
+            disabled={busy}
+            onChange={(id, name) => {
+              setChoice(id);
+              setLabel(name);
+            }}
+          />
+          <Button
+            type="button"
+            size="sm"
+            className="justify-self-start"
+            disabled={!choice || busy}
+            onClick={() => void link(choice)}
+          >
+            Save customer
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }

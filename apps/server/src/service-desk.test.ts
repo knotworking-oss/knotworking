@@ -1,7 +1,10 @@
 import { createHmac } from "node:crypto";
 import { defaultServiceDeskTargets, newId, type ServiceDeskQueueInput } from "@knotworking/core";
 import {
+  attachments,
+  customers,
   notifications,
+  serviceDeskSurveys,
   serviceDeskMessages,
   serviceDeskTickets,
   tasks,
@@ -18,6 +21,7 @@ import {
   ticketThreadReference,
   ticketToken,
 } from "./services/service-desk";
+import { MemoryStorage } from "./storage";
 import { APP_URL, makeApp, signIn, TEST_SECRET, type TestCtx } from "./test-utils";
 
 // Built, not a literal: a fake relay credential of the shape secret scanners flag.
@@ -98,6 +102,7 @@ describe("service desk", () => {
       seed: true,
       activeModules: [...modules],
       intakeEmailSecret: emailSecret,
+      uploadMaxBytes: 72 * 1024,
       publicRateLimit: { max: 500, windowMs: 60_000 },
     });
     const ada = await signIn(ctx, "ada@knotworking.dev");
@@ -207,7 +212,16 @@ describe("service desk", () => {
     expect(page.headers.get("cache-control")).toBe("no-store");
     const view = await page.json();
     expect(Object.keys(view).sort()).toEqual(
-      ["messages", "openedAt", "reference", "status", "title", "updatedAt", "workspaceName"].sort(),
+      [
+        "messages",
+        "openedAt",
+        "reference",
+        "status",
+        "surveyLink",
+        "title",
+        "updatedAt",
+        "workspaceName",
+      ].sort(),
     );
     expect(view.status).toBe("received");
     expect(view.messages.map((m: { body: string }) => m.body)).toEqual(["We are on it."]);
@@ -419,6 +433,47 @@ describe("service desk", () => {
         queue: { ...queueInput({ name: current.name }), replyAddress: "support@acme.test" },
       });
       expect(saved.status, await saved.clone().text()).toBe(200);
+    });
+
+    it("preserves inbound email files across relay retries", async () => {
+      const { taskId } = await submitPublic(form, {
+        title: "Email attachment",
+        requesterEmail: "email-files@service.test",
+      });
+      const reference = ticketThreadReference(threadKey, taskId);
+      const fileText = "x".repeat(66 * 1024);
+      const mail = {
+        messageId: "<with-file@mail.test>",
+        subject: "Re: Email attachment",
+        text: "Attached",
+        from: { address: "email-files@service.test" },
+        inReplyTo: `<${reference}@app.test>`,
+        attachments: [
+          {
+            filename: "reply.txt",
+            contentType: "text/plain",
+            data: Buffer.from(fileText).toString("base64"),
+          },
+        ],
+      };
+      const received = await relay(mail);
+      expect(received.status, await received.clone().text()).toBe(202);
+      expect((await relay(mail)).status).toBe(202);
+      const changedFile = {
+        ...mail.attachments[0]!,
+        data: Buffer.from(`y${fileText.slice(1)}`).toString("base64"),
+      };
+      expect((await relay({ ...mail, attachments: [changedFile] })).status).toBe(409);
+      const token = ticketToken(key, taskId, await nonceOf(taskId));
+      const view = await (await statusPage(taskId, token)).json();
+      expect(view.messages).toEqual([
+        expect.objectContaining({ attachments: [expect.objectContaining({ filename: "reply.txt" })] }),
+      ]);
+      const { id } = view.messages[0].attachments[0];
+      const file = await ctx.req(`/v1/public/service-desk/acme/${taskId}/attachments/${id}`, {
+        headers: { authorization: `Bearer ${token}` },
+      });
+      expect(await file.text()).toBe(fileText);
     });
 
     it("makes references only the server can verify", () => {
@@ -636,5 +691,296 @@ describe("service desk", () => {
     });
     expect(reset.status).toBe(200);
     expect(await breachedIds()).toContain(taskId);
+  });
+
+  it("scopes saved replies to their queue and expands a draft without disclosing a credential", async () => {
+    const body = "Hello {{requester_name}}. {{ticket_number}}: {{status_link}} — {{agent_name}}";
+    expect(
+      (await call("/service-desk/canned-replies", "POST", { queueId: null, title: "Hello", body }, member))
+        .status,
+    ).toBe(403);
+    const saved = await call("/service-desk/canned-replies", "POST", {
+      queueId: queue.id,
+      title: "Hello",
+      body,
+    });
+    expect(saved.status, await saved.clone().text()).toBe(201);
+    const canned = await saved.json();
+    const global = await (
+      await call("/service-desk/canned-replies", "POST", { queueId: null, title: "Global", body: "Hello" })
+    ).json();
+    const matching = await (
+      await call(`/service-desk/canned-replies?queueId=${queue.id}`, "GET", undefined, member)
+    ).json();
+    expect(matching.replies.map((reply: { id: string }) => reply.id)).toEqual([global.id, canned.id]);
+    const other = await (await call(`/service-desk/canned-replies?queueId=${newId()}`)).json();
+    expect(other.replies.map((reply: { id: string }) => reply.id)).toEqual([global.id]);
+    const form = await publicForm();
+    const { taskId } = await submitPublic(form, {
+      title: "Saved replies",
+      requesterEmail: "templates@service.test",
+      requesterName: "Robin",
+    });
+    const replyPath = `/service-desk/tickets/${taskId}/canned-replies/${canned.id}`;
+    const draft = await call(replyPath, "GET", undefined, member);
+    expect(draft.status, await draft.clone().text()).toBe(200);
+    expect((await draft.json()).body).toMatch(/^Hello Robin\. [^:]+: {{status_link}} — Marcus/);
+    const detail = await (await call(`/service-desk/tickets/${taskId}`)).json();
+    expect(detail.messages).toHaveLength(0);
+    expect(
+      (await call(`/service-desk/canned-replies/${canned.id}?revision=${newId()}`, "DELETE")).status,
+    ).toBe(409);
+    expect(
+      (await call(`/service-desk/canned-replies/${canned.id}?revision=${canned.revision}`, "DELETE")).status,
+    ).toBe(204);
+    expect((await call(replyPath)).status).toBe(404);
+  });
+
+  it("uses a unique exact or domain customer match and derives overrides in the breach query and ticket", async () => {
+    const [customer, other] = await ctx.handle.db
+      .insert(customers)
+      .values([
+        { workspaceId, code: "SD-FAB", name: "Fabrikam", address: "", email: "help@fabrikam.test" },
+        { workspaceId, code: "SD-OTHER", name: "Another", address: "", email: "support@other.test" },
+      ])
+      .returning();
+    const open = async (requesterEmail: string) => {
+      const { id: taskId } = await (
+        await call("/tasks", "POST", { title: requesterEmail, teamId, priority: 1 })
+      ).json();
+      const res = await call("/service-desk/tickets", "POST", {
+        taskId,
+        requesterEmail,
+        requesterName: null,
+        customerId: null,
+      });
+      expect(res.status, await res.clone().text()).toBe(201);
+      return taskId as string;
+    };
+    const matched = await open("person@fabrikam.test");
+    const targetsPath = `/service-desk/customer-targets/${customer!.id}`;
+    const override = { urgent: { firstResponseMinutes: 1, resolutionMinutes: null } };
+    expect((await call(targetsPath, "PUT", override, member)).status).toBe(403);
+    expect((await call(targetsPath, "PUT", override)).status).toBe(200);
+    await ctx.handle.db
+      .update(serviceDeskTickets)
+      .set({ createdAt: new Date(Date.now() - 2 * 60_000) })
+      .where(eq(serviceDeskTickets.taskId, matched));
+    const detail = async (taskId: string) =>
+      (await (await call(`/service-desk/tickets/${taskId}`)).json()).ticket;
+    expect(await detail(matched)).toMatchObject({
+      customerId: customer!.id,
+      firstResponse: { state: "breached" },
+      resolution: { dueAt: null },
+    });
+    const breachedIds = async () =>
+      (await (await call("/service-desk/tickets?status=breached")).json()).items.map(
+        (ticket: { taskId: string }) => ticket.taskId,
+      );
+    const sweep = () => sweepDueNotifications(ctx.handle.db, { activeModules: [...modules], workspaceId });
+    expect(await breachedIds()).toContain(matched);
+    expect(
+      (await call("/module-settings", "PATCH", { modules: ["tasks", "intake", "service_desk"] })).status,
+    ).toBe(200);
+    try {
+      expect(await detail(matched)).toMatchObject({
+        customerId: null,
+        firstResponse: { state: "on_track" },
+        resolution: { state: "on_track" },
+      });
+      expect(await breachedIds()).not.toContain(matched);
+      expect((await sweep()).created.filter((notice) => notice.data.subjectId === matched)).toHaveLength(0);
+      expect((await call(targetsPath)).status).toBe(404);
+    } finally {
+      expect((await call("/module-settings", "PATCH", { modules: [...modules] })).status).toBe(200);
+    }
+    expect((await sweep()).created.filter((notice) => notice.data.subjectId === matched)).toEqual([
+      expect.objectContaining({
+        type: "service_desk_sla_breached",
+        data: expect.objectContaining({ serviceTarget: "first_response" }),
+      }),
+    ]);
+    await ctx.handle.db
+      .update(customers)
+      .set({ email: "secondary@fabrikam.test" })
+      .where(eq(customers.id, other!.id));
+    expect((await detail(await open("unknown@fabrikam.test"))).customerId).toBeNull();
+    expect((await detail(await open("help@fabrikam.test"))).customerId).toBe(customer!.id);
+    expect((await call(`/service-desk/tickets/${matched}`, "PATCH", { customerId: other!.id })).status).toBe(
+      200,
+    );
+    expect(await detail(matched)).toMatchObject({
+      customerId: other!.id,
+      firstResponse: { state: "on_track" },
+    });
+  });
+
+  it("stores public files atomically and allows requester downloads only under the matching status link", async () => {
+    const form = await publicForm();
+    const { taskId } = await submitPublic(form, { title: "Files", requesterEmail: "files@service.test" });
+    const token = ticketToken(key, taskId, await nonceOf(taskId));
+    const publicPath = `/v1/public/service-desk/acme/${taskId}`;
+    const uploadPath = `/v1/workspaces/acme/service-desk/tickets/${taskId}/replies/with-files`;
+    const upload = (path: string, reply: object, auth: Record<string, string>, contents: string[]) => {
+      const data = new FormData();
+      data.set("reply", JSON.stringify(reply));
+      contents.forEach((text, index) =>
+        data.append("file", new Blob([text], { type: "text/plain" }), `file-${index}.txt`),
+      );
+      return ctx.app.request(path, { method: "POST", headers: { origin: APP_URL, ...auth }, body: data });
+    };
+    const attachmentCount = (await ctx.handle.db.select().from(attachments)).length;
+    const storage = ctx.storage as MemoryStorage;
+    const objectCount = storage.objects.size;
+    const stale = await upload(
+      uploadPath,
+      { body: "", expectedRequesterEmail: "stale@service.test" },
+      { cookie: owner },
+      ["unused"],
+    );
+    expect(stale.status, await stale.clone().text()).toBe(409);
+    expect(await ctx.handle.db.select().from(attachments)).toHaveLength(attachmentCount);
+    expect(storage.objects.size).toBe(objectCount);
+    const tooLarge = await upload(uploadPath, { body: "Large" }, { cookie: owner }, [
+      "a".repeat(40 * 1024),
+      "b".repeat(40 * 1024),
+    ]);
+    expect(tooLarge.status, await tooLarge.clone().text()).toBe(413);
+    expect(((await tooLarge.json()) as { error: { code: string } }).error.code).toBe("file_too_large");
+    expect(storage.objects.size).toBe(objectCount);
+    const staff = await upload(
+      uploadPath,
+      { body: "See files at {{status_link}}", expectedRequesterEmail: "files@service.test" },
+      { cookie: owner },
+      ["first", "second"],
+    );
+    expect(staff.status, await staff.clone().text()).toBe(201);
+    const tooMany = await upload(
+      `${publicPath}/replies/with-files`,
+      { body: "" },
+      { authorization: `Bearer ${token}` },
+      ["1", "2", "3", "4", "5", "6"],
+    );
+    expect(tooMany.status, await tooMany.clone().text()).toBe(400);
+    expect(storage.objects.size).toBe(objectCount + 2);
+    const malformed = await ctx.app.request(`${publicPath}/replies/with-files`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "multipart/form-data; charset=utf-8" },
+      body: "Missing multipart boundary",
+    });
+    expect(malformed.status, await malformed.clone().text()).toBe(400);
+    expect(storage.objects.size).toBe(objectCount + 2);
+    const requester = await upload(
+      `${publicPath}/replies/with-files`,
+      { body: "" },
+      { authorization: `Bearer ${token}` },
+      ["requester file"],
+    );
+    expect(requester.status, await requester.clone().text()).toBe(201);
+    const detail = await (await statusPage(taskId, token)).json();
+    expect(detail.messages.map((message: { attachments: unknown[] }) => message.attachments.length)).toEqual([
+      2, 1,
+    ]);
+    const { id } = detail.messages[0].attachments[0];
+    expect((await ctx.req(`${publicPath}/attachments/${id}`)).status).toBe(404);
+    const bytes = await ctx.req(`${publicPath}/attachments/${id}`, {
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(bytes.status).toBe(200);
+    expect(bytes.headers.get("content-disposition")).toMatch(/^attachment/);
+    expect(await bytes.text()).toBe("first");
+    const other = await submitPublic(form, { title: "Another ticket", requesterEmail: "other@service.test" });
+    const otherToken = ticketToken(key, other.taskId, await nonceOf(other.taskId));
+    expect(
+      (
+        await ctx.req(`/v1/public/service-desk/acme/${other.taskId}/attachments/${id}`, {
+          headers: { authorization: `Bearer ${otherToken}` },
+        })
+      ).status,
+    ).toBe(404);
+    expect((await call(`/attachments/${id}/link`)).status).toBe(404);
+    expect((await call(`/attachments/${id}/content`)).status).toBe(200);
+    await vi.waitFor(async () => {
+      await sendServiceDeskEmails(ctx.handle.db);
+      const email = ctx.mailer.sent.find((m) => m.to === "files@service.test");
+      expect(email?.text).toContain("Download from the status page: file-0.txt, file-1.txt");
+      expect(email?.text).toContain(`See files at ${APP_URL}/public/service-desk/acme/${taskId}#${token}`);
+    });
+    await call(`/service-desk/tickets/${taskId}/link`, "POST");
+    expect(
+      (await ctx.req(`${publicPath}/attachments/${id}`, { headers: { authorization: `Bearer ${token}` } }))
+        .status,
+    ).toBe(404);
+  });
+
+  it("records one survey response per completion with a survey-only credential", async () => {
+    const current = (await (await call("/service-desk/queues")).json()).queues[0];
+    const settings = await call(`/service-desk/queues/${current.id}`, "PUT", {
+      revision: current.revision,
+      queue: queueInput({ satisfactionSurvey: true }),
+    });
+    expect(settings.status, await settings.clone().text()).toBe(200);
+    const { id: taskId } = await (
+      await call("/tasks", "POST", { title: "Survey", teamId, priority: 1 })
+    ).json();
+    const opened = await call("/service-desk/tickets", "POST", {
+      taskId,
+      requesterEmail: "survey@service.test",
+      requesterName: null,
+      customerId: null,
+    });
+    expect(opened.status, await opened.clone().text()).toBe(201);
+    const done = await call(`/tasks/${taskId}`, "PATCH", { stateId: doneStateId });
+    expect(done.status, await done.clone().text()).toBe(200);
+    await sendServiceDeskEmails(ctx.handle.db);
+    const email = ctx.mailer.sent.find((message) => message.to === "survey@service.test");
+    expect(email?.subject).toContain("How did we do?");
+    const statusToken = ticketToken(key, taskId, await nonceOf(taskId));
+    const view = await (await statusPage(taskId, statusToken)).json();
+    expect(view.messages).toEqual([]);
+    expect(email?.text).toContain(view.surveyLink);
+    const surveyToken = view.surveyLink.split("#")[1];
+    expect((await statusPage(taskId, surveyToken)).status).toBe(404);
+    const rate = (credential: string, json?: unknown, target = taskId) =>
+      ctx.req(`/v1/public/service-desk/acme/${target}/survey`, {
+        method: json ? "POST" : "GET",
+        json,
+        headers: { authorization: `Bearer ${credential}` },
+      });
+    expect((await rate(statusToken)).status).toBe(404);
+    expect((await rate("A".repeat(43))).status).toBe(404);
+    expect(await (await rate(surveyToken)).json()).toMatchObject({ answered: false });
+    expect((await rate(surveyToken, { rating: "good", comment: "Thanks!" })).status).toBe(200);
+    expect((await rate(surveyToken, { rating: "bad" })).status).toBe(200);
+    expect(await (await rate(surveyToken)).json()).toMatchObject({ answered: true });
+    const detail = await (await call(`/service-desk/tickets/${taskId}`)).json();
+    expect(detail.satisfaction).toEqual([expect.objectContaining({ rating: "good", comment: "Thanks!" })]);
+    const report = await (await call("/service-desk/satisfaction")).json();
+    expect(report.queues).toEqual([
+      expect.objectContaining({ queueId: queue.id, invitations: 1, good: 1, okay: 0, bad: 0 }),
+    ]);
+    const rows = await ctx.handle.db
+      .select()
+      .from(serviceDeskSurveys)
+      .where(eq(serviceDeskSurveys.taskId, taskId));
+    expect(rows).toHaveLength(1);
+    expect(JSON.stringify(rows)).not.toContain(surveyToken);
+    const { id: otherTaskId } = await (
+      await call("/tasks", "POST", { title: "Second survey", teamId })
+    ).json();
+    const otherOpened = await call("/service-desk/tickets", "POST", {
+      taskId: otherTaskId,
+      requesterEmail: null,
+      requesterName: null,
+      customerId: null,
+    });
+    expect(otherOpened.status, await otherOpened.clone().text()).toBe(201);
+    expect((await call(`/tasks/${otherTaskId}`, "PATCH", { stateId: doneStateId })).status).toBe(200);
+    const otherStatusToken = ticketToken(key, otherTaskId, await nonceOf(otherTaskId));
+    const otherView = await (await statusPage(otherTaskId, otherStatusToken)).json();
+    expect(otherView.surveyLink).toBeTruthy();
+    expect((await rate(surveyToken, { rating: "bad" }, otherTaskId)).status).toBe(404);
+    await call(`/service-desk/tickets/${taskId}/link`, "POST");
+    expect((await rate(surveyToken)).status).toBe(404);
   });
 });

@@ -32,6 +32,7 @@ import {
   type NotificationRow,
   type NotifiedCallback,
 } from "./notifications";
+import { queueSatisfactionSurvey } from "./service-desk";
 import { assertNoCycle, assertRefs } from "./refs";
 import { assertMilestone } from "./project-milestones";
 import { assertSection } from "./project-sections";
@@ -312,11 +313,11 @@ async function resolveState(
 }
 
 /** Started/completed/canceled timestamps follow the state's category. */
-export function lifecycleFor(type: WorkflowStateType, current?: Pick<TaskRow, "startedAt">) {
+export function lifecycleFor(type: WorkflowStateType, current?: Pick<TaskRow, "startedAt" | "completedAt">) {
   const now = new Date();
   return {
     startedAt: type === "started" || type === "completed" ? (current?.startedAt ?? now) : null,
-    completedAt: type === "completed" ? now : null,
+    completedAt: type === "completed" ? (current?.completedAt ?? now) : null,
     canceledAt: type === "canceled" ? now : null,
   };
 }
@@ -523,6 +524,8 @@ export async function updateTask(
     }
 
     const [task] = await tx.update(tasks).set(patch).where(eq(tasks.id, taskId)).returning();
+    if (task!.completedAt && !current.task.completedAt)
+      await queueSatisfactionSurvey(tx, workspaceId, taskId, task!.completedAt);
     const changes: Parameters<typeof recordChanges>[3] = [
       { entity: "task", entityId: taskId, action: "upsert", data: task },
     ];

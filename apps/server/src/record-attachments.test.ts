@@ -61,6 +61,9 @@ const PNG = Buffer.concat([
 const PDF = Buffer.from("%PDF-1.4 fake certificate");
 
 /** Append-only records: final once recorded, so their files are locked from the start. */
+const genericTargetTypes = attachmentTargetTypes.filter((type) => type !== "service_desk_message");
+type GenericTarget = (typeof genericTargetTypes)[number];
+
 const alwaysLocked = new Set<AttachmentTargetType>([
   "quality_recall_test",
   "haccp_calibration_record",
@@ -79,7 +82,7 @@ describe("attachments on module records", () => {
   let marcusId: string;
   let writeToken: string; // marcus's
   let readToken: string;
-  let records: Record<AttachmentTargetType, string>;
+  let records: Record<GenericTarget, string>;
   let workspaceId: string;
   // A second workspace holding a supplier of its own.
   let foreignSupplier: string;
@@ -106,7 +109,7 @@ describe("attachments on module records", () => {
       headers: headers(auth),
     })) as unknown as Res;
   };
-  const on = (type: AttachmentTargetType, extra: Record<string, string> = {}) => ({
+  const on = (type: GenericTarget, extra: Record<string, string> = {}) => ({
     entityType: type,
     entityId: records[type],
     ...extra,
@@ -497,14 +500,14 @@ describe("attachments on module records", () => {
   }, 60_000);
   afterAll(() => ctx.handle.close());
 
-  it("covers every registry entry with a module of its own and a default kind", () => {
-    for (const type of attachmentTargetTypes) {
+  it("covers generic upload targets with a module and a default kind", () => {
+    for (const type of genericTargetTypes) {
       expect(attachmentTargets[type].kinds.length, type).toBeGreaterThan(0);
       expect(records[type], type).toBeTruthy();
     }
   });
 
-  it.each(attachmentTargetTypes)("attaches to, lists and serves a file on a %s", async (type) => {
+  it.each(genericTargetTypes)("attaches to, lists and serves a file on a %s", async (type) => {
     const kind = attachmentTargets[type].kinds[0];
     const res = await upload({ cookie: marcus }, on(type));
     expect(res.status).toBe(201);
@@ -755,7 +758,7 @@ describe("attachments on module records", () => {
     });
 
     it.each(Object.keys(lock))("keeps files on a locked %s but still accepts more", async (type) => {
-      const t = type as AttachmentTargetType;
+      const t = type as Exclude<AttachmentTargetType, "service_desk_message">;
       const before = await (await upload({ cookie: marcus }, on(t))).json();
       await lock[type]!();
       const listed = await (await list(marcus, t, records[t])).json();

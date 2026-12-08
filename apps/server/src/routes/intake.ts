@@ -13,6 +13,7 @@ import { z } from "zod";
 import type { AppEnv, WorkspaceEnv } from "../env";
 import { ApiError } from "../errors";
 import { bearerValue } from "../middleware/auth";
+import { limitRequestBody, MAX_PUBLIC_JSON_BYTES } from "../middleware/body-limit";
 import { assertModule, requireModuleLevel } from "../middleware/modules";
 import { personOrToken } from "../middleware/token-actions";
 import {
@@ -179,6 +180,7 @@ export function publicIntakeRoutes(secret: string, emailSecret?: string) {
         }
         await next();
       },
+      (c, next) => limitRequestBody(c, next, Math.ceil(c.var.uploadMaxBytes / 3) * 4 + MAX_PUBLIC_JSON_BYTES),
       validate("json", intakeEmailSchema),
       async (c) => {
         const { slug, formId } = c.req.valid("param");
@@ -187,6 +189,7 @@ export function publicIntakeRoutes(secret: string, emailSecret?: string) {
           actorId: null,
           input: c.req.valid("json"),
           threadKey,
+          upload: { storage: c.var.storage, maxBytes: c.var.uploadMaxBytes },
         });
         c.var.syncHub.nudge(result.workspaceId);
         return c.json({ received: true }, 202);

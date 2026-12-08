@@ -1,5 +1,10 @@
 import { serviceDeskTicketListSchema } from "@knotworking/core";
-import { getServiceDeskQueues, getServiceDeskTickets, requireModule } from "@/lib/api";
+import {
+  getServiceDeskQueues,
+  getServiceDeskSatisfaction,
+  getServiceDeskTickets,
+  requireModule,
+} from "@/lib/api";
 import { ServiceDeskView } from "./service-desk-view";
 
 export default async function ServiceDeskPage({
@@ -18,14 +23,15 @@ export default async function ServiceDeskPage({
     before: query.before || undefined,
   });
   const filter = parsed.success ? parsed.data : { status: "open" as const };
-  const [{ queues }, tickets] = await Promise.all([
+  const [{ queues }, tickets, satisfaction] = await Promise.all([
     getServiceDeskQueues(workspace),
     getServiceDeskTickets(workspace, filter),
+    getServiceDeskSatisfaction(workspace),
   ]);
   return (
     <main className="workspace-content space-y-6 py-6">
       <h1 className="text-xl font-semibold">Service desk</h1>
-      <ServiceDeskView queues={queues} tickets={tickets} filter={filter} />
+      <ServiceDeskView queues={queues} tickets={tickets} filter={filter} satisfaction={satisfaction.queues} />
     </main>
   );
 }

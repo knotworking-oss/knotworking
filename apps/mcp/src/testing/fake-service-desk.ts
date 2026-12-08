@@ -16,9 +16,17 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
     targets: defaultServiceDeskTargets,
     schedule: null,
     replyAddress: null,
+    satisfactionSurvey: false,
     revision: newId(),
   };
   const taskId = newId();
+  const canned = {
+    id: newId(),
+    queueId: queue.id,
+    title: "Looking into it",
+    body: "Hi {{requester_name}}, we are looking into {{ticket_number}}. {{status_link}}",
+    revision: newId(),
+  };
   const ticket = {
     taskId,
     queueId: queue.id,
@@ -55,6 +63,18 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
   const listQueries: Record<string, string>[] = [];
 
   app.get(`${ws}/service-desk/queues`, (c) => c.json({ queues: [queue] }));
+  app.get(`${ws}/service-desk/canned-replies`, (c) =>
+    c.json({ replies: !c.req.query("queueId") || c.req.query("queueId") === queue.id ? [canned] : [] }),
+  );
+  app.get(`${ws}/service-desk/tickets/:taskId/canned-replies/:cannedId`, (c) => {
+    if (c.req.param("taskId") !== taskId || c.req.param("cannedId") !== canned.id)
+      return c.json(err("not_found", "Saved reply not found"), 404);
+    return c.json({
+      body: canned.body
+        .replace("{{requester_name}}", ticket.requesterName ?? "there")
+        .replace("{{ticket_number}}", ticket.reference),
+    });
+  });
   app.get(`${ws}/service-desk/tickets`, (c) => {
     const query = c.req.query();
     listQueries.push(query);
@@ -68,7 +88,7 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
   });
   app.get(`${ws}/service-desk/tickets/:taskId`, (c) =>
     c.req.param("taskId") === taskId
-      ? c.json({ ticket, messages })
+      ? c.json({ ticket, messages, satisfaction: [] })
       : c.json(err("not_found", "Ticket not found"), 404),
   );
   app.post(`${ws}/service-desk/tickets/:taskId/replies`, async (c) => {
@@ -106,5 +126,5 @@ export function mountFakeServiceDesk(app: Hono, ws: string) {
     setWaiting(json.waitingOnRequester);
     return c.json({ ok: true });
   });
-  return { taskId, queue, ticket, messages, listQueries };
+  return { taskId, queue, ticket, messages, listQueries, canned };
 }

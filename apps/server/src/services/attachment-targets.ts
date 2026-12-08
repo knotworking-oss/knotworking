@@ -24,6 +24,9 @@ import {
   specifications,
   supplierQuestionnaires,
   suppliers,
+  serviceDeskMessages,
+  serviceDeskTickets,
+  tasks,
   testingSamples,
   trainingRecords,
   type Executor,
@@ -63,6 +66,7 @@ const targets: Record<
   risk_register_risk: { table: riskRegisterRisks, locked: (r) => r.status === "closed" },
   // Reference files for a room, vehicle or piece of equipment: never final.
   booking_resource: { table: bookingResources, locked: () => false },
+  service_desk_message: { table: serviceDeskMessages, locked: () => true },
   hse_record: { table: hseRecords, locked: () => true },
   hse_entry: { table: hseEntries, locked: () => true },
   hse_permit: { table: hsePermits, locked: () => true },
@@ -126,6 +130,24 @@ export const attachmentTargetRegistry = Object.fromEntries(
     }
     const { table, locked } = targets[type];
     const load: AttachmentTarget["load"] = async (db, workspaceId, id) => {
+      if (type === "service_desk_message") {
+        const [row] = await db
+          .select({ id: serviceDeskMessages.id })
+          .from(serviceDeskMessages)
+          .innerJoin(serviceDeskTickets, eq(serviceDeskTickets.taskId, serviceDeskMessages.taskId))
+          .innerJoin(tasks, eq(tasks.id, serviceDeskTickets.taskId))
+          .where(
+            and(
+              eq(serviceDeskMessages.id, id),
+              eq(serviceDeskMessages.workspaceId, workspaceId),
+              eq(serviceDeskTickets.workspaceId, workspaceId),
+              eq(tasks.workspaceId, workspaceId),
+              isNull(tasks.deletedAt),
+              isNull(serviceDeskMessages.surveyId),
+            ),
+          );
+        return row ? { locked: locked(row) } : null;
+      }
       const [row] = await db
         .select()
         .from(table as never)

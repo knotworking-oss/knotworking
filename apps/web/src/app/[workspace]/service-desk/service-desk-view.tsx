@@ -22,9 +22,11 @@ import {
   TicketTargets,
 } from "@/components/service-desk";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
-import type { ServiceDeskQueue, ServiceDeskTicketRow } from "@/lib/api";
+import type { getServiceDeskSatisfaction, ServiceDeskQueue, ServiceDeskTicketRow } from "@/lib/api";
 import { relativeTime } from "@/lib/relative-time";
 import { useWorkspace } from "@/lib/workspace-store";
+
+import { CustomerTargets, SavedReplies } from "./service-desk-settings";
 
 type Status = "open" | "breached" | "resolved";
 const statuses: { id: Status; label: string }[] = [
@@ -37,10 +39,12 @@ export function ServiceDeskView({
   queues,
   tickets,
   filter,
+  satisfaction,
 }: {
   queues: ServiceDeskQueue[];
   tickets: { items: ServiceDeskTicketRow[]; nextCursor: string | null };
   filter: { queueId?: string; status: Status };
+  satisfaction: Awaited<ReturnType<typeof getServiceDeskSatisfaction>>["queues"];
 }) {
   const { slug, can, idx } = useWorkspace();
   const router = useRouter();
@@ -161,6 +165,7 @@ export function ServiceDeskView({
                 {idx.teams.get(queue.teamId)?.name ?? "Archived team"}
               </span>
               {!queue.enabled && <span className="text-sm">Disabled</span>}
+              {queue.satisfactionSurvey && <span className="text-sm text-muted-foreground">Survey on</span>}
               {queue.schedule && <span className="text-sm text-muted-foreground">Business hours</span>}
               <span className="mr-auto text-sm text-muted-foreground">
                 {serviceDeskPriorityKeys
@@ -191,6 +196,50 @@ export function ServiceDeskView({
           />
         )}
       </section>
+      {canManage && <SavedReplies queues={queues} />}
+      {canManage && can("customers") && <CustomerTargets />}
+      <section className="space-y-4 border-t pt-6" aria-labelledby="service-desk-satisfaction">
+        <h2 id="service-desk-satisfaction" className="text-lg font-semibold">
+          Queue satisfaction
+        </h2>
+        {satisfaction.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-sm">
+              <thead>
+                <tr className="border-b">
+                  {["Queue", "Invitations", "Responses", "Good", "Okay", "Bad"].map((label) => (
+                    <th key={label} scope="col" className="px-3 py-2 font-medium">
+                      {label}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {satisfaction.map((queue) => (
+                  <tr key={queue.queueId} className="border-b tabular-nums">
+                    <th scope="row" className="px-3 py-2 font-medium">
+                      {queue.name}
+                    </th>
+                    {[
+                      queue.invitations,
+                      queue.good + queue.okay + queue.bad,
+                      queue.good,
+                      queue.okay,
+                      queue.bad,
+                    ].map((value, index) => (
+                      <td key={index} className="px-3 py-2">
+                        {value}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="text-sm text-muted-foreground">No queues yet.</p>
+        )}
+      </section>
     </div>
   );
 }
@@ -217,6 +266,7 @@ function QueueEditor({
           targets: queue.targets as ServiceDeskTargets,
           schedule: (queue.schedule as ServiceDeskSchedule | null) ?? null,
           replyAddress: queue.replyAddress ?? null,
+          satisfactionSurvey: queue.satisfactionSurvey,
         }
       : {
           name: "Support",
@@ -225,6 +275,7 @@ function QueueEditor({
           targets: defaultServiceDeskTargets,
           schedule: null,
           replyAddress: null,
+          satisfactionSurvey: false,
         },
   );
   // The revision this draft started from: a live refresh mustn't let it overwrite a newer save.
@@ -328,6 +379,14 @@ function QueueEditor({
           Reply-To to its plus address (support+reference@…), so the requester&apos;s answers join their
           ticket.
         </span>
+      </label>
+      <label className="flex items-center gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={draft.satisfactionSurvey}
+          onChange={(event) => patch({ satisfactionSurvey: event.target.checked })}
+        />
+        Ask requesters to rate their support when a ticket is resolved
       </label>
       {error && (
         <p role="alert" className="text-sm text-destructive">

@@ -1,4 +1,4 @@
-import { newId, sniffImageType, type InlineImageType } from "@knotworking/core";
+import { newId, sniffImageType, type InlineImageType, type IntakeEmailInput } from "@knotworking/core";
 import busboy from "busboy";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
@@ -46,6 +46,26 @@ export async function receiveUpload(
   request: Request,
   { storage, maxBytes, workspaceId }: { storage: Storage; maxBytes: number; workspaceId: string },
 ): Promise<ParsedUpload> {
+  const { fields, files } = await receiveUploads(request, { storage, maxBytes, workspaceId, maxFiles: 1 });
+  return { fields, file: files[0]! };
+}
+
+export async function receiveUploads(
+  request: Request,
+  {
+    storage,
+    maxBytes,
+    workspaceId,
+    maxFiles,
+    fieldNames = FIELDS,
+  }: {
+    storage: Storage;
+    maxBytes: number;
+    workspaceId: string;
+    maxFiles: number;
+    fieldNames?: ReadonlySet<string>;
+  },
+): Promise<{ fields: Record<string, string>; files: ParsedUpload["file"][] }> {
   const contentType = request.headers.get("content-type") ?? "";
   if (!/^multipart\/form-data\s*;/i.test(contentType)) {
     throw new ApiError(415, "unsupported_media_type", "Upload a file as multipart/form-data");
@@ -55,18 +75,30 @@ export async function receiveUpload(
     throw tooLarge(maxBytes);
   if (!request.body) throw badRequest("Missing file");
 
+  let parser: ReturnType<typeof busboy>;
+  try {
+    parser = busboy({
+      headers: { "content-type": contentType },
+      defParamCharset: "utf8",
+      // busboy flags a file as truncated once it *reaches* `fileSize`, so allow one byte more and
+      // treat anything over `maxBytes` as too large.
+      limits: {
+        files: maxFiles,
+        fileSize: maxBytes + 1,
+        fields: 10,
+        fieldSize: maxFiles === 1 ? 256 : 48 * 1024,
+        parts: maxFiles + 11,
+        headerPairs: 20,
+      },
+    });
+  } catch {
+    throw badRequest("Malformed upload");
+  }
   const source = Readable.fromWeb(request.body as unknown as NodeWebReadableStream<Uint8Array>);
-  const parser = busboy({
-    headers: { "content-type": contentType },
-    defParamCharset: "utf8",
-    // busboy flags a file as truncated once it *reaches* `fileSize`, so allow one byte more and
-    // treat anything over `maxBytes` as too large.
-    limits: { files: 1, fileSize: maxBytes + 1, fields: 10, fieldSize: 256, parts: 12, headerPairs: 20 },
-  });
 
   const fields: Record<string, string> = {};
-  let file: ParsedUpload["file"] | undefined;
-  let stored: Promise<void> | undefined;
+  const files: ParsedUpload["file"][] = [];
+  const stored: Promise<void>[] = [];
   let fileStream: Readable | undefined;
   let truncated = false;
   let aborted = false;
@@ -74,12 +106,16 @@ export async function receiveUpload(
 
   const finished = new Promise<void>((resolve, reject) => {
     parser.on("field", (name, value, info) => {
-      if (!FIELDS.has(name)) return;
+      if (!fieldNames.has(name)) return;
       if (info.valueTruncated) return reject(badRequest(`Field ${name} is too long`));
       fields[name] = value;
     });
     parser.on("file", (name, stream, info) => {
-      if (name !== "file" || file || aborted) {
+      // Local storage may still be preparing the destination when the parser stops the stream.
+      stream.on("error", () => {
+        if (!aborted) reject(badRequest("Malformed upload"));
+      });
+      if (name !== "file" || aborted) {
         stream.resume();
         return;
       }
@@ -90,7 +126,7 @@ export async function receiveUpload(
         size: 0,
         sniffed: null,
       };
-      file = current;
+      files.push(current);
       fileStream = stream;
       stream.on("limit", () => {
         truncated = true;
@@ -108,7 +144,7 @@ export async function receiveUpload(
         }
         current.sniffed = sniffImageType(Buffer.concat(head).subarray(0, 16));
       }
-      stored = storage
+      const storing = storage
         .put(current.storageKey, tap(), { contentType: "application/octet-stream" })
         .catch((err) => {
           // Keep draining so the parser (and the request) can finish.
@@ -116,8 +152,13 @@ export async function receiveUpload(
           throw err;
         });
       // Don't let an early failure surface as an unhandled rejection before `close`.
-      stored.catch(() => {});
+      storing.catch(() => {});
+      stored.push(storing);
     });
+    if (maxFiles > 1) {
+      parser.on("filesLimit", () => reject(badRequest(`Attach up to ${maxFiles} files per reply`)));
+      parser.on("partsLimit", () => reject(badRequest("Too many parts in the upload")));
+    }
     parser.on("error", () => reject(badRequest("Malformed upload")));
     parser.on("close", () => resolve());
     source.on("error", () => reject(badRequest("The upload was interrupted")));
@@ -137,20 +178,63 @@ export async function receiveUpload(
   });
 
   source.pipe(parser);
-  const cleanup = async () => {
-    if (!file) return;
-    await stored?.catch(() => {});
-    await storage.delete(file.storageKey).catch(() => {});
-  };
   try {
     await finished;
-    if (!file) throw badRequest("Missing file (send it as the form field `file`)");
-    await stored;
-    if (truncated || file.size > maxBytes) throw tooLarge(maxBytes);
-    if (file.size === 0) throw badRequest("The file is empty");
-    return { fields, file };
+    if (!files.length) throw badRequest("Missing file (send it as the form field `file`)");
+    await Promise.all(stored);
+    if (truncated || files.reduce((size, file) => size + file.size, 0) > maxBytes) throw tooLarge(maxBytes);
+    if (files.some((file) => file.size === 0)) throw badRequest("The file is empty");
+    return { fields, files };
   } catch (err) {
-    await cleanup();
+    aborted = true;
+    source.unpipe(parser);
+    source.destroy();
+    fileStream?.destroy(err instanceof Error ? err : undefined);
+    await Promise.allSettled(stored);
+    await discardUploads(storage, files);
+    throw err;
+  }
+}
+
+export async function discardUploads(storage: Storage, files: readonly ParsedUpload["file"][]) {
+  await Promise.all(
+    files.map(({ storageKey }) =>
+      storage.delete(storageKey).catch((err) => {
+        console.error("Could not remove upload", err);
+      }),
+    ),
+  );
+}
+
+export type UploadStorage = { storage: Storage; maxBytes: number };
+
+export async function receiveEmailUploads(
+  { storage, maxBytes }: UploadStorage,
+  workspaceId: string,
+  input: NonNullable<IntakeEmailInput["attachments"]>,
+) {
+  const files: ParsedUpload["file"][] = [];
+  let total = 0;
+  try {
+    for (const { filename, contentType, data } of input) {
+      const size = (data.length / 4) * 3 - (data.endsWith("==") ? 2 : data.endsWith("=") ? 1 : 0);
+      total += size;
+      if (total > maxBytes) throw tooLarge(maxBytes);
+      const bytes = Buffer.from(data, "base64");
+      if (!bytes.length) throw badRequest("The file is empty");
+      const storageKey = `${workspaceId}/${newId()}`;
+      files.push({
+        storageKey,
+        filename,
+        declaredType: contentType,
+        size: bytes.length,
+        sniffed: sniffImageType(bytes),
+      });
+      await storage.put(storageKey, Readable.from([bytes]), { contentType: "application/octet-stream" });
+    }
+    return files;
+  } catch (err) {
+    await discardUploads(storage, files);
     throw err;
   }
 }

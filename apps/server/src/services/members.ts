@@ -265,7 +265,11 @@ export async function resetMemberTwoFactor(
 ) {
   const user = await db.transaction(async (tx) => {
     if (userId === actor.userId) {
-      throw new ApiError(409, "self", "Turn off your own two-factor authentication in your security settings");
+      throw new ApiError(
+        409,
+        "self",
+        "Turn off your own two-factor authentication in your security settings",
+      );
     }
     const currentActor = await lockMemberAdministration(tx, actor);
     const member = await getMember(tx, actor.id, userId);
@@ -290,7 +294,11 @@ export async function resetMemberTwoFactor(
       .from(twoFactors)
       .where(eq(twoFactors.userId, userId));
     if (!row.twoFactorEnabled && !secret) {
-      throw new ApiError(409, "two_factor_not_enabled", `${row.name} doesn't have two-factor authentication on`);
+      throw new ApiError(
+        409,
+        "two_factor_not_enabled",
+        `${row.name} doesn't have two-factor authentication on`,
+      );
     }
     await tx.delete(twoFactors).where(eq(twoFactors.userId, userId));
     await tx.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, userId));

@@ -50,11 +50,13 @@ export async function workspacesRequiringTwoFactor(db: Executor, userId: string)
     .orderBy(asc(workspaces.name));
 }
 
-export const twoFactorRequired = () =>
+/** `details.workspace` names the workspace that refused, so clients can come back to it. */
+export const twoFactorRequired = (workspace?: string) =>
   new ApiError(
     403,
     "two_factor_required",
     "This workspace requires two-factor authentication. Turn it on in your account's security settings to continue.",
+    workspace ? { workspace } : undefined,
   );
 
 /**

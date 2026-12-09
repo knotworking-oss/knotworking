@@ -46,7 +46,7 @@ export async function withWorkspaceAccess(c: Context<WorkspaceEnv>, slug: string
   // The workspace requires two-factor sign-in: a password account without it must set it up first
   // (account settings are outside any workspace). API tokens and OAuth-only accounts pass.
   if (requireTwoFactor && (await sessionNeedsTwoFactor(c.var.db, c.var.credential, c.var.user.id))) {
-    throw twoFactorRequired();
+    throw twoFactorRequired(row.slug);
   }
   const availableModules = c.var.activeModules;
   const activeModules = activeWorkspaceModules(availableModules, enabledModules);

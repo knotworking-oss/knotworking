@@ -149,9 +149,9 @@ describe("two-factor sign-in", () => {
     const { backupCodes: fresh } = await regenerated.json();
     expect(fresh).toHaveLength(10);
     const third = await signIn(ctx, "noor@knotworking.dev");
-    expect((await post("/two-factor/verify-backup-code", third.cookie, { code: backupCodes[1] })).status).toBe(
-      401,
-    );
+    expect(
+      (await post("/two-factor/verify-backup-code", third.cookie, { code: backupCodes[1] })).status,
+    ).toBe(401);
     expect((await post("/two-factor/verify-backup-code", third.cookie, { code: fresh[0] })).status).toBe(200);
   });
 
@@ -252,9 +252,9 @@ describe("workspace two-factor requirement", () => {
     const on = await settings(ada, true);
     expect(on.status).toBe(200);
     expect((await on.json()).requireTwoFactor).toBe(true);
-    expect((await (await ctx.req("/v1/workspaces/acme/settings", { cookie: ada })).json()).requireTwoFactor).toBe(
-      true,
-    );
+    expect(
+      (await (await ctx.req("/v1/workspaces/acme/settings", { cookie: ada })).json()).requireTwoFactor,
+    ).toBe(true);
     // The owner who turned it on keeps working.
     expect((await ctx.req("/v1/workspaces/acme/bootstrap", { cookie: ada })).status).toBe(200);
   });
@@ -325,7 +325,9 @@ describe("workspace two-factor requirement", () => {
     await ctx.handle.db
       .insert(sessions)
       .values({ userId: user!.id, token, expiresAt: new Date(Date.now() + 3_600_000) });
-    const res = await ctx.req("/v1/workspaces/acme/settings", { headers: { authorization: `Bearer ${token}` } });
+    const res = await ctx.req("/v1/workspaces/acme/settings", {
+      headers: { authorization: `Bearer ${token}` },
+    });
     expect(res.status).toBe(200);
   });
 
@@ -349,7 +351,9 @@ describe("workspace two-factor requirement", () => {
     const asAdmin = await (await ctx.req("/v1/workspaces/acme/members", { cookie: ada })).json();
     expect(asAdmin.members.find((m: { userId: string }) => m.userId === priyaId).twoFactorEnabled).toBe(true);
     const asMember = await (await ctx.req("/v1/workspaces/acme/members", { cookie: marcus })).json();
-    expect(asMember.members.find((m: { userId: string }) => m.userId === priyaId).twoFactorEnabled).toBeNull();
+    expect(
+      asMember.members.find((m: { userId: string }) => m.userId === priyaId).twoFactorEnabled,
+    ).toBeNull();
 
     ctx.mailer.sent.length = 0;
     const done = await reset(ada, priyaId);

@@ -368,7 +368,10 @@ export function createApp({
 
   // Second-factor codes are six digits: brake guessing per client, whatever Better Auth's own limits
   // (3 per 10 s in production) and its per-challenge and per-account lockouts already do.
-  app.use("/api/auth/two-factor/*", rateLimit({ ...twoFactorRateLimit, skip: (method) => method !== "POST" }));
+  app.use(
+    "/api/auth/two-factor/*",
+    rateLimit({ ...twoFactorRateLimit, skip: (method) => method !== "POST" }),
+  );
 
   // Better Auth: sign-in/out, sessions, OAuth callbacks, password reset, two-factor sign-in.
   app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw));

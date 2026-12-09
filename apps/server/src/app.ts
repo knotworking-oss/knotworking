@@ -8,6 +8,7 @@ import { routePath } from "hono/route";
 import { AssistantHub } from "./assistant-hub";
 import { deriveAssistantKeyKey } from "./services/assistant-crypto";
 import { createProviderRegistry } from "./services/assistant-providers";
+import { createReadinessCheck } from "./services/readiness";
 import { AssistantTurnRunner, mcpTools, type AssistantTurnDeps } from "./services/assistant-turn";
 import type { Auth } from "./auth";
 import type { CalendarDeps } from "./calendar/sync";
@@ -189,6 +190,7 @@ export function createApp({
   const attachmentLinkKey = deriveAttachmentLinkKey(secret);
   const assistantKeyKey = deriveAssistantKeyKey(secret);
   const automationKey = deriveAutomationKey(secret);
+  const databaseReady = createReadinessCheck(db);
   const assistantProviders = assistantDeps?.providers ?? createProviderRegistry();
   const assistantTurns = new AssistantTurnRunner(
     db,
@@ -349,7 +351,12 @@ export function createApp({
 
   // Chained so the route types flow into `AppType` for the typed client.
   const routes = app
+    // Liveness: the process answers. Touches nothing else, so it stays cheap.
     .get("/health", (c) => c.json({ ok: true }))
+    // Readiness: the database answers `SELECT 1` in time. A failure says only `ok: false`.
+    .get("/health/ready", async (c) =>
+      (await databaseReady()) ? c.json({ ok: true }) : c.json({ ok: false }, 503),
+    )
     .route("/v1/public", publicRoutes)
     .route("/v1/public", publicIntakeRoutes(secret, intakeEmailSecret))
     .route("/v1/public", publicServiceDeskRoutes(secret))

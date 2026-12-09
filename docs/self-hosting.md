@@ -297,7 +297,16 @@ age -d -i backup-key.txt uploads-DATE.tar.gz.age \
 
 ## Health checks
 
-The `api`, `web` and `mcp` containers have Docker health checks, and `web` and `mcp` wait for `api` to be healthy. The `api` check only confirms that the API process answers HTTP on `/health`; it does not query the database, so a stopped or unreachable database (for example a suspended hosted one) still shows `api` as healthy while requests fail with errors. If the app misbehaves, look at `docker compose --env-file deploy/.env logs api` and `ps`, and for monitoring check the sign-in page or a real request rather than relying on the container status alone.
+The API has two health endpoints. Neither needs a credential, and neither is published through Caddy: they answer on the API's own port (`http://api:4000` on the Compose network, `http://127.0.0.1:4000` in development).
+
+| Endpoint            | Checks                                                                                            | Answers                                  |
+| ------------------- | ------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| `GET /health`       | Liveness: the API process answers HTTP. Touches nothing else.                                     | `200 {"ok":true}`                        |
+| `GET /health/ready` | Readiness: the database answers `SELECT 1` within 2 seconds. Probes that overlap share one query. | `200 {"ok":true}`, or `503 {"ok":false}` |
+
+A failed readiness check gives the caller no detail. The API log has a `Readiness check failed` line with the reason (`timeout` or `error`) and, for a database error, its SQLSTATE.
+
+The `api`, `web` and `mcp` containers have Docker health checks, and `web` and `mcp` wait for `api` to be healthy. The `api` check probes `/health/ready`, so a stopped or unreachable database (for example a suspended hosted one) shows `api` as `unhealthy` in `docker compose --env-file deploy/.env ps`, and `web` and `mcp` don't start until the database answers. Docker doesn't restart an unhealthy container; the API reconnects on its own once the database is back. The `web` check fetches the sign-in page and the `mcp` check its own `/health`; neither looks at the database. Point an external monitor or load balancer at `/health/ready` to see database outages, or at `/health` to restart only a hung process. If the app misbehaves, look at `docker compose --env-file deploy/.env logs api`.
 
 ## Troubleshooting
 

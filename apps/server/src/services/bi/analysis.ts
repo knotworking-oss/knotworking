@@ -37,6 +37,8 @@ const UNREADABLE: ReadonlySet<string> = new Set<ModuleId | "platform">([
   "attendance",
   // Incident reports are read by people only (their routes refuse tokens).
   "hse_incidents",
+  // Candidates' personal data, restricted per opening's hiring team.
+  "recruitment",
   "workforce",
   "workforce_hr",
   "people",

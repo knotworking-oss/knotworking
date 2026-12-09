@@ -1,5 +1,18 @@
 import type { NotificationType } from "@knotworking/core";
-import { attachments, notifications, recruitmentApplications, staff } from "@knotworking/db";
+import {
+  attachments,
+  notifications,
+  recruitmentApplicationEvents,
+  recruitmentApplications,
+  recruitmentCandidates,
+  recruitmentInterviewFeedback,
+  recruitmentInterviews,
+  recruitmentOffers,
+  recruitmentOpenings,
+  recruitmentOpeningStages,
+  recruitmentSettings,
+  staff,
+} from "@knotworking/db";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { sweepDueNotifications } from "./services/notification-sweep";
@@ -56,6 +69,19 @@ describe("recruitment", () => {
 
   beforeAll(async () => {
     ctx = await makeApp({ seed: true, activeModules: [...modules] });
+    // The tests build their own pipeline: drop the demo recruitment data the seed adds.
+    for (const table of [
+      recruitmentInterviewFeedback,
+      recruitmentInterviews,
+      recruitmentOffers,
+      recruitmentApplicationEvents,
+      recruitmentApplications,
+      recruitmentOpeningStages,
+      recruitmentOpenings,
+      recruitmentCandidates,
+      recruitmentSettings,
+    ])
+      await ctx.handle.db.delete(table);
     ada = (await signIn(ctx, "ada@knotworking.dev")).cookie;
     marcus = (await signIn(ctx, "marcus@knotworking.dev")).cookie;
     priya = (await signIn(ctx, "priya@knotworking.dev")).cookie;
@@ -419,6 +445,38 @@ describe("recruitment", () => {
     ).toBe(4);
     const mine = await ok(await call("/recruitment/interviews?feedbackDue=true", "GET", undefined, priya));
     expect(mine.interviews).toEqual([]);
+
+    // Feedback she still owes on another interview of the application hides the ratings again.
+    const second = await ok(
+      await call(
+        `/recruitment/applications/${ids.application}/interviews`,
+        "POST",
+        {
+          startsAt: new Date(Date.now() + 2 * HOUR).toISOString(),
+          endsAt: new Date(Date.now() + 3 * HOUR).toISOString(),
+          interviewerIds: [ids.priya],
+        },
+        marcus,
+      ),
+      201,
+    );
+    const secondId = second.interviews.find((i: { id: string }) => i.id !== ids.interview).id;
+    const firstOf = (app: { interviews: { id: string }[] }) =>
+      app.interviews.find((i) => i.id === ids.interview) as {
+        feedbackVisible: boolean;
+        interviewers: { userId: string; rating: number | null }[];
+      };
+    const blind = firstOf(
+      await ok(await call(`/recruitment/applications/${ids.application}`, "GET", undefined, priya)),
+    );
+    expect(blind.feedbackVisible).toBe(false);
+    expect(blind.interviewers.find((i) => i.userId === ids.marcus)!.rating).toBeNull();
+    // Cancelling the second interview lifts it.
+    await ok(await call(`/recruitment/interviews/${secondId}`, "PATCH", { status: "cancelled" }, marcus));
+    const open = firstOf(
+      await ok(await call(`/recruitment/applications/${ids.application}`, "GET", undefined, priya)),
+    );
+    expect(open.feedbackVisible).toBe(true);
   });
 
   it("refuses a meeting link while Calendar is off", async () => {
@@ -623,5 +681,51 @@ describe("recruitment", () => {
     ).toBe(403);
     const done = await ok(await call(`/recruitment/candidates/${created.id}/anonymise`, "POST"));
     expect(done).toMatchObject({ firstName: "Anonymised", email: null });
+  });
+
+  it("clears interview titles and locations that could name an anonymised candidate", async () => {
+    const opening = await ok(
+      await call("/recruitment/openings", "POST", {
+        title: "Packer",
+        employmentType: "part_time",
+        hiringManagerId: ids.marcus,
+        headcount: 1,
+        status: "open",
+      }),
+      201,
+    );
+    const app = await ok(
+      await call(
+        "/recruitment/applications",
+        "POST",
+        { openingId: opening.id, candidate: { firstName: "Fay", lastName: "Forget" } },
+        marcus,
+      ),
+      201,
+    );
+    const scheduled = await ok(
+      await call(
+        `/recruitment/applications/${app.id}/interviews`,
+        "POST",
+        {
+          title: "Fay Forget: first interview",
+          location: "Fay's home address",
+          startsAt: new Date(Date.now() + HOUR).toISOString(),
+          endsAt: new Date(Date.now() + 2 * HOUR).toISOString(),
+          interviewerIds: [ids.marcus],
+        },
+        marcus,
+      ),
+      201,
+    );
+    await ok(
+      await call(`/recruitment/applications/${app.id}/reject`, "POST", {
+        reason: "not_qualified",
+        expectedRevision: scheduled.revision,
+      }),
+    );
+    await ok(await call(`/recruitment/candidates/${app.candidateId}/anonymise`, "POST"));
+    const after = await ok(await call(`/recruitment/applications/${app.id}`));
+    expect(after.interviews[0]).toMatchObject({ title: "Interview", location: null });
   });
 });

@@ -96,7 +96,9 @@ the candidate. An interview can be marked completed or cancelled.
 
 Feedback is **blind and final**. Each interviewer submits a rating from 1 to 5, a recommendation
 (strong no, no, yes, strong yes) and notes once. Until they have submitted, they see only whether
-the others have, not what they said. People who aren't interviewers on it see all submitted
+the others have, not what they said. This holds across the application: while an interviewer still
+owes feedback on any of its interviews that isn't cancelled, they see no one else's ratings on any
+of them, so an earlier round can't colour a later one. People who aren't interviewers on it see all submitted
 feedback. Submitting is always a person, never an API token. Submitting twice is refused
 (`409 feedback_submitted`).
 
@@ -104,7 +106,7 @@ feedback. Submitting is always a person, never an API token. Submitting twice is
 
 An offer holds a salary (a decimal amount, per year, month, week or hour), a start date, notes and
 a status: `draft`, `made`, `accepted`, `declined` or `withdrawn`. An application has at most one live
-(draft or made) offer (`409 offer_exists`). Offers are for managers.
+(draft, made or accepted) offer (`409 offer_exists`). Offers are for managers.
 
 **Hire** (manage, plus People `write`) is refused while the application's offer is still a draft
 or made but not accepted (`409 offer_not_accepted`). Hiring without an offer is allowed. It creates a People record with only the candidate's first and last
@@ -121,7 +123,8 @@ last application closed more than N months ago, and candidates with no applicati
 that long ago. Anonymising does the following:
 
 - The name becomes "Anonymised candidate", and the email, phone, source and notes are cleared.
-- The notes in their history, interview feedback and offers are cleared.
+- The notes in their history, interview feedback and offers are cleared, and their interviews'
+  titles and locations are reset (free text that could name them).
 - Their files are deleted, both the records and the stored objects.
 
 Ratings, stages, statuses and dates stay, so pipeline numbers still add up. A manager can also
@@ -157,6 +160,8 @@ reason. See [Notifications](notifications.md).
   the token action `recruitment.manage_openings`, and hiring is `recruitment.hire`. Both are off
   until an owner or admin allows them under **Settings → API access**. Submitting feedback, changing
   the settings and anonymising are person-only.
+- Dashboard analyses can't cite recruitment routes, so candidate data is never frozen into a
+  snapshot other members can read.
 - MCP tools are listed in [MCP](mcp.md).
 
 ## Multi-site

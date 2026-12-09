@@ -952,11 +952,13 @@ async function anonymiseInTx(
       .update(recruitmentOffers)
       .set({ notes: null })
       .where(inArray(recruitmentOffers.applicationId, appIds));
+    // An interview's title and location are free text that can name the candidate.
     const interviewIds = (
       await tx
-        .select({ id: recruitmentInterviews.id })
-        .from(recruitmentInterviews)
+        .update(recruitmentInterviews)
+        .set({ title: "Interview", location: null })
         .where(inArray(recruitmentInterviews.applicationId, appIds))
+        .returning({ id: recruitmentInterviews.id })
     ).map((r) => r.id);
     if (interviewIds.length)
       await tx
@@ -1259,6 +1261,12 @@ export async function getApplication(
     opening.hiringManagerId,
     ...opening.hiringTeamIds,
   ]);
+  // Blind across the application: while the viewer still owes feedback on any of its interviews
+  // (not cancelled), they see no one else's ratings on any of them.
+  const cancelled = new Set(interviews.filter((i) => i.status === "cancelled").map((i) => i.id));
+  const pendingHere = feedback.some(
+    (f) => f.interviewerId === viewer.id && f.submittedAt == null && !cancelled.has(f.interviewId),
+  );
   const { workspaceId: _ws, deletedAt: _d, ...rest } = app;
   return {
     ...rest,
@@ -1277,7 +1285,7 @@ export async function getApplication(
       ...e,
       actorName: e.actorId ? (names.get(e.actorId) ?? null) : null,
     })),
-    interviews: interviews.map((i) => describeInterview(i, feedback, names, viewer)),
+    interviews: interviews.map((i) => describeInterview(i, feedback, names, viewer, pendingHere)),
     offers: offers.map(serializeOffer),
   };
 }
@@ -1286,16 +1294,18 @@ type FeedbackRow = typeof recruitmentInterviewFeedback.$inferSelect;
 
 /**
  * An interview with its interviewers' feedback as the viewer may see it: an interviewer who hasn't
- * submitted sees only whether the others have (`submitted`), not their ratings or notes.
+ * submitted (here, or on another live interview of the same application: `pendingElsewhere`) sees
+ * only whether the others have (`submitted`), not their ratings or notes.
  */
 function describeInterview(
   row: InterviewRow,
   allFeedback: FeedbackRow[],
   names: Map<string, string>,
   viewer: RecruitmentViewer,
+  pendingElsewhere: boolean,
 ) {
   const feedback = allFeedback.filter((f) => f.interviewId === row.id);
-  const visible = recruitmentFeedbackVisible(viewer.id, feedback);
+  const visible = recruitmentFeedbackVisible(viewer.id, feedback) && !pendingElsewhere;
   const { workspaceId: _ws, deletedAt: _d, ...rest } = row;
   return {
     ...rest,
@@ -1524,14 +1534,14 @@ export async function reopenApplication(
         "application_not_closed",
         "Only rejected or withdrawn applications can be reopened",
       );
-    if (!recruitmentOpeningAcceptsApplications(opening.status))
-      throw new ApiError(409, "opening_not_open", "This opening is filled or closed");
     const [candidate] = await tx
       .select({ anonymisedAt: recruitmentCandidates.anonymisedAt })
       .from(recruitmentCandidates)
       .where(eq(recruitmentCandidates.id, row.candidateId));
     if (candidate?.anonymisedAt)
       throw new ApiError(409, "candidate_anonymised", "This candidate was anonymised");
+    if (!recruitmentOpeningAcceptsApplications(opening.status))
+      throw new ApiError(409, "opening_not_open", "This opening is filled or closed");
     await addEvent(tx, workspaceId, viewer.id, row.id, "reopened", { note: input.note ?? null });
     await bumpApplication(tx, workspaceId, viewer.id, row, opening, {
       status: "active",

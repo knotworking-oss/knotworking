@@ -100,7 +100,8 @@ export const recruitmentSettingsUpdateSchema = z
      * the last one closed. `null` keeps them.
      */
     rejectedRetentionMonths: z.number().int().min(1).max(RECRUITMENT_MAX_RETENTION_MONTHS).nullable(),
-    expectedRevision: z.number().int().min(1),
+    /** 0 before the settings were first saved. */
+    expectedRevision: z.number().int().min(0),
   })
   .partial()
   .refine(

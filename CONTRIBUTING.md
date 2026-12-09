@@ -21,5 +21,10 @@ Turbo task results between Git worktrees, for example
 Without it, preflight uses Turbo's normal cache location. TypeScript's incremental
 state stays in each package's `node_modules/.cache/tsbuildinfo`.
 
+Type checks use TypeScript 7, the native `tsc`, so `NODE_OPTIONS` heap settings don't
+apply to them. `tsconfig.base.json` sets `"checkers": 1`: each extra checker re-infers
+the server's Hono route types and costs about 1.5 GB for little gain. TypeScript 7 has
+no JavaScript compiler API yet; `next build` type-checks through the `tsc` command.
+
 Report security issues through the private channel in [SECURITY.md](SECURITY.md).
 Use synthetic records and redact credentials when sharing diagnostic output.

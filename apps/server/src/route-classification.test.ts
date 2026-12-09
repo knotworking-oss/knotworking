@@ -23,7 +23,7 @@ type Classification =
   | "relay";
 
 /**
- * Every route under `/v1` and `/api` that the app registers, classified for personal API tokens.
+ * Every route under `/v1`, `/api` and `/health` that the app registers, classified for personal API tokens.
  *
  * Token access is a deny-list (`forbidTokens`, `requireAdmin`, `requireSessionCredential`, plus
  * the path guards in app.ts), so a new route is reachable by agent tokens unless someone remembers
@@ -36,6 +36,9 @@ type Classification =
  * Keys are "METHOD path" exactly as Hono registers them.
  */
 const ROUTES: Record<string, Classification> = {
+  // Liveness and readiness probes for Docker and load balancers (docs/self-hosting.md).
+  "GET /health": "public",
+  "GET /health/ready": "public",
   "GET /v1/workspaces/:slug/intake/forms": "token-ok",
   "POST /v1/workspaces/:slug/intake/forms": "token-action",
   "PUT /v1/workspaces/:slug/intake/forms/:formId": "token-action",
@@ -1662,7 +1665,12 @@ const concrete = (path: string) =>
     .replace(":token", "not-a-real-token")
     .replace("/*", "/anything");
 
-const inScope = (path: string) => path.startsWith("/v1/") || path === "/v1" || path.startsWith("/api/");
+const inScope = (path: string) =>
+  path.startsWith("/v1/") ||
+  path === "/v1" ||
+  path.startsWith("/api/") ||
+  path === "/health" ||
+  path.startsWith("/health/");
 
 describe("route classification for personal API tokens", () => {
   let ctx: TestCtx;
@@ -1710,7 +1718,7 @@ describe("route classification for personal API tokens", () => {
   }, 60_000);
   afterAll(() => ctx.handle.close());
 
-  it("classifies every registered /v1 and /api route", () => {
+  it("classifies every registered /v1, /api and /health route", () => {
     const unclassified = registered.filter((key) => !(key in ROUTES));
     expect(
       unclassified,

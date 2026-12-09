@@ -70,6 +70,9 @@ describe("public endpoints are rate limited", () => {
       headers: { [CLIENT_IP_HEADER]: "8.8.8.8" },
     });
     expect(other.status).toBe(404);
-    expect((await ctx.req("/health")).status).toBe(200);
+    // Health probes sit outside the public limiter, so a throttled client never fails them.
+    for (const path of ["/health", "/health/ready"]) {
+      expect((await ctx.req(path, { headers: ip })).status, path).toBe(200);
+    }
   });
 });

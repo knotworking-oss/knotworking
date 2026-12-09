@@ -4,14 +4,16 @@ import {
   lockWorkspaceLog,
   recordChanges,
   sessions,
+  twoFactors,
   users,
+  verifications,
   workspaceMembers,
   workspaces,
   type Database,
   type Executor,
   type Transaction,
 } from "@knotworking/db";
-import { and, asc, eq, isNull, max, ne, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, like, max, ne, sql } from "drizzle-orm";
 import type { Auth } from "../auth";
 import { captureResetLink } from "../auth";
 import type { CurrentWorkspace } from "../env";
@@ -46,6 +48,7 @@ export async function listMembers(db: Database, workspaceId: string) {
       deactivatedAt: workspaceMembers.deletedAt,
       lastActiveAt: lastActive.at,
       hasPassword: sql<boolean>`${hasPassword.userId} is not null`,
+      twoFactorEnabled: users.twoFactorEnabled,
     })
     .from(workspaceMembers)
     .innerJoin(users, eq(users.id, workspaceMembers.userId))
@@ -184,6 +187,24 @@ export async function reactivateMember(
   });
 }
 
+/** Whether the account is an active member of a live workspace other than `workspaceId`. */
+async function belongsElsewhere(db: Executor, workspaceId: string, userId: string) {
+  const [elsewhere] = await db
+    .select({ id: workspaceMembers.id })
+    .from(workspaceMembers)
+    .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+    .where(
+      and(
+        eq(workspaceMembers.userId, userId),
+        ne(workspaceMembers.workspaceId, workspaceId),
+        isNull(workspaceMembers.deletedAt),
+        isNull(workspaces.deletedAt),
+      ),
+    )
+    .limit(1);
+  return Boolean(elsewhere);
+}
+
 /**
  * Creates a password-reset link for a member. It's emailed when SMTP is
  * configured, and always returned so an admin can share it directly.
@@ -208,20 +229,7 @@ export async function createPasswordResetLink(
   // A password belongs to the global account, while this actor's authority stops at this
   // workspace. Returning a reset credential for a shared account would let a workspace owner
   // take over the person's access in every other workspace (including as an owner there).
-  const [elsewhere] = await db
-    .select({ id: workspaceMembers.id })
-    .from(workspaceMembers)
-    .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-    .where(
-      and(
-        eq(workspaceMembers.userId, userId),
-        ne(workspaceMembers.workspaceId, actor.id),
-        isNull(workspaceMembers.deletedAt),
-        isNull(workspaces.deletedAt),
-      ),
-    )
-    .limit(1);
-  if (elsewhere) {
+  if (await belongsElsewhere(db, actor.id, userId)) {
     throw new ApiError(
       403,
       "shared_account_reset",
@@ -235,6 +243,79 @@ export async function createPasswordResetLink(
   );
   if (!url) throw new ApiError(500, "reset_failed", "Couldn't create a reset link");
   return { url, emailed: mailer.configured };
+}
+
+/**
+ * Turns off a member's two-factor sign-in, for someone who lost their authenticator and their
+ * backup codes. Same authority as a password-reset link: owners for anyone, admins for members and
+ * guests, never yourself (use your own security settings) and never an account that also belongs to
+ * another workspace (this workspace's admins don't speak for that one). Deletes the secret and the
+ * backup codes and forgets the member's trusted devices, then emails the member, so a reset they
+ * didn't ask for doesn't go unnoticed. Sessions are left alone: a member who lost their device is
+ * usually signed out already, and the next password sign-in has no second step until they set it up
+ * again (a workspace that requires it sends them straight there).
+ */
+export async function resetMemberTwoFactor(
+  db: Database,
+  mailer: Mailer,
+  appUrl: string,
+  actor: CurrentWorkspace & { userId: string },
+  userId: string,
+  actorName: string,
+) {
+  const user = await db.transaction(async (tx) => {
+    if (userId === actor.userId) {
+      throw new ApiError(409, "self", "Turn off your own two-factor authentication in your security settings");
+    }
+    const currentActor = await lockMemberAdministration(tx, actor);
+    const member = await getMember(tx, actor.id, userId);
+    assertCanManage(currentActor, member);
+    if (currentActor.role !== "owner" && rank[member.role] >= rank[currentActor.role]) {
+      throw new ApiError(403, "forbidden", "Only owners can reset two-factor authentication for admins");
+    }
+    if (await belongsElsewhere(tx, actor.id, userId)) {
+      throw new ApiError(
+        403,
+        "shared_account_reset",
+        "This account belongs to other workspaces, so it can't be reset from here. Ask the person to use a backup code.",
+      );
+    }
+    const [row] = await tx
+      .select({ name: users.name, email: users.email, twoFactorEnabled: users.twoFactorEnabled })
+      .from(users)
+      .where(eq(users.id, userId));
+    if (!row) throw notFound("Member");
+    const [secret] = await tx
+      .select({ id: twoFactors.id })
+      .from(twoFactors)
+      .where(eq(twoFactors.userId, userId));
+    if (!row.twoFactorEnabled && !secret) {
+      throw new ApiError(409, "two_factor_not_enabled", `${row.name} doesn't have two-factor authentication on`);
+    }
+    await tx.delete(twoFactors).where(eq(twoFactors.userId, userId));
+    await tx.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, userId));
+    // "Trust this device" records (Better Auth keeps them as verification values keyed by the user).
+    await tx
+      .delete(verifications)
+      .where(and(eq(verifications.value, userId), like(verifications.identifier, "trust-device-%")));
+    return row;
+  });
+  let mailError: string | undefined;
+  try {
+    await mailer.send({
+      to: user.email,
+      subject: "Two-factor authentication was turned off on your Knotworking account",
+      text:
+        `Hi ${user.name},\n\n${actorName}, an administrator of ${actor.name}, turned off two-factor ` +
+        `authentication on your Knotworking account. Your password still works, without a second step.\n\n` +
+        `Set it up again from your security settings:\n${appUrl}/settings/security\n\n` +
+        `If you didn't ask for this, tell a workspace owner and change your password.`,
+    });
+  } catch (err) {
+    console.error(`[mail] couldn't send the two-factor reset notice to ${user.email}:`, err);
+    mailError = "The member couldn't be emailed. Let them know yourself.";
+  }
+  return { emailed: mailer.configured && !mailError, mailError };
 }
 
 /**

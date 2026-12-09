@@ -6,6 +6,7 @@ import { createMiddleware } from "hono/factory";
 import type { WorkspaceEnv } from "../env";
 import { notFound } from "../errors";
 import { memberModuleLevels } from "../services/module-access";
+import { sessionNeedsTwoFactor, twoFactorRequired } from "../services/two-factor";
 import { withTimeZoneScope } from "../services/time-zone";
 import { withAutomationScope } from "../services/automation-events";
 
@@ -26,6 +27,7 @@ export async function withWorkspaceAccess(c: Context<WorkspaceEnv>, slug: string
       timeZone: workspaces.timeZone,
       currency: workspaces.currency,
       enabledModules: workspaces.enabledModules,
+      requireTwoFactor: workspaces.requireTwoFactor,
       role: workspaceMembers.role,
     })
     .from(workspaces)
@@ -40,7 +42,12 @@ export async function withWorkspaceAccess(c: Context<WorkspaceEnv>, slug: string
     );
   // 404 (not 403) so workspace slugs can't be probed.
   if (!membership) throw notFound("Workspace");
-  const { enabledModules, ...row } = membership;
+  const { enabledModules, requireTwoFactor, ...row } = membership;
+  // The workspace requires two-factor sign-in: a password account without it must set it up first
+  // (account settings are outside any workspace). API tokens and OAuth-only accounts pass.
+  if (requireTwoFactor && (await sessionNeedsTwoFactor(c.var.db, c.var.credential, c.var.user.id))) {
+    throw twoFactorRequired();
+  }
   const availableModules = c.var.activeModules;
   const activeModules = activeWorkspaceModules(availableModules, enabledModules);
   const modules = await memberModuleLevels(

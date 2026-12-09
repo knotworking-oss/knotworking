@@ -28,6 +28,8 @@ export async function makeApp(options: {
   mailer?: Mailer;
   intakeEmailSecret?: string;
   publicRateLimit?: { max: number; windowMs: number };
+  /** Per-client limit on `/api/auth/two-factor/*` (default: effectively off, so tests aren't throttled). */
+  twoFactorRateLimit?: { max: number; windowMs: number };
   apiTokenRateLimit?: ApiTokenRateLimitOptions;
   streamRevalidateMs?: number;
   /** Attachment storage (default: in memory). */
@@ -78,6 +80,7 @@ export async function makeApp(options: {
     syncHub,
     intakeEmailSecret: options.intakeEmailSecret,
     publicRateLimit: options.publicRateLimit,
+    twoFactorRateLimit: options.twoFactorRateLimit ?? { max: 1_000_000, windowMs: 60_000 },
     apiTokenRateLimit: options.apiTokenRateLimit,
     streamRevalidateMs: options.streamRevalidateMs,
     storage,

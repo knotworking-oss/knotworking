@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { requireSessionCredential } from "../middleware/auth";
 import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "../services/api-tokens";
+import { assertMayCreateApiToken } from "../services/two-factor";
 import { validate } from "../validate";
 
 /**
@@ -14,10 +15,12 @@ export const apiTokenRoutes = new Hono<AppEnv>()
   .get("/api-tokens", requireSessionCredential, async (c) =>
     c.json({ apiTokens: await listApiTokens(c.var.db, c.var.user.id) }),
   )
-  // The plaintext `token` is in this response only; it can't be retrieved later.
-  .post("/api-tokens", requireSessionCredential, validate("json", apiTokenCreateSchema), async (c) =>
-    c.json(await createApiToken(c.var.db, c.var.user.id, c.req.valid("json")), 201),
-  )
+  // The plaintext `token` is in this response only; it can't be retrieved later. A session a
+  // workspace refuses for lack of two-factor sign-in can't mint one (tokens are exempt from it).
+  .post("/api-tokens", requireSessionCredential, validate("json", apiTokenCreateSchema), async (c) => {
+    await assertMayCreateApiToken(c.var.db, c.var.credential, c.var.user.id);
+    return c.json(await createApiToken(c.var.db, c.var.user.id, c.req.valid("json")), 201);
+  })
   // What the token may do through person-only actions (its allowlist and order cap). Sessions only:
   // a token must never widen its own powers.
   .patch(

@@ -4,6 +4,7 @@ import {
   accounts,
   hasActiveMembership,
   sessions,
+  twoFactors,
   users,
   verifications,
   type Database,
@@ -11,7 +12,7 @@ import {
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
-import { bearer } from "better-auth/plugins";
+import { bearer, twoFactor } from "better-auth/plugins";
 import { detachAccount, ensureConnections } from "./calendar/connections";
 import type { Mailer } from "./mailer";
 import { revokeAllApiTokens } from "./services/api-tokens";
@@ -35,6 +36,9 @@ export interface AuthConfig {
     verify: (data: { hash: string; password: string }) => Promise<boolean>;
   };
 }
+
+/** The product name Better Auth uses, e.g. as the issuer authenticator apps show for the account. */
+export const APP_NAME = "Knotworking";
 
 const resetLinkCapture = new AsyncLocalStorage<{ url?: string }>();
 
@@ -60,14 +64,20 @@ export function createAuth(config: AuthConfig) {
   const { db, mailer } = config;
 
   return betterAuth({
-    appName: "Knotworking",
+    appName: APP_NAME,
     baseURL: config.appUrl,
     basePath: "/api/auth",
     secret: config.secret,
     trustedOrigins: [config.appUrl, ...(config.trustedOrigins ?? [])],
     database: drizzleAdapter(db, {
       provider: "pg",
-      schema: { user: users, session: sessions, account: accounts, verification: verifications },
+      schema: {
+        user: users,
+        session: sessions,
+        account: accounts,
+        verification: verifications,
+        twoFactor: twoFactors,
+      },
     }),
     user: { fields: { image: "avatarUrl" } },
     session: {
@@ -120,7 +130,22 @@ export function createAuth(config: AuthConfig) {
       // trusted hops (it strips anything the browser sent). See apps/web/src/app/api.
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
     },
-    plugins: [bearer()],
+    plugins: [
+      bearer(),
+      // Two-factor sign-in (docs/architecture.md#two-factor-sign-in): an authenticator app (TOTP)
+      // plus ten single-use backup codes. The secret and the codes are encrypted with
+      // BETTER_AUTH_SECRET. Only password sign-in is challenged; OAuth providers bring their own MFA.
+      // Enabling, regenerating codes and turning it off all need the account password.
+      twoFactor({
+        issuer: APP_NAME,
+        backupCodeOptions: { storeBackupCodes: "encrypted" },
+        // "Trust this device" skips the challenge on this browser for 30 days (refreshed on each sign-in).
+        trustDeviceMaxAge: 30 * 24 * 60 * 60,
+        // Each sign-in challenge allows 5 tries; 10 failures in a row lock the account's second step
+        // for 15 minutes, across challenges and methods.
+        accountLockout: { enabled: true, maxFailedAttempts: 10, durationSeconds: 15 * 60 },
+      }),
+    ],
     databaseHooks: {
       user: {
         create: {

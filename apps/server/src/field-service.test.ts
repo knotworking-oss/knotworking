@@ -1,4 +1,11 @@
-import { addDaysToIsoDate, DEFAULT_TIME_ZONE, moduleIds, newId, todayInZone } from "@knotworking/core";
+import {
+  addDaysToIsoDate,
+  DEFAULT_TIME_ZONE,
+  defaultServiceDeskTargets,
+  moduleIds,
+  newId,
+  todayInZone,
+} from "@knotworking/core";
 import { fieldJobs, fieldJobTechnicians, notifications } from "@knotworking/db";
 import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -109,6 +116,8 @@ describe("Field service", () => {
 
   it("is opt-in, and job types need manage", async () => {
     expect((await req("GET", "/field-service/jobs", undefined, marcus)).status).toBe(403);
+    // Field service needs Customers (a hard dependency, off by default) as well as its own grant.
+    await body(await req("PUT", `/members/${ids.marcus}/module-access/customers`, { level: "read" }));
     await body(await req("PUT", `/members/${ids.marcus}/module-access/field_service`, { level: "write" }));
     await body(await req("GET", "/field-service/jobs", undefined, marcus));
     expect((await req("POST", "/field-service/types", { name: "Repair" }, marcus)).status).toBe(403);
@@ -431,6 +440,15 @@ describe("Field service", () => {
   });
 
   it("raises a job from a service desk ticket and lists it on the ticket", async () => {
+    await body(
+      await req("POST", "/service-desk/queues", {
+        name: "Support",
+        teamId: ids.teamId,
+        enabled: true,
+        targets: defaultServiceDeskTargets,
+      }),
+      201,
+    );
     const task = await body(
       await req("POST", "/tasks", { title: "Boiler leaking", teamId: ids.teamId }),
       201,

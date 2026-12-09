@@ -20,7 +20,9 @@ export default async function RoadmapPage({
   const initiative = typeof query.initiative === "string" ? query.initiative : undefined;
   const q = typeof query.q === "string" ? query.q : undefined;
   const objectives = governance
-    ? (await getGovernanceObjectives(slug)).objectives.map(({ id, title }) => ({ id, title }))
+    ? (await getGovernanceObjectives(slug)).objectives
+        .filter((row) => row.status === "open")
+        .map(({ id, title }) => ({ id, title }))
     : null;
   return (
     <>

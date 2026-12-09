@@ -255,6 +255,7 @@ export const syncEntityTypes = [
   "governance_clause_evidence",
   "governance_clause_draft",
   "governance_gap_snapshot",
+  "governance_objective_link",
   // Dashboards module: definitions and their history, filtered by audience (never query results),
   // and board snapshot and pack headers (never their figures).
   "bi_dashboard",
@@ -262,6 +263,7 @@ export const syncEntityTypes = [
   "bi_snapshot",
   "bi_board_pack",
   "initiative",
+  /** Legacy: single goal links before they moved to `governance_objective_link`. */
   "roadmap_goal",
   "roadmap_working_hours",
 ] as const;

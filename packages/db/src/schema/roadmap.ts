@@ -1,7 +1,6 @@
-import type { ProjectHealth, ProjectStatus, RoadmapGoalTarget } from "@knotworking/core";
+import type { ProjectHealth, ProjectStatus } from "@knotworking/core";
 import { date, index, jsonb, pgTable, text, uniqueIndex, uuid, type AnyPgColumn } from "drizzle-orm/pg-core";
 import { users } from "../schema";
-import { governanceObjectives } from "./governance";
 import { pk, timestamps, workspaceRef } from "./helpers";
 import { projects } from "./tasks";
 
@@ -34,20 +33,6 @@ export const initiativeProjects = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
   },
   (t) => [uniqueIndex("initiative_projects_key").on(t.initiativeId, t.projectId)],
-);
-
-export const roadmapGoals = pgTable(
-  "roadmap_goals",
-  {
-    id: pk(),
-    workspaceId: workspaceRef(),
-    target: text("target").$type<RoadmapGoalTarget>().notNull(),
-    targetId: uuid("target_id").notNull(),
-    objectiveId: uuid("objective_id")
-      .notNull()
-      .references(() => governanceObjectives.id, { onDelete: "cascade" }),
-  },
-  (t) => [uniqueIndex("roadmap_goals_key").on(t.workspaceId, t.target, t.targetId)],
 );
 
 export const roadmapWorkingHours = pgTable(

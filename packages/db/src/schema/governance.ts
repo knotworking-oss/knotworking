@@ -17,6 +17,7 @@ import type {
   GovernanceObjectiveCategory,
   GovernanceObjectiveStatus,
   GovernanceProgress,
+  GovernanceProgressMode,
   GovernanceRequirementSource,
   GovernanceReviewStatus,
   StandardStatus,
@@ -40,6 +41,8 @@ export const governanceObjectives = pgTable(
     status: text("status").$type<GovernanceObjectiveStatus>().notNull().default("open"),
     /** Progress reports, oldest first. */
     progress: jsonb("progress").$type<GovernanceProgress[]>().notNull().default([]),
+    /** `linked_projects` derives progress from linked projects on read; nothing is stored. */
+    progressMode: text("progress_mode").$type<GovernanceProgressMode>().notNull().default("manual"),
     closedAt: ts("closed_at"),
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps(),

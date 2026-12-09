@@ -6,16 +6,18 @@ import {
   governanceObjectiveCategories,
   governanceObjectiveRags,
   governanceObjectiveStatuses,
+  governanceProgressModes,
   governanceRequirementSources,
   newId,
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
-import { fetchBootstrap } from "../model";
+import { fetchBootstrap, Model } from "../model";
 import type { ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const CREATE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
+const REMOVE = { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false };
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PERSON_NOTE =
   "Signing a management review, recording a compliance review or a clause assessment, and raising, reading or handling confidential concerns are done by people in the Knotworking app; there are no tools for them.";
@@ -113,11 +115,171 @@ export function registerGovernanceTools({ define, slugOf, workspaceParam }: Tool
           dueOn: o.dueOn,
           status: o.status,
           dueStatus: o.dueStatus,
+          progressMode: o.progressMode,
+          derivedProgress: o.derivedProgress,
           latest: o.latest
             ? { on: o.latest.on, rag: o.latest.rag, value: o.latest.value, note: o.latest.note }
             : null,
         })),
       };
+    },
+  );
+
+  /** A goal link's target: a project (by id or exact name) or an initiative (by id or exact name). */
+  async function resolveLinkTarget(
+    api: Api,
+    slug: string,
+    a: { project?: string; initiative?: string },
+  ): Promise<{ target: "project" | "initiative"; targetId: string }> {
+    if (!!a.project === !!a.initiative)
+      throw new ToolError("invalid_input", "Give exactly one of `project` or `initiative`.");
+    if (a.project) {
+      const ref = a.project.trim();
+      if (UUID.test(ref)) return { target: "project", targetId: ref };
+      return { target: "project", targetId: new Model(await fetchBootstrap(api, slug)).project(ref).id };
+    }
+    const ref = a.initiative!.trim();
+    if (UUID.test(ref)) return { target: "initiative", targetId: ref };
+    const { initiatives } = await api.call(ws(api).roadmap.initiatives.$get({ param: { slug } }));
+    const match = initiatives.filter((i) => i.name.toLowerCase() === ref.toLowerCase());
+    if (match.length === 1) return { target: "initiative", targetId: match[0]!.id };
+    throw new ToolError("not_found", `No initiative is named "${ref}".`);
+  }
+
+  async function objectiveId(api: Api, slug: string, ref: string) {
+    if (UUID.test(ref.trim())) return ref.trim();
+    const { objectives } = await api.call(ws(api).governance.objectives.$get({ param: { slug } }));
+    return resolveByTitle(objectives, ref, "objective");
+  }
+
+  define(
+    "list_goals",
+    {
+      module: "governance",
+      resource: { name: "governance_objective_links", op: "list" },
+      title: "List goals with their projects",
+      description:
+        "Governance objectives (goals) with the projects and roadmap initiatives linked to them: each project's status, health, task progress and latest update, and each objective's progress mode and, in 'linked_projects' mode, the progress derived from its projects. Projects show only with Tasks access, initiatives only with Roadmap access. Filter by `objective`, `project` or `initiative`.",
+      annotations: READ,
+      input: {
+        workspace: workspaceParam,
+        objective: z.string().max(200).optional(),
+        project: z.string().max(200).optional(),
+        initiative: z.string().max(200).optional(),
+      },
+    },
+    async (a, api) => {
+      const slug = await slugOf(api, a.workspace);
+      const query = {
+        ...(a.objective ? { objectiveId: await objectiveId(api, slug, a.objective) } : {}),
+        ...(a.project
+          ? { projectId: (await resolveLinkTarget(api, slug, { project: a.project })).targetId }
+          : {}),
+        ...(a.initiative
+          ? { initiativeId: (await resolveLinkTarget(api, slug, { initiative: a.initiative })).targetId }
+          : {}),
+      };
+      const [{ objectives }, { links }] = await Promise.all([
+        api.call(ws(api).governance.objectives.$get({ param: { slug } })),
+        api.call(ws(api).governance["objective-links"].$get({ param: { slug }, query })),
+      ]);
+      const filtered = Object.keys(query).length > 0;
+      return {
+        goals: objectives
+          .filter((o) =>
+            query.objectiveId
+              ? o.id === query.objectiveId
+              : !filtered || links.some((l) => l.objectiveId === o.id),
+          )
+          .map((o) => ({
+            id: o.id,
+            title: o.title,
+            status: o.status,
+            dueOn: o.dueOn,
+            progressMode: o.progressMode,
+            derivedProgress: o.derivedProgress,
+            rag: o.latest?.rag ?? null,
+            links: links
+              .filter((l) => l.objectiveId === o.id)
+              .map((l) => ({
+                linkId: l.id,
+                target: l.target,
+                id: l.targetId,
+                name: l.targetName,
+                status: (l.project ?? l.initiative)?.status ?? null,
+                health: (l.project ?? l.initiative)?.health ?? null,
+                targetDate: (l.project ?? l.initiative)?.targetDate ?? null,
+                progress: (l.project ?? l.initiative)?.progress ?? null,
+                latestUpdate: l.project?.latestUpdate
+                  ? {
+                      on: String(l.project.latestUpdate.createdAt).slice(0, 10),
+                      health: l.project.latestUpdate.health,
+                      by: l.project.latestUpdate.authorName,
+                      excerpt: l.project.latestUpdate.excerpt,
+                    }
+                  : null,
+              })),
+          })),
+      };
+    },
+  );
+
+  define(
+    "link_objective",
+    {
+      module: "governance",
+      title: "Link a goal to a project or initiative",
+      description:
+        "Links a governance objective (`objective`, an id or exact title) to a project (`project`, id or exact name) or a roadmap initiative (`initiative`, id or exact name). An objective can have many projects and initiatives, and a project can contribute to many objectives. Needs read access to Tasks (projects) or Roadmap (initiatives).",
+      annotations: CREATE,
+      input: {
+        workspace: workspaceParam,
+        objective: z.string().min(1).max(200),
+        project: z.string().max(200).optional(),
+        initiative: z.string().max(200).optional(),
+      },
+    },
+    async (a, api) => {
+      const slug = await slugOf(api, a.workspace);
+      const id = await objectiveId(api, slug, a.objective);
+      const json = await resolveLinkTarget(api, slug, a);
+      const row = await api.call(
+        ws(api).governance.objectives[":id"].links.$post({ param: { slug, id }, json }),
+      );
+      return { linkId: row.id, objectiveId: id, ...json };
+    },
+  );
+
+  define(
+    "unlink_objective",
+    {
+      module: "governance",
+      title: "Unlink a goal from a project or initiative",
+      description:
+        "Removes the link between a governance objective (`objective`, id or exact title) and a project or roadmap initiative (`project` or `initiative`, id or exact name). Nothing else changes; link it again with link_objective.",
+      annotations: REMOVE,
+      input: {
+        workspace: workspaceParam,
+        objective: z.string().min(1).max(200),
+        project: z.string().max(200).optional(),
+        initiative: z.string().max(200).optional(),
+      },
+    },
+    async (a, api) => {
+      const slug = await slugOf(api, a.workspace);
+      const id = await objectiveId(api, slug, a.objective);
+      const { target, targetId } = await resolveLinkTarget(api, slug, a);
+      const { links } = await api.call(
+        ws(api).governance["objective-links"].$get({ param: { slug }, query: { objectiveId: id } }),
+      );
+      const link = links.find((l) => l.target === target && l.targetId === targetId);
+      if (!link) throw new ToolError("not_found", `That ${target} is not linked to the objective.`);
+      await api.call(
+        ws(api).governance.objectives[":id"].links[":linkId"].$delete({
+          param: { slug, id, linkId: link.id },
+        }),
+      );
+      return { unlinked: true, objectiveId: id, target, targetId };
     },
   );
 
@@ -139,6 +301,10 @@ export function registerGovernanceTools({ define, slugOf, workspaceParam }: Tool
         owner: z.string().max(200).nullable().optional(),
         due_on: z.string().date().nullable().optional(),
         status: z.enum(governanceObjectiveStatuses).optional(),
+        progress_mode: z
+          .enum(governanceProgressModes)
+          .optional()
+          .describe("'linked_projects' derives progress from the linked projects' task completion"),
         progress: z
           .object({
             on: z.string().date(),
@@ -158,6 +324,7 @@ export function registerGovernanceTools({ define, slugOf, workspaceParam }: Tool
         ...(a.target !== undefined ? { target: a.target } : {}),
         ...(a.owner !== undefined ? { ownerUserId: (await resolveMember(api, slug, a.owner)) ?? null } : {}),
         ...(a.due_on !== undefined ? { dueOn: a.due_on } : {}),
+        ...(a.progress_mode ? { progressMode: a.progress_mode } : {}),
       };
       let id: string;
       let saved;

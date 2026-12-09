@@ -15,9 +15,6 @@ export const initiativeSchema = z.object({
   projectIds: z.array(z.uuid()).max(500).default([]),
 });
 
-export const roadmapGoalSchema = z.object({ objectiveId: z.uuid().nullable() });
-export const roadmapGoalTargetSchema = z.enum(["initiative", "project"]);
-
 export const workingMinutesSchema = z.array(z.number().int().min(0).max(1440)).length(7);
 export const roadmapHoursSchema = z.object({ minutes: workingMinutesSchema.nullable() });
 
@@ -31,7 +28,6 @@ export const roadmapWorkloadQuerySchema = z
   });
 
 export type InitiativeInput = z.infer<typeof initiativeSchema>;
-export type RoadmapGoalTarget = z.infer<typeof roadmapGoalTargetSchema>;
 export type RoadmapWorkloadQuery = z.infer<typeof roadmapWorkloadQuerySchema>;
 
 /** Assign whole minutes by cumulative share, so clipped or adjacent reports agree exactly. */

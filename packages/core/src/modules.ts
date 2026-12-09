@@ -806,7 +806,8 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     description:
       "Food safety and quality objectives with progress, the food safety culture plan, confidential concerns any member can raise, the legal and customer requirement register, and management reviews that gather evidence from the other modules, record decisions and create follow-up tasks when signed.",
     dependsOn: [],
-    enhancedBy: [],
+    // Objectives link to projects (Tasks) and initiatives (Roadmap); review follow-ups are tasks.
+    enhancedBy: ["tasks", "roadmap"],
     defaultAccess: "none",
     defaultActive: true,
     // Confidential concerns are never synced; reviews sync as metadata only.
@@ -822,6 +823,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
       "governance_clause_evidence",
       "governance_clause_draft",
       "governance_gap_snapshot",
+      "governance_objective_link",
     ],
   },
   hse: {

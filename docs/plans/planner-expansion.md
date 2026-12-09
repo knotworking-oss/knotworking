@@ -27,33 +27,33 @@ Two properties of the current design shape every phase below:
 
 Priority: **A** = needed to be credible against either tool, **B** = strong differentiator, **C** = later.
 
-| Capability                                                           | Linear             | Asana                              | Us                                      | Priority | Phase |
-| -------------------------------------------------------------------- | ------------------ | ---------------------------------- | --------------------------------------- | -------- | ----- |
-| Saved views with filters, grouping, sub-grouping, display properties | yes                | yes (saved searches, custom views) | no                                      | A        | 1     |
-| Filter query shared by UI, API, MCP and automations                  | yes                | yes                                | no                                      | A        | 0/1   |
-| Calendar view of tasks                                               | yes                | yes                                | no                                      | A        | 1     |
-| Bulk select and edit, multi-select keyboard                          | yes                | yes                                | no                                      | A        | 1     |
-| Task activity history (who changed what)                             | yes                | yes                                | no                                      | A        | 0     |
-| Followers / subscribers                                              | yes                | yes (collaborators)                | no                                      | A        | 1     |
-| Sub-task rollup (progress, dates)                                    | yes                | yes                                | no                                      | A        | 1     |
-| Custom fields (task and project)                                     | limited            | yes, core                          | no                                      | A        | 2     |
-| Milestones inside a project                                          | yes                | yes                                | no                                      | A        | 2     |
-| Project updates (status posts with health)                           | yes                | yes (status updates)               | health field only                       | A        | 2     |
-| Relation types: related, duplicate                                   | yes                | yes                                | blocks only                             | B        | 2     |
-| Sections within a project (Asana-style lists)                        | no                 | yes                                | no                                      | B        | 2     |
-| Cycles / sprints, capacity, rollover, burndown                       | yes                | partial                            | no                                      | B        | 3     |
-| Estimates in points or t-shirt sizes                                 | yes                | yes (custom field)                 | minutes only                            | B        | 3     |
-| Initiatives / portfolios and a roadmap                               | yes                | yes (portfolios)                   | no                                      | B        | 4     |
-| Workload view (assigned vs capacity)                                 | no                 | yes                                | no                                      | B        | 4     |
-| Goals linked to projects                                             | partial            | yes                                | `governance` objectives exist, unlinked | C        | 4     |
-| Recurring tasks                                                      | no                 | yes                                | no                                      | A        | 5     |
-| Automation rules (trigger, condition, action)                        | yes (workflows)    | yes (rules)                        | no                                      | B        | 5     |
-| Outgoing webhooks                                                    | yes                | yes                                | no                                      | B        | 5     |
-| Intake forms and triage queue                                        | yes (triage, Asks) | yes (forms)                        | no                                      | B        | 5     |
-| Email-in to create a task                                            | yes                | yes                                | no                                      | C        | 5     |
-| Task, cycle and throughput analytics                                 | yes (Insights)     | yes (reporting)                    | BI `tasks` dataset (counts only)        | B        | 6     |
-| Task and project templates beyond project-from-template              | yes                | yes                                | project templates only                  | C        | 5     |
-| Real-time co-editing of descriptions                                 | yes                | yes                                | no, by design                           | skip     | none  |
+| Capability                                                           | Linear             | Asana                              | Us                                                       | Priority | Phase |
+| -------------------------------------------------------------------- | ------------------ | ---------------------------------- | -------------------------------------------------------- | -------- | ----- |
+| Saved views with filters, grouping, sub-grouping, display properties | yes                | yes (saved searches, custom views) | no                                                       | A        | 1     |
+| Filter query shared by UI, API, MCP and automations                  | yes                | yes                                | no                                                       | A        | 0/1   |
+| Calendar view of tasks                                               | yes                | yes                                | no                                                       | A        | 1     |
+| Bulk select and edit, multi-select keyboard                          | yes                | yes                                | no                                                       | A        | 1     |
+| Task activity history (who changed what)                             | yes                | yes                                | no                                                       | A        | 0     |
+| Followers / subscribers                                              | yes                | yes (collaborators)                | no                                                       | A        | 1     |
+| Sub-task rollup (progress, dates)                                    | yes                | yes                                | no                                                       | A        | 1     |
+| Custom fields (task and project)                                     | limited            | yes, core                          | no                                                       | A        | 2     |
+| Milestones inside a project                                          | yes                | yes                                | no                                                       | A        | 2     |
+| Project updates (status posts with health)                           | yes                | yes (status updates)               | health field only                                        | A        | 2     |
+| Relation types: related, duplicate                                   | yes                | yes                                | blocks only                                              | B        | 2     |
+| Sections within a project (Asana-style lists)                        | no                 | yes                                | no                                                       | B        | 2     |
+| Cycles / sprints, capacity, rollover, burndown                       | yes                | partial                            | no                                                       | B        | 3     |
+| Estimates in points or t-shirt sizes                                 | yes                | yes (custom field)                 | minutes only                                             | B        | 3     |
+| Initiatives / portfolios and a roadmap                               | yes                | yes (portfolios)                   | no                                                       | B        | 4     |
+| Workload view (assigned vs capacity)                                 | no                 | yes                                | no                                                       | B        | 4     |
+| Goals linked to projects                                             | partial            | yes                                | yes: objectives ↔ projects and initiatives, many to many | C        | 4     |
+| Recurring tasks                                                      | no                 | yes                                | no                                                       | A        | 5     |
+| Automation rules (trigger, condition, action)                        | yes (workflows)    | yes (rules)                        | no                                                       | B        | 5     |
+| Outgoing webhooks                                                    | yes                | yes                                | no                                                       | B        | 5     |
+| Intake forms and triage queue                                        | yes (triage, Asks) | yes (forms)                        | no                                                       | B        | 5     |
+| Email-in to create a task                                            | yes                | yes                                | no                                                       | C        | 5     |
+| Task, cycle and throughput analytics                                 | yes (Insights)     | yes (reporting)                    | BI `tasks` dataset (counts only)                         | B        | 6     |
+| Task and project templates beyond project-from-template              | yes                | yes                                | project templates only                                   | C        | 5     |
+| Real-time co-editing of descriptions                                 | yes                | yes                                | no, by design                                            | skip     | none  |
 
 Out of scope on purpose: real-time cursor co-editing (see [data-model.md](../data-model.md) on documents), Git-provider integrations and a public app marketplace. Webhooks plus the existing API tokens and MCP cover integrations.
 
@@ -167,7 +167,7 @@ Module `roadmap`, depends on `tasks`, enhanced by `governance`.
 1. **Initiatives.** `initiatives` (name, description, owner, status, health, target date) with a join to projects, and nested initiatives one level deep. Own page with progress rolled up from projects and their tasks.
 2. **Roadmap view.** A Gantt of projects grouped by initiative or team, reusing `gantt-chart.tsx` with project rows instead of task rows, with milestone diamonds from Phase 2.
 3. **Workload view.** Assigned estimate minutes (or points) per person per week against a working-hours setting, read-only to start with. Pulls attendance absences when `workforce` is on (soft dependency).
-4. **Goals.** Link an initiative or project to a `governance` objective, shown both ways; nothing else from governance is duplicated.
+4. **Goals.** Link an initiative or project to a `governance` objective, shown both ways; nothing else from governance is duplicated. Built as `governance_objective_links` (many to many, owned by Governance): the objective page shows linked projects and initiatives with live progress, health and the latest project update, an objective can derive its progress from its linked projects, project pages and the roadmap show the goals a record contributes to, and the roadmap groups by goal. See [modules.md](../modules.md#management-review-governance-module).
 
 ### Phase 5: automation and intake modules (L)
 

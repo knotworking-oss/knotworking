@@ -6,6 +6,8 @@ import {
   governanceDueStatus,
   governanceReviewCreateSchema,
   governanceSignBlockers,
+  linkedProjectsProgress,
+  objectiveLinkSchema,
 } from "./governance";
 
 const D = "11111111-1111-4111-8111-111111111111";
@@ -65,5 +67,18 @@ describe("governance rules", () => {
       governanceReviewCreateSchema.safeParse({ title: "Q", periodFrom: "2026-03-01", periodTo: "2026-02-01" })
         .success,
     ).toBe(false);
+  });
+
+  it("derives progress from linked projects, counting each project once", () => {
+    expect(linkedProjectsProgress([])).toEqual({ projects: 0, total: 0, completed: 0, percent: null });
+    expect(
+      linkedProjectsProgress([
+        { id: D, total: 4, completed: 1 },
+        { id: U, total: 4, completed: 4 },
+        { id: D, total: 4, completed: 1 },
+      ]),
+    ).toEqual({ projects: 2, total: 8, completed: 5, percent: 63 });
+    expect(objectiveLinkSchema.safeParse({ target: "project", targetId: D }).success).toBe(true);
+    expect(objectiveLinkSchema.safeParse({ target: "task", targetId: D }).success).toBe(false);
   });
 });

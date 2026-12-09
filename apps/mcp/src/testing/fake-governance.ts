@@ -6,6 +6,7 @@ import {
   governanceObjectiveCreateSchema,
   governanceObjectiveUpdateSchema,
   governanceProgressSchema,
+  objectiveLinkSchema,
   governanceRequirementCreateSchema,
   governanceReviewCreateSchema,
   governanceReviewUpdateSchema,
@@ -31,8 +32,10 @@ export function mountFakeGovernance(app: Hono, ws: string) {
   const activities: Record<string, any>[] = [];
   const requirements: Record<string, any>[] = [];
   const reviews: Record<string, any>[] = [];
+  const links: Record<string, any>[] = [];
   const objectiveView = (o: Record<string, any>) => ({
     ...o,
+    derivedProgress: null,
     ownerName: null,
     dueStatus: o.status === "open" ? governanceDueStatus(o.dueOn, TODAY) : "ok",
     latest: o.progress.at(-1) ?? null,
@@ -78,6 +81,7 @@ export function mountFakeGovernance(app: Hono, ws: string) {
       dueOn: null,
       status: "open",
       progress: [],
+      progressMode: "manual",
       ...p.data,
     };
     objectives.push(o);
@@ -98,6 +102,53 @@ export function mountFakeGovernance(app: Hono, ws: string) {
     if (!p.success) return c.json(err("invalid_input", p.error.message), 400);
     o.progress.push({ value: null, ...p.data, by: "u", byName: "Ada", at: new Date().toISOString() });
     return c.json(objectiveView(o), 201);
+  });
+  app.get(`${ws}/governance/objective-links`, (c) => {
+    const q = c.req.query();
+    return c.json({
+      links: links.filter(
+        (l) =>
+          (!q.objectiveId || l.objectiveId === q.objectiveId) &&
+          (!q.projectId || l.targetId === q.projectId) &&
+          (!q.initiativeId || l.targetId === q.initiativeId),
+      ),
+    });
+  });
+  app.post(`${ws}/governance/objectives/:id/links`, async (c) => {
+    const o = objectives.find((x) => x.id === c.req.param("id"));
+    if (!o) return c.json(err("not_found", "Objective not found"), 404);
+    const p = await parse(objectiveLinkSchema, c);
+    if (!p.success) return c.json(err("invalid_input", p.error.message), 400);
+    if (links.some((l) => l.objectiveId === o.id && l.targetId === p.data.targetId))
+      return c.json(err("link_exists", "Already linked"), 409);
+    const project = p.data.target === "project";
+    const link = {
+      id: newId(),
+      objectiveId: o.id,
+      objectiveTitle: o.title,
+      ...p.data,
+      targetName: project ? "Launch" : "Website launch",
+      project: project
+        ? {
+            id: p.data.targetId,
+            name: "Launch",
+            status: "active",
+            health: "on_track",
+            targetDate: null,
+            progress: { total: 4, completed: 1 },
+            latestUpdate: null,
+          }
+        : null,
+      initiative: null,
+    };
+    links.push(link);
+    return c.json({ id: link.id, objectiveId: o.id }, 201);
+  });
+  app.delete(`${ws}/governance/objectives/:id/links/:linkId`, (c) => {
+    const i = links.findIndex((l) => l.id === c.req.param("linkId") && l.objectiveId === c.req.param("id"));
+    if (i < 0) return c.json(err("not_found", "Goal link not found"), 404);
+    links.splice(i, 1);
+    return c.json({ ok: true });
   });
   app.get(`${ws}/governance/culture`, (c) => c.json({ activities: activities.map(cultureView) }));
   app.post(`${ws}/governance/culture`, async (c) => {
@@ -284,5 +335,5 @@ export function mountFakeGovernance(app: Hono, ws: string) {
     const std = standards.find((x) => x.id === snap.standardId)!;
     return c.json({ snapshot: snap, ...gapView(std), changesSince: { status: [], added: [], removed: [] } });
   });
-  return { objectives, activities, requirements, reviews, standards, drafts, snapshots };
+  return { objectives, activities, requirements, reviews, standards, drafts, snapshots, links };
 }

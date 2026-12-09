@@ -93,19 +93,26 @@ describe("Roadmap", () => {
     await ok(`/members/${memberId}/module-access/roadmap`, "PUT", { level: null });
   });
 
-  it("keeps linked objectives behind both modules and omits them from sync payloads", async () => {
+  it("keeps linked objectives behind both modules", async () => {
     const initiative = await ok("/roadmap/initiatives", "POST", { name: "Quality initiative" }, 201);
     const [objective] = await ctx.handle.db
       .insert(governanceObjectives)
       .values({ workspaceId: boot.workspace.id, title: "Private objective", category: "quality" })
       .returning();
     const cursor = (await ok("/bootstrap")).cursor;
-    await ok(`/roadmap/goals/initiative/${initiative.id}`, "PUT", { objectiveId: objective!.id });
+    await ok(
+      `/governance/objectives/${objective!.id}/links`,
+      "POST",
+      { target: "initiative", targetId: initiative.id },
+      201,
+    );
     expect((await ok("/roadmap/goals")).links).toContainEqual(
       expect.objectContaining({ objectiveId: objective!.id, targetId: initiative.id }),
     );
     const changes = await ok(`/sync?after=${cursor}`);
-    expect(changes.changes.find((row: any) => row.entity === "roadmap_goal")).toMatchObject({ data: null });
+    expect(changes.changes.find((row: any) => row.entity === "governance_objective_link")).toMatchObject({
+      data: expect.objectContaining({ objectiveId: objective!.id, initiativeId: initiative.id }),
+    });
     await ok(`/members/${memberId}/module-access/governance`, "PUT", { level: "none" });
     expect((await call("/roadmap/goals", "GET", undefined, member)).status).toBe(403);
     expect(await (await call("/roadmap", "GET", undefined, member)).json()).toMatchObject({ goals: [] });

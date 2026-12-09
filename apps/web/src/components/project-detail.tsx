@@ -23,6 +23,7 @@ import { projectTime } from "@/lib/time";
 import { useWorkspace } from "@/lib/workspace-store";
 import { DisplayOptions } from "./display-options";
 import { DocsSection } from "./docs-section";
+import { TargetGoals } from "./goal-links";
 import { NewTaskButton } from "./new-task-button";
 import { PageHeader } from "./page-header";
 import { ProjectActions } from "./project-actions";
@@ -152,6 +153,7 @@ export function ProjectDetail({ id, view, order }: { id: string; view?: string; 
         <ProjectMilestones projectId={id} />
         <ProjectSections projectId={id} />
         <ProjectPeople key={id} projectId={id} />
+        <TargetGoals key={`goals:${id}`} target="project" targetId={id} />
         <ProjectUpdates key={`updates:${id}`} projectId={id} />
         {mode === "timeline" ? (
           <ProjectTimeline projectId={id} />

@@ -14,47 +14,48 @@ import {
 import { StatusIcon } from "@knotworking/ui/components/status-icon";
 import type { WorkflowStateType } from "@knotworking/core";
 import {
+  BriefcaseBusiness,
+  Bug,
+  Calculator,
   CalendarDays,
   CheckCheck,
-  ClipboardList,
   CircleDot,
-  ReceiptText,
-  BriefcaseBusiness,
-  Contact,
+  ClipboardCheck,
+  ClipboardList,
   Clock8,
+  Coins,
+  Contact,
+  CookingPot,
+  Factory,
+  Fence,
+  FileCheck,
   FileText,
+  FlaskConical,
   FolderKanban,
   GraduationCap,
   IdCard,
   Inbox,
   Keyboard,
+  Landmark,
+  LayoutDashboard,
+  Lightbulb,
+  MessageSquareWarning,
   Moon,
-  CookingPot,
+  Network,
   Package,
+  PackagePlus,
   Palette,
+  ReceiptText,
+  ShieldCheck,
+  ShoppingCart,
   SquarePen,
   Sun,
+  Tag,
+  Target,
   TrendingUp,
   Truck,
   Warehouse,
-  Factory,
-  ShieldCheck,
   Wrench,
-  Bug,
-  Network,
-  ClipboardCheck,
-  FileCheck,
-  FlaskConical,
-  ShoppingCart,
-  Lightbulb,
-  PackagePlus,
-  Fence,
-  Landmark,
-  LayoutDashboard,
-  MessageSquareWarning,
-  Coins,
-  Calculator,
-  Tag,
 } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useRouter } from "next/navigation";
@@ -175,6 +176,7 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                               document: "docs",
                               task: "task",
                               risk: "risk",
+                              objective: "governance/objectives",
                               expense: "expenses",
                               field_job: "field-service/jobs",
                               opening: "recruitment/openings",
@@ -196,6 +198,8 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                         <BriefcaseBusiness />
                       ) : item.kind === "candidate" ? (
                         <Contact />
+                      ) : item.kind === "objective" ? (
+                        <Target />
                       ) : (
                         <CircleDot />
                       )}

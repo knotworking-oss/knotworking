@@ -45,6 +45,29 @@ it("keeps SQL text, bind values and row details out of database error logs", asy
   }
 }, 60_000);
 
+it("answers liveness without the database, and readiness only while the database answers", async () => {
+  const ctx = await makeApp({ seed: false });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    for (const path of ["/health", "/health/ready"]) {
+      const res = await ctx.req(path);
+      expect(res.status, path).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+      expect(res.headers.get("cache-control")).toBe("private, no-store");
+    }
+
+    await ctx.handle.close();
+    expect((await ctx.req("/health")).status).toBe(200);
+    const notReady = await ctx.req("/health/ready");
+    expect(notReady.status).toBe(503);
+    // Nothing about the failure reaches the caller.
+    expect(await notReady.json()).toEqual({ ok: false });
+    expect(log).toHaveBeenCalledWith("Readiness check failed", expect.objectContaining({ reason: "error" }));
+  } finally {
+    log.mockRestore();
+  }
+}, 60_000);
+
 describe("API (seeded workspace)", () => {
   let ctx: Ctx;
   let ada: string; // owner session cookie

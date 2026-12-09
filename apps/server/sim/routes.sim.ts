@@ -87,6 +87,7 @@ describe("route sweep", () => {
         r.path.startsWith("/v1/public") ||
         r.path.startsWith("/api/auth") ||
         r.path === "/health" ||
+        r.path === "/health/ready" ||
         r.path === "/";
       if (!isPublic) {
         const s = await hit(r, undefined, {});

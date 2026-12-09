@@ -34,9 +34,10 @@ COPY --from=build /repo/packages/db/migrations ./migrations
 RUN mkdir -p /app/data/uploads && chown -R node:node /app
 USER node
 EXPOSE 4000
-# Liveness only: /health confirms the process answers, not that the database is reachable.
+# Readiness: /health/ready answers 200 only while the database answers `SELECT 1` (2s timeout),
+# so web and mcp (which wait for a healthy api) start once the API can serve. /health is liveness.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s \
-  CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+  CMD node -e "fetch('http://127.0.0.1:'+process.env.PORT+'/health/ready').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
 # Applies pending migrations, then starts the API.
 CMD ["sh", "-c", "node dist/migrate.js && exec node dist/index.js"]
 

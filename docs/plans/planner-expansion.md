@@ -185,9 +185,17 @@ These create data without someone at the keyboard, so they come after the audit 
 2. **Triage.** A per-team queue of tasks in a `triage` state category (a sixth workflow state category, `triage`, which is a migration and an enum change touching `lifecycleFor`, the BI dataset and the Board, so it is its own task). Accept, decline, mark duplicate or snooze.
 3. **Email-in.** Optional, only when SMTP inbound is configured; address per team or form. Treated as untrusted content and run through the same sanitiser as comments.
 
-### Phase 6: reporting (S–M)
+### Phase 6: reporting (done)
 
-Extend the BI `tasks` dataset rather than building a separate reports area: dimensions for team, project, cycle, milestone, initiative and custom fields; measures for throughput, cycle time, lead time, open age and overdue. Ship packs ("Delivery health", "Team throughput") through `bi/templates.ts`. The existing time reports stay in the Time module.
+The BI `tasks` dataset now covers team, project, cycle, milestone, initiative and task custom fields.
+It includes throughput, cycle time, lead time, open age and overdue. The Delivery health and
+Team throughput dashboard templates use these measures. The existing time reports stay in the
+Time module. The planner scale scenario measures the dashboard queries against 50k closed tasks.
+See the [report definitions and history fallback](../modules.md#task-delivery-reporting).
+
+Remaining follow-ups are historical "as of" open age and overdue snapshots from before reports
+were collected, and comparisons using the cycle membership or initiative links at completion.
+The live dataset reports current membership and links.
 
 ## 6. Cross-cutting requirements
 

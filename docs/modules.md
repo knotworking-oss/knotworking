@@ -1322,6 +1322,39 @@ Under Private HR records (`/workforce/hr/payroll-runs/*`, module `workforce_hr`)
 
 Business intelligence over other modules' data. Default access is `role` (members `write`, guests `read`). Members can build drafts, and users with `manage` can publish and freeze board snapshots. No dependencies: each dataset checks its own module, and the modules of the joins a query uses, when the query runs. Enable the module with `bi` in `KNOTWORKING_MODULES`. Routes: `GET /bi/datasets` (the caller's catalogue) and `GET /bi/query?spec=<JSON>`, both token-ok; dashboards under `/bi/dashboards` (list, create, update, versions, duplicate, archive, restore, data). Publishing (`/publish`, `/unpublish`) needs `manage` and a person, unless an owner or admin switches on the token action `bi.publish`. Board snapshots (`/bi/dashboards/:id/snapshots`, `/bi/snapshots`) and packs (`/bi/packs`) need `manage` and a person to write, unless the token action `bi.board_packs` is on; issued packs are read by their audience. Certified metrics are the `certified_metrics` dataset, each also needing read on its own module. Sync entities `bi_dashboard` and `bi_dashboard_version` (filtered by audience), and the headers `bi_snapshot` and `bi_board_pack`. Pages: `/<workspace>/dashboards`, `/dashboards/[id]` (and `/edit`), `/dashboards/glossary`, `/dashboards/snapshots/[id]` and `/dashboards/packs`. MCP tools in `apps/mcp/src/tools/bi.ts` (catalogue, preview, drafts; no publish tool), listed in [mcp.md](mcp.md).
 
+### Task delivery reporting
+
+Create a dashboard from **Delivery health** or **Team throughput**. The Tasks dataset groups by
+team, project and milestone with Tasks read access, by cycle with Cycles read access, and by
+initiative with Roadmap read access. Cycles and Roadmap must be active in the workspace.
+Initiative uses direct project links. A task appears in each initiative it belongs to, so
+adding those groups can overcount the workspace total. A filter on initiative without grouping
+counts a matching task once.
+
+Active task custom fields appear in the workspace catalogue. Single-select and person fields
+are dimensions with stable option or person IDs. Number fields are sum measures. Scoped fields
+only contribute values from tasks in their team or project. Saved queries use the field's
+definition ID, so renaming the field keeps them working.
+
+- **Throughput** counts completed tasks. **Cycle time** averages elapsed days from first start to
+  completion, and **lead time** averages elapsed days from creation to completion. These measures
+  use the task's current completion timestamp. If a task is reopened, it leaves the completed
+  cohort until it finishes again. A query using these measures alone defaults its period to
+  completion. When mixing them with other measures, set the period date explicitly to report by
+  completion.
+- Cycle time uses the earliest transition into a started-category workflow state in task
+  activity, including a recorded creation if the first transition shows the task started there.
+  For older or partially recorded tasks it also checks the stored start timestamp. It uses the
+  earliest available start and leaves tasks with no known start out of the average. Older
+  activity records contain state IDs, so editing a workflow state's category can change how
+  those transitions are interpreted.
+- **Open age** averages calendar days since creation for tasks currently open. **Overdue tasks**
+  counts open tasks with a due date before today. Both use workspace-local dates. The Delivery
+  health starter shows these across all open work, including tasks created before the selected
+  reporting period.
+
+The existing time reports remain in the Time module.
+
 ## Roadmap
 
 Roadmap is optional and depends on Tasks. Enable `roadmap` in `KNOTWORKING_MODULES` (or use `all`),
@@ -1350,9 +1383,6 @@ the pattern with `{ "minutes": null }`. `GET /hours` lists configured patterns f
 Without a pattern, capacity stays unknown. With Workforce read access and the Workforce HR source
 enabled, capacity subtracts configured time on dates covered by recorded unavailability. Other
 readers see configured capacity. Roadmap uses estimate minutes throughout.
-
-In Dashboards, the Delivery health and Task throughput templates use the existing Tasks dataset
-for project and team reporting.
 
 ## Foodservice
 

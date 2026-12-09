@@ -39,7 +39,12 @@ import { assertSection } from "./project-sections";
 import { recordTaskActivity, taskActivityChanges } from "./task-activity";
 import { autoFollowTask } from "./task-followers";
 import { taskFilterSql, taskQueryLabelIds, taskQueryOrder } from "./task-query";
-import { withinTaskWindow } from "./task-window";
+import {
+  uuidArrayParam,
+  withinTaskWindow,
+  withinTaskWindowForStates,
+  workspaceWindowStates,
+} from "./task-window";
 import { deleteRelationsOfTask, listTaskRelations } from "./task-relations";
 
 type TaskRow = typeof tasks.$inferSelect;
@@ -85,41 +90,66 @@ async function labelIdsFor(db: Executor, taskIds: string[]) {
   const map = new Map<string, string[]>();
   if (taskIds.length === 0) return map;
   for (let at = 0; at < taskIds.length; at += 5000) {
+    const slice = taskIds.slice(at, at + 5000);
     const rows = await db
       .select({ taskId: taskLabels.taskId, labelId: taskLabels.labelId })
       .from(taskLabels)
-      .where(and(inArray(taskLabels.taskId, taskIds.slice(at, at + 5000)), isNull(taskLabels.deletedAt)));
-    for (const r of rows) map.set(r.taskId, [...(map.get(r.taskId) ?? []), r.labelId]);
+      .where(and(sql`${taskLabels.taskId} = any(${uuidArrayParam(slice)})`, isNull(taskLabels.deletedAt)));
+    for (const r of rows) {
+      const list = map.get(r.taskId);
+      if (list) list.push(r.labelId);
+      else map.set(r.taskId, [r.labelId]);
+    }
   }
   return map;
 }
 
-function taskListConditions(workspaceId: string, f: TaskFilters) {
+function taskListConditions(workspaceId: string, f: TaskFilters, windowCondition?: SQL) {
   const where: SQL[] = [eq(tasks.workspaceId, workspaceId), isNull(tasks.deletedAt)];
   if (f.teamId) where.push(eq(tasks.teamId, f.teamId));
   if (f.projectId) where.push(eq(tasks.projectId, f.projectId));
   if (f.assigneeId) where.push(eq(tasks.assigneeId, f.assigneeId));
   if (f.stateType) where.push(eq(workflowStates.type, f.stateType));
-  if (f.windowCutoff) where.push(withinTaskWindow(f.windowCutoff));
+  if (windowCondition) where.push(windowCondition);
+  else if (f.windowCutoff) where.push(withinTaskWindow(f.windowCutoff));
   return where;
 }
 
-export async function listTasks(db: Executor, workspaceId: string, f: TaskFilters, includeCycles = false) {
-  const query = db
+/**
+ * Fetches task summary rows (without descriptions or labels). When `f.windowCutoff` is set,
+ * resolves the workspace's open vs closed workflow state IDs first so the predicate stays
+ * entirely on `tasks` columns and uses `tasks_workspace_state_updated_idx`.
+ */
+export async function listTaskSummaryRows(db: Executor, workspaceId: string, f: TaskFilters) {
+  let windowCondition: SQL | undefined;
+  if (f.windowCutoff) {
+    const { openStateIds, closedStateIds } = await workspaceWindowStates(db, workspaceId);
+    if (openStateIds.length === 0 && closedStateIds.length === 0) return [];
+    windowCondition = withinTaskWindowForStates(f.windowCutoff, openStateIds, closedStateIds);
+  }
+  const base = db
     .select({ task: taskSummaryColumns })
     .from(tasks)
-    .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
     // Tasks of archived teams are hidden along with the team.
-    .innerJoin(teams, and(eq(teams.id, tasks.teamId), isNull(teams.deletedAt)))
-    .where(and(...taskListConditions(workspaceId, f)))
+    .innerJoin(teams, and(eq(teams.id, tasks.teamId), isNull(teams.deletedAt)));
+  const joined =
+    f.stateType || !f.windowCutoff
+      ? base.innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
+      : base;
+  const query = joined
+    .where(and(...taskListConditions(workspaceId, f, windowCondition)))
     .orderBy(asc(tasks.sortOrder), desc(tasks.createdAt));
   const rows = await (f.limit === undefined ? query : query.limit(f.limit));
+  return rows.map((r) => r.task);
+}
 
+export async function listTasks(db: Executor, workspaceId: string, f: TaskFilters, includeCycles = false) {
+  const rows = await listTaskSummaryRows(db, workspaceId, f);
   const labelMap = await labelIdsFor(
     db,
-    rows.map((r) => r.task.id),
+    rows.map((r) => r.id),
   );
-  return rows.map((r) => serializeTask(r.task, labelMap.get(r.task.id) ?? [], false, includeCycles));
+  return rows.map((r) => serializeTask(r, labelMap.get(r.id) ?? [], false, includeCycles));
 }
 
 export async function queryTasks(

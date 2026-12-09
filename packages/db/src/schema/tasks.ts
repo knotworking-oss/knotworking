@@ -20,6 +20,7 @@ import type {
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   check,
   boolean,
   date,
@@ -271,6 +272,10 @@ export const tasks = pgTable(
   },
   (t) => [
     index("tasks_workspace_updated_idx").on(t.workspaceId, t.updatedAt),
+    /** Backs the recent-task bootstrap window: open states by state_id, and recent closed tasks by (state_id, updated_at). */
+    index("tasks_workspace_state_updated_idx")
+      .on(t.workspaceId, t.stateId, t.updatedAt)
+      .where(sql`${t.deletedAt} is null`),
     index("tasks_cycle_idx")
       .on(t.cycleId)
       .where(sql`${t.cycleId} is not null`),
@@ -486,4 +491,82 @@ export const comments = pgTable(
     ...timestamps(),
   },
   (t) => [index("comments_task_idx").on(t.taskId), index("comments_document_idx").on(t.documentId)],
+);
+
+// ─── Trigger-maintained summary tables ───────────────────────────────────────
+
+/**
+ * Sentinel UUID representing a NULL `project_id` or `milestone_id` in `task_summary_buckets`,
+ * so all primary-key columns are NOT NULL and `ON CONFLICT` works without nullable key quirks.
+ */
+export const TASK_SUMMARY_NULL_KEY = "00000000-0000-0000-0000-000000000000";
+
+/**
+ * Live task counts and estimate totals grouped by `(workspace, team, state, project, milestone)`.
+ * Maintained transactionally by statement-level Postgres triggers on `tasks`, so every write path
+ * (API mutations, bulk edits, cascades, scripts, tests) stays exact and `repeatable read` bootstrap
+ * snapshots always match `tasks` and the sync cursor. Never written directly by the application.
+ *
+ * Keying by `team_id` and `state_id` (rather than state category) means archiving/restoring a team
+ * or changing a workflow state's category requires no trigger work — reads join live `teams` and
+ * current `workflow_states.type`.
+ */
+export const taskSummaryBuckets = pgTable(
+  "task_summary_buckets",
+  {
+    workspaceId: workspaceRef(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    stateId: uuid("state_id")
+      .notNull()
+      .references(() => workflowStates.id, { onDelete: "cascade" }),
+    /** `TASK_SUMMARY_NULL_KEY` when `tasks.project_id` is null. */
+    projectKey: uuid("project_key").notNull(),
+    /** `TASK_SUMMARY_NULL_KEY` when `tasks.milestone_id` is null. */
+    milestoneKey: uuid("milestone_key").notNull(),
+    taskCount: integer("task_count").notNull(),
+    estimateMinutes: bigint("estimate_minutes", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.teamId, t.stateId, t.projectKey, t.milestoneKey] })],
+);
+
+/**
+ * Live task-label usage counts grouped by `(workspace, team, label)`. Maintained transactionally
+ * by Postgres triggers on `task_labels` and `tasks` (team moves, soft/hard deletes). Reads join
+ * active `teams` so archived teams are excluded automatically. Never written by the application.
+ */
+export const taskLabelSummary = pgTable(
+  "task_label_summary",
+  {
+    workspaceId: workspaceRef(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    labelId: uuid("label_id")
+      .notNull()
+      .references(() => labels.id, { onDelete: "cascade" }),
+    taskCount: integer("task_count").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.teamId, t.labelId] })],
+);
+
+/**
+ * Total logged minutes on live tasks with a project, grouped by `(workspace, team, project)`.
+ * Maintained transactionally by Postgres triggers on `time_entries` and `tasks` (project/team
+ * changes, soft/hard deletes). Reads join active `teams`. Never written by the application.
+ */
+export const taskProjectTimeSummary = pgTable(
+  "task_project_time_summary",
+  {
+    workspaceId: workspaceRef(),
+    teamId: uuid("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id")
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    loggedMinutes: bigint("logged_minutes", { mode: "number" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.workspaceId, t.teamId, t.projectId] })],
 );

@@ -32,7 +32,7 @@ import {
   type WorkspaceSettings,
   type WorkspaceSettingsUpdateInput,
 } from "@knotworking/core";
-import { and, asc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { cycleBootstrap } from "./cycles";
 import { listDocuments } from "./documents";
@@ -40,9 +40,9 @@ import { listInitiatives } from "./roadmap";
 import { listProjectMilestones } from "./project-milestones";
 import { listProjectSections } from "./project-sections";
 import { listTaskRelations } from "./task-relations";
-import { listTasks } from "./tasks";
+import { listTaskSummaryRows, serializeTask } from "./tasks";
 import { listTaskViews } from "./task-views";
-import { recentTaskIds, taskWindowSummary } from "./task-window";
+import { taskWindowSummary, uuidArrayParam } from "./task-window";
 import { forgetWorkspaceTimeZone } from "./time-zone";
 import { listWorkspaceTimeEntries } from "./time-entries";
 
@@ -98,7 +98,14 @@ export async function bootstrap(
           zone,
         ).toISOString()
       : undefined;
-  const recent = cutoff ? recentTaskIds(db, workspaceId, cutoff) : undefined;
+  // Fetch the windowed (or full) task rows once so dependent task_labels, task_relations and
+  // time_entries queries key directly on the returned IDs instead of re-evaluating the window
+  // subquery across `tasks` and double-fetching `task_labels`.
+  const rawTaskRows = can("tasks")
+    ? await listTaskSummaryRows(db, workspaceId, { windowCutoff: cutoff })
+    : [];
+  const recentIds = cutoff ? rawTaskRows.map((row) => row.id) : undefined;
+  const recentIdsParam = recentIds && recentIds.length > 0 ? uuidArrayParam(recentIds) : undefined;
   const [
     members,
     teamRows,
@@ -107,7 +114,6 @@ export async function bootstrap(
     labelRows,
     projectRows,
     projectTeamRows,
-    taskRows,
     taskLabelRows,
     taskRelationRows,
     docRows,
@@ -144,21 +150,29 @@ export async function bootstrap(
     can("tasks") ? db.select().from(labels).where(live(labels)).orderBy(asc(labels.name)) : none,
     can("tasks") ? db.select().from(projects).where(live(projects)).orderBy(asc(projects.sortOrder)) : none,
     can("tasks") ? db.select().from(projectTeams).where(live(projectTeams)) : none,
-    can("tasks") ? listTasks(db, workspaceId, { windowCutoff: cutoff }, can("cycles")) : none,
     can("tasks")
-      ? db
-          .select()
-          .from(taskLabels)
-          .where(and(live(taskLabels), recent ? inArray(taskLabels.taskId, recent) : undefined))
+      ? recentIds
+        ? recentIdsParam
+          ? db
+              .select()
+              .from(taskLabels)
+              .where(and(live(taskLabels), sql`${taskLabels.taskId} = any(${recentIdsParam})`))
+          : none
+        : db.select().from(taskLabels).where(live(taskLabels))
       : none,
     can("tasks")
-      ? listTaskRelations(
-          db,
-          workspaceId,
-          recent
-            ? and(inArray(taskRelations.blockingTaskId, recent), inArray(taskRelations.blockedTaskId, recent))
-            : undefined,
-        )
+      ? recentIds
+        ? recentIdsParam
+          ? listTaskRelations(
+              db,
+              workspaceId,
+              and(
+                sql`${taskRelations.blockingTaskId} = any(${recentIdsParam})`,
+                sql`${taskRelations.blockedTaskId} = any(${recentIdsParam})`,
+              ),
+            )
+          : none
+        : listTaskRelations(db, workspaceId)
       : none,
     can("docs") ? listDocuments(db, workspaceId) : none,
     can("calendar") ? db.select().from(meetings).where(live(meetings)) : none,
@@ -167,7 +181,11 @@ export async function bootstrap(
       ? listWorkspaceTimeEntries(
           db,
           workspaceId,
-          recent ? or(inArray(timeEntries.taskId, recent), isNull(timeEntries.minutes)) : undefined,
+          recentIds
+            ? recentIdsParam
+              ? or(sql`${timeEntries.taskId} = any(${recentIdsParam})`, isNull(timeEntries.minutes))
+              : isNull(timeEntries.minutes)
+            : undefined,
         )
       : none,
     cutoff ? taskWindowSummary(db, workspaceId, cutoff, can("time")) : null,
@@ -177,6 +195,16 @@ export async function bootstrap(
     can("roadmap") ? listInitiatives(db, workspaceId) : none,
     can("tasks") && can("cycles") ? cycleBootstrap(db, workspaceId) : { cycles: [], cycleSettings: [] },
   ]);
+
+  const labelMap = new Map<string, string[]>();
+  for (const link of taskLabelRows) {
+    const list = labelMap.get(link.taskId);
+    if (list) list.push(link.labelId);
+    else labelMap.set(link.taskId, [link.labelId]);
+  }
+  const taskRows = rawTaskRows.map((row) =>
+    serializeTask(row, labelMap.get(row.id) ?? [], false, can("cycles")),
+  );
 
   return {
     cursor,

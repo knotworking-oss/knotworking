@@ -359,6 +359,8 @@ const SPECIALIST_READERS = new Set([
   "get_governance_overview",
   "get_gap_analysis",
   "get_risk_heat_map",
+  "list_my_field_jobs",
+  "get_field_dispatch_board",
   "get_attachment_link",
   "get_expense_settings",
 ]);

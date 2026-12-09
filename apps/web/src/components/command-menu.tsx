@@ -37,6 +37,7 @@ import {
   Warehouse,
   Factory,
   ShieldCheck,
+  Wrench,
   Bug,
   Network,
   ClipboardCheck,
@@ -167,7 +168,7 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                       forceMount
                       onSelect={() =>
                         go(
-                          `${base}/${{ document: "docs", task: "task", risk: "risk", expense: "expenses" }[item.kind]}/${item.hit.id}`,
+                          `${base}/${{ document: "docs", task: "task", risk: "risk", expense: "expenses", field_job: "field-service/jobs" }[item.kind]}/${item.hit.id}`,
                         )
                       }
                     >
@@ -177,6 +178,8 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                         <ShieldCheck />
                       ) : item.kind === "expense" ? (
                         <ReceiptText />
+                      ) : item.kind === "field_job" ? (
+                        <Wrench />
                       ) : (
                         <CircleDot />
                       )}

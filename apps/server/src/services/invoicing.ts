@@ -30,6 +30,7 @@ import {
   activeClaims,
   assertInvoiceSourcesCurrent,
   despatchInvoiceSource,
+  fieldJobInvoiceSource,
   invoiceConflict,
   salesInvoiceSource,
   serviceInvoiceSource,
@@ -345,7 +346,9 @@ export async function draftCustomerDocument(
             ? await salesInvoiceSource(tx, ws, input.sourceId, useDespatch)
             : input.kind === "despatch"
               ? await despatchInvoiceSource(tx, ws, input.sourceId, workspace.currency)
-              : await serviceInvoiceSource(tx, ws, input.sourceId);
+              : input.kind === "field_job"
+                ? await fieldJobInvoiceSource(tx, ws, input.sourceId, workspace.currency)
+                : await serviceInvoiceSource(tx, ws, input.sourceId);
         if (!source.lines.length) throw invoiceConflict("There are no unbilled quantities on this source");
         if (source.lines.length > 500) throw badRequest("A document supports up to 500 lines");
         fields = {

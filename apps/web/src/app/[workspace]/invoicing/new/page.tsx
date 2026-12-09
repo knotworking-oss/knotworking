@@ -5,6 +5,7 @@ import { PageHeader } from "@/components/page-header";
 import {
   getBootstrap,
   getDespatch,
+  getFieldJob,
   getSalesOrder,
   getServiceQuote,
   getWorkspaceToday,
@@ -26,7 +27,7 @@ export default async function Page({
   const kind = query.source;
   if (kind !== undefined) {
     if (
-      (kind !== "sales" && kind !== "despatch" && kind !== "service") ||
+      (kind !== "sales" && kind !== "despatch" && kind !== "service" && kind !== "field_job") ||
       !query.id ||
       !/^[0-9a-f-]{36}$/i.test(query.id)
     )
@@ -37,7 +38,9 @@ export default async function Page({
         ? await getSalesOrder(slug, query.id)
         : kind === "despatch"
           ? await getDespatch(slug, query.id)
-          : await getServiceQuote(slug, query.id);
+          : kind === "service"
+            ? await getServiceQuote(slug, query.id)
+            : await getFieldJob(slug, query.id);
     source = { kind, id: query.id, reference: record.reference };
   }
   return (

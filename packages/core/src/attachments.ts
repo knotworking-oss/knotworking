@@ -205,6 +205,8 @@ export const attachmentTargets = {
   defence_exercise: { module: "defence", label: "exercise", kinds: ["document", "photo"] },
   // The signed contract, schedules, variations and correspondence of one term.
   contract: { module: "contracts", label: "contract", kinds: ["document"] },
+  // Photos of the work on site, and documents such as reports or the customer's paperwork.
+  field_job: { module: "field_service", label: "job", kinds: ["photo", "document"] },
 } as const satisfies Record<string, AttachmentTargetDefinition>;
 export type AttachmentTargetType = keyof typeof attachmentTargets;
 

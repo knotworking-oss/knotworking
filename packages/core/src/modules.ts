@@ -69,6 +69,7 @@ export const moduleIds = [
   "service_desk",
   "contracts",
   "expenses",
+  "field_service",
   "roadmap",
   "cycles",
   "food_diary",
@@ -184,6 +185,19 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultActive: false,
     syncEntities: ["expense_claim", "expense_settings"],
   },
+  field_service: {
+    id: "field_service",
+    name: "Field service",
+    description:
+      "Jobs at customer sites: scheduling and dispatch to technicians, on-site work, parts and customer sign-off, and recurring maintenance visits.",
+    dependsOn: ["customers"],
+    // Parts (Items), equipment (Assets), checklist results (Checklists), technician time (Time),
+    // draft invoices (Invoicing), jobs from tickets (Service desk), maintenance contracts (Contracts).
+    enhancedBy: ["items", "assets", "checklists", "time", "invoicing", "service_desk", "contracts"],
+    defaultAccess: "none",
+    defaultActive: false,
+    syncEntities: ["field_job", "field_job_type", "field_job_schedule"],
+  },
   roadmap: {
     id: "roadmap",
     name: "Roadmap",
@@ -220,7 +234,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     description:
       "Customer invoices, credit notes and approved billing from sales, despatch and client services.",
     dependsOn: ["customers"],
-    enhancedBy: ["sales", "despatch", "client_services", "accounting"],
+    enhancedBy: ["sales", "despatch", "client_services", "accounting", "field_service"],
     defaultAccess: "none",
     defaultActive: false,
     syncEntities: [],

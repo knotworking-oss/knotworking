@@ -65,6 +65,7 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   // CRM: leads, opportunities, pipeline stages and follow-ups.
   [/^\/crm(\/|$)/, "crm"],
   [/^\/contracts(\/|$)/, "contracts"],
+  [/^\/field-service(\/|$)/, "field_service"],
   [/^\/hse\/incidents(\/|$)/, "hse_incidents"],
   [/^\/hse(\/|$)/, "hse"],
   // Demand planning.

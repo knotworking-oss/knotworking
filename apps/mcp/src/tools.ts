@@ -41,6 +41,7 @@ import { registerPurchaseRequestTools } from "./tools/purchase-requests";
 import { registerClientServiceTools } from "./tools/client-services";
 import { registerCrmTools } from "./tools/crm";
 import { registerContractTools } from "./tools/contracts";
+import { registerFieldServiceTools } from "./tools/field-service";
 import { registerAssetTools } from "./tools/assets";
 import { registerRoutingTools } from "./tools/routings";
 import { registerQualityTools } from "./tools/quality";
@@ -448,6 +449,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   registerClientServiceTools({ define, slugOf, workspaceParam });
   registerCrmTools({ define, slugOf, workspaceParam });
   registerContractTools({ define, slugOf, workspaceParam });
+  registerFieldServiceTools({ define, slugOf, workspaceParam });
   registerPurchaseInvoiceTools({ define, slugOf, workspaceParam });
   registerCostingTools({ define, slugOf, workspaceParam });
   registerSiteTools({ define, slugOf, workspaceParam });

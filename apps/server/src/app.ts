@@ -79,6 +79,7 @@ import { publicCustomerLinkRoutes, staffCustomerLinkRoutes } from "./routes/cust
 import { clientServicesRoutes } from "./routes/client-services";
 import { crmRoutes } from "./routes/crm";
 import { contractRoutes } from "./routes/contracts";
+import { fieldServiceRoutes } from "./routes/field-service";
 import { assetRoutes } from "./routes/assets";
 import { routingRoutes } from "./routes/routings";
 import { notificationRoutes } from "./routes/notifications";
@@ -427,6 +428,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", staffCustomerLinkRoutes)
     .route("/v1/workspaces/:slug", crmRoutes)
     .route("/v1/workspaces/:slug", contractRoutes)
+    .route("/v1/workspaces/:slug", fieldServiceRoutes)
     .route("/v1/workspaces/:slug", assistantRoutes)
     .route("/v1/workspaces/:slug", biRoutes)
     .route("/v1/calendar", calendarConnectionRoutes);

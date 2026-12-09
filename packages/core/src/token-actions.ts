@@ -43,6 +43,8 @@ export const tokenActionIds = [
   "contracts.edit",
   "contracts.manage",
   "bookings.manage_resources",
+  "field_service.jobs",
+  "field_service.manage",
 ] as const;
 export type TokenActionId = (typeof tokenActionIds)[number];
 
@@ -71,6 +73,22 @@ export const tokenActions: { readonly [K in TokenActionId]: TokenActionDefinitio
     label: "Record and edit contracts",
     description: "Tokens may add contracts to the register and change draft and active terms.",
     level: "write",
+  },
+  "field_service.jobs": {
+    id: "field_service.jobs",
+    module: "field_service",
+    label: "Create, schedule and update field jobs",
+    description:
+      "Tokens may create and edit field service jobs, schedule them to technicians, mark them en route, reopen or cancel them and record parts used.",
+    level: "write",
+  },
+  "field_service.manage": {
+    id: "field_service.manage",
+    module: "field_service",
+    label: "Manage job types and recurring jobs",
+    description:
+      "Tokens may change field service job types and recurring job schedules, and generate due jobs.",
+    level: "manage",
   },
   "contracts.manage": {
     id: "contracts.manage",
@@ -289,6 +307,7 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("invoicing", "Approve or discard customer invoices and credit notes", "sign_off"),
   personOnly("client_services", "Sign client service quote and delivery decisions", "sign_off"),
   personOnly("crm", "Hand off won opportunities to an order or delivery project", "sign_off"),
+  personOnly("field_service", "Capture a customer's sign-off of a field job", "sign_off"),
   personOnly("items", "Approve or suspend suppliers", "sign_off"),
   personOnly("items", "Assess supplier risk", "sign_off"),
   personOnly("items", "Accept or reject supplier questionnaires", "sign_off"),
@@ -324,6 +343,8 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("npd", "Record product development sign-offs", "attestation"),
   personOnly("defence", "Approve food defence assessments", "sign_off"),
   personOnly("defence", "Record security checks", "attestation"),
+  personOnly("field_service", "Record arrival and departure on a field job", "attestation"),
+  personOnly("field_service", "Record a field job's checklist results", "attestation"),
   personOnly("defence", "Resolve failed security checks", "attestation"),
   personOnly("defence", "Record food defence exercises", "attestation"),
   personOnly("governance", "Sign management reviews", "sign_off"),

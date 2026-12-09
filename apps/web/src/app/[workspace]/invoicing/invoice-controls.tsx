@@ -96,7 +96,7 @@ export function InvoiceEditor({
   today: string;
   currency: string;
   doc?: CustomerDocument;
-  source?: { kind: "sales" | "despatch" | "service"; id: string };
+  source?: { kind: "sales" | "despatch" | "service" | "field_job"; id: string };
 }) {
   const router = useRouter();
   const [customer, setCustomer] = useState({ id: "", label: "" });

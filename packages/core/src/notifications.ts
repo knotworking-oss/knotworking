@@ -62,6 +62,9 @@ export const notificationTypes = [
   "booking_approval_requested",
   "booking_decided",
   "booking_cancelled",
+  "field_job_assigned",
+  "field_job_rescheduled",
+  "field_job_signed_off",
 ] as const;
 export type NotificationType = (typeof notificationTypes)[number];
 
@@ -355,6 +358,21 @@ export const notificationTypeInfo: Record<
     description: "A contract you own passed its end date without being renewed or terminated",
     module: "contracts",
   },
+  field_job_assigned: {
+    label: "Field jobs assigned to you",
+    description: "Someone puts you on a field service job",
+    module: "field_service",
+  },
+  field_job_rescheduled: {
+    label: "Field job schedule changes",
+    description: "A field service job you are on moves to another time, or you are taken off it",
+    module: "field_service",
+  },
+  field_job_signed_off: {
+    label: "Field jobs signed off",
+    description: "A customer signs off a field service job you created or manage",
+    module: "field_service",
+  },
 };
 
 export const notificationListQuerySchema = z.object({
@@ -520,6 +538,10 @@ export function notificationPath(n: {
     case "contract_expiring":
     case "contract_expired":
       return n.data.subjectId ? `/contracts/${n.data.subjectId}` : "/contracts";
+    case "field_job_assigned":
+    case "field_job_rescheduled":
+    case "field_job_signed_off":
+      return n.data.subjectId ? `/field-service/jobs/${n.data.subjectId}` : "/field-service";
     case "reading_out_of_limit":
       return n.module === "site" ? "/site/storage" : "/haccp/deviations";
     case "readings_awaiting_review":
@@ -657,6 +679,16 @@ export function describeNotification(type: string, actor: string, data: Notifica
       return `${title} ends on ${data.dueOn ?? "its end date"}`;
     case "contract_expired":
       return `${title} ended on ${data.dueOn ?? "its end date"} and was not renewed`;
+    case "field_job_assigned":
+      return `${actor} put you on ${title}${data.snippet ? ` (${data.snippet})` : ""}`;
+    case "field_job_rescheduled":
+      return data.stateName === "unassigned"
+        ? `${actor} took you off ${title}`
+        : data.stateName === "cancelled"
+          ? `${actor} cancelled ${title}`
+          : `${title} moved${data.snippet ? ` to ${data.snippet}` : ""}`;
+    case "field_job_signed_off":
+      return `${title} was signed off${data.snippet ? ` by ${data.snippet}` : ""}`;
     default:
       return title;
   }

@@ -36,6 +36,9 @@ import {
   npdProjects,
   defenceExercises,
   contracts,
+  customers,
+  fieldJobTypes,
+  fieldJobs,
   specifications,
   supplierQuestionnaires,
   testingSamples,
@@ -374,6 +377,31 @@ describe("attachments on module records", () => {
           })
           .returning(),
       ),
+      field_job: await (async () => {
+        const customerId = await one(
+          db
+            .insert(customers)
+            .values({ workspaceId: w, code: "FJ-C", name: "Quay Hotel", address: "Quay" })
+            .returning(),
+        );
+        const typeId = await one(
+          db.insert(fieldJobTypes).values({ workspaceId: w, name: "Service" }).returning(),
+        );
+        return one(
+          db
+            .insert(fieldJobs)
+            .values({
+              workspaceId: w,
+              reference: "FJ-T",
+              customerId,
+              siteName: "Quay Hotel",
+              siteAddress: "Quay",
+              typeId,
+              title: "Boiler",
+            })
+            .returning(),
+        );
+      })(),
       defence_exercise: await one(
         db
           .insert(defenceExercises)
@@ -754,6 +782,12 @@ describe("attachments on module records", () => {
           status: "terminated",
           terminatedOn: "2026-02-01",
           terminatedAt: new Date(),
+        }),
+      field_job: () =>
+        set(fieldJobs, records.field_job, {
+          status: "cancelled",
+          cancelledAt: new Date(),
+          cancelReason: "Rebooked",
         }),
     });
 

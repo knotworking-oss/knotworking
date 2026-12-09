@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { SalesPicker } from "@/app/[workspace]/sales/sales-picker";
 import { ReplyFiles, replyFormData } from "@/components/service-desk-files";
 import { intakeControl } from "@/components/intake-submission";
+import { FieldJobsOnTicket } from "@/components/field-jobs-on-ticket";
 import { TicketTargets } from "@/components/service-desk";
 import { ApiError, browserApi, errorMessage, unwrap, unwrapEmpty } from "@/lib/auth-client";
 import { relativeTime } from "@/lib/relative-time";
@@ -533,6 +534,7 @@ ${draft}`
           </div>
         </form>
       )}
+      <FieldJobsOnTicket taskId={ticket.taskId} />
     </section>
   );
 }

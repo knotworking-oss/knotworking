@@ -22,8 +22,12 @@ Without it, preflight uses Turbo's normal cache location. TypeScript's increment
 state stays in each package's `node_modules/.cache/tsbuildinfo`.
 
 Type checks use TypeScript 7, the native `tsc`, so `NODE_OPTIONS` heap settings don't
-apply to them. `tsconfig.base.json` sets `"checkers": 1`: each extra checker re-infers
-the server's Hono route types and costs about 1.5 GB for little gain. TypeScript 7 has
+apply to them. Each package's `typecheck` script passes `--checkers 1`: TypeScript 7 runs
+four checkers by default, and each extra one re-infers the server's Hono route types and
+costs about 1.5 GB for little gain. `next build` reads the same setting from
+`apps/web/tsconfig.build.json`. It stays out of the `tsconfig.json` files because editors on
+an older TypeScript language server reject it. TypeScript 7 doesn't load language service
+plugins, so the Next.js editor plugin only works in editors still on TypeScript 6. TypeScript 7 has
 no JavaScript compiler API yet; `next build` type-checks through the `tsc` command.
 
 Report security issues through the private channel in [SECURITY.md](SECURITY.md).

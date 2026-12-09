@@ -13,7 +13,7 @@
     "./hooks/*": "./src/hooks/*.ts"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit --checkers 1"
   },
   "dependencies": {
     "@knotworking/core": "workspace:*",

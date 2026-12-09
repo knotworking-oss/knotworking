@@ -16,7 +16,7 @@
     "seed": "tsx --env-file-if-exists=../../.env src/scripts/seed.ts",
     "reset": "tsx --env-file-if-exists=../../.env src/scripts/reset.ts",
     "studio": "drizzle-kit studio",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --checkers 1",
     "test": "vitest run"
   },
   "dependencies": {

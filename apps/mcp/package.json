@@ -13,7 +13,7 @@
     "dev:stdio": "tsx --env-file-if-exists=../../.env src/stdio.ts",
     "build": "tsup",
     "start": "node --env-file-if-exists=../../.env dist/http.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --checkers 1",
     "test": "vitest run"
   },
   "dependencies": {

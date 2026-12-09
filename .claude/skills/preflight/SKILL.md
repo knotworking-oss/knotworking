@@ -50,8 +50,8 @@ before a pull request is opened. Never open or update a PR without a passing run
   Drizzle schema, because the schema has columns that later migrations add.
 - **typecheck / test**: fix the cause. Don't raise timeouts or skip tests to get a pass unless the
   failure is a timeout on a migration replay suite, and then say so in the PR.
-  Type checks run TypeScript 7's native `tsc` with one checker (`checkers` in
-  `tsconfig.base.json`). Don't raise it: each checker re-infers the Hono route types and the
+  Type checks run TypeScript 7's native `tsc` with one checker (`--checkers 1` in each
+  `typecheck` script, and `apps/web/tsconfig.build.json` for `next build`). Don't raise it: each checker re-infers the Hono route types and the
   server, api-client and mcp checks run out of memory.
 - **audit**: bump or override the vulnerable package (`pnpm-workspace.yaml` overrides), and keep
   `scripts/dependency-security.test.mjs` covering any patched transitive dependency.

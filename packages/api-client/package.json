@@ -9,7 +9,7 @@
     ".": "./src/index.ts"
   },
   "scripts": {
-    "typecheck": "node --max-old-space-size=6144 node_modules/typescript/bin/tsc --noEmit"
+    "typecheck": "tsc --noEmit --checkers 1"
   },
   "dependencies": {
     "hono": "^4.13.23"
@@ -17,6 +17,6 @@
   "devDependencies": {
     "@knotworking/server": "workspace:*",
     "@types/node": "^24.0.0",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   }
 }

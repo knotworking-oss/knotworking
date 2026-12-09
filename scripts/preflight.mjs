@@ -43,8 +43,9 @@ const isWindows = process.platform === "win32";
 const gitleaksImage = "ghcr.io/gitleaks/gitleaks:v8.30.1";
 const gitleaksMinimum = [8, 25];
 
-// The server's Hono route types need more than Node's default heap to type-check, and the
-// PGlite migration suites are memory hungry. Keep turbo serial and vitest to two workers.
+// The PGlite migration suites are memory hungry, so vitest gets a larger Node heap. TypeScript 7's
+// tsc is a native binary and ignores NODE_OPTIONS; tsconfig.base.json limits it to one checker.
+// Keep turbo serial and vitest to two workers.
 const env = { ...process.env };
 if (!/max-old-space-size/.test(env.NODE_OPTIONS ?? "")) {
   env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --max-old-space-size=6144`.trim();

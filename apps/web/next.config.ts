@@ -7,6 +7,11 @@ const config: NextConfig = {
   // Self-contained server bundle for Docker (see Dockerfile).
   output: "standalone",
   outputFileTracingRoot: repoRoot,
+  // One TypeScript checker during `next build`: each extra one re-infers the Hono route types
+  // and costs about 1.5 GB (see tsconfig.build.json).
+  typescript: {
+    tsconfigPath: process.env.NODE_ENV === "production" ? "tsconfig.build.json" : "tsconfig.json",
+  },
   // Don't advertise the framework in an X-Powered-By header.
   poweredByHeader: false,
   async headers() {

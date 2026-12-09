@@ -1,0 +1,7 @@
+{
+  // `next build` runs `tsc` itself and can't pass `--checkers 1`, so it reads this file instead
+  // (see `typescript.tsconfigPath` in next.config.ts). `checkers` is a TypeScript 7 option that
+  // older language servers reject, so it stays out of the tsconfig.json files editors read.
+  "extends": "./tsconfig.json",
+  "compilerOptions": { "checkers": 1 }
+}

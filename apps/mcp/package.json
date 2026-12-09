@@ -13,7 +13,7 @@
     "dev:stdio": "tsx --env-file-if-exists=../../.env src/stdio.ts",
     "build": "tsup",
     "start": "node --env-file-if-exists=../../.env dist/http.js",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc --noEmit --checkers 1",
     "test": "vitest run"
   },
   "dependencies": {
@@ -29,7 +29,7 @@
     "@types/node": "^24.0.0",
     "tsup": "^9.0.0",
     "tsx": "^4.23.15",
-    "typescript": "~6.0.3",
+    "typescript": "~7.0.2",
     "vitest": "^5.1.2"
   }
 }

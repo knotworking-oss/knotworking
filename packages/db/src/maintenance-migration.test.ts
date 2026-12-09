@@ -1,32 +1,15 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { sql, type SQL } from "drizzle-orm";
 import { expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 
 const migration = "0098_maintenance";
 
 it("carries forward Site access and reminders while retaining maintenance history", async () => {
-  const handle = createDb("memory://");
+  const handle = await createDbBeforeMigration(migration);
   const run = async (query: SQL) =>
     ((await handle.db.execute(query)) as unknown as { rows: Record<string, unknown>[] }).rows;
-  const apply = async (tag: string) => {
-    const text = readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8");
-    await handle.db.transaction(async (tx) => {
-      for (const statement of text.split("--> statement-breakpoint")) {
-        if (statement.trim()) await tx.execute(sql.raw(statement));
-      }
-    });
-  };
   try {
-    const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-      entries: { tag: string }[];
-    };
-    for (const { tag } of journal.entries) {
-      if (tag === migration) break;
-      await apply(tag);
-    }
     const workspace = newId();
     const other = newId();
     const user = newId();
@@ -54,7 +37,7 @@ it("carries forward Site access and reminders while retaining maintenance histor
       values (${newId()}, ${workspace}, ${user}, 'maintenance_due', 'site', '{}', ${key})`);
     await run(sql`insert into notification_sweeps (workspace_id, module) values (${workspace}, 'site')`);
 
-    await apply(migration);
+    await applyMigration(handle, migration);
 
     expect(await run(sql`select module_id, level from member_module_access order by module_id`)).toEqual([
       { module_id: "maintenance", level: "write" },

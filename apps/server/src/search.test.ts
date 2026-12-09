@@ -5,6 +5,7 @@ import {
   documents,
   tasks,
   teams,
+  users,
   workflowStates,
   workspaces,
 } from "@knotworking/db";
@@ -351,9 +352,7 @@ describe("workspace search", () => {
   });
 
   it("is available to read and write API tokens, read-only", async () => {
-    const [ada_] = await ctx.handle.db.query.users.findMany({
-      where: (u, { eq: is }) => is(u.email, "ada@knotworking.dev"),
-    });
+    const [ada_] = await ctx.handle.db.select().from(users).where(eq(users.email, "ada@knotworking.dev"));
     const { token } = await createApiToken(ctx.handle.db, ada_!.id, { name: "search", scope: "read" });
     const res = await ctx.req(`${WS}/search?q=onboarding`, { headers: { authorization: `Bearer ${token}` } });
     expect(res.status).toBe(200);

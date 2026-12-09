@@ -1,26 +1,12 @@
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
-import { migrate } from "drizzle-orm/pglite/migrator";
 import { expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrateDb, migrationsFolder } from "./migrate";
+import { migrateDb } from "./migrate";
+import { createDbBeforeMigration } from "./migration-test-utils";
 import { retailSaleKeys, workspaces } from "./schema";
 
 it("upgrades an existing workspace through the retail migration and scopes line IDs by workspace and source", async () => {
-  const previous = await mkdtemp(join(tmpdir(), "knotworking-pre-retail-"));
-  const handle = createDb("memory://");
+  const handle = await createDbBeforeMigration("0149_retail");
   try {
-    await cp(migrationsFolder, previous, { recursive: true });
-    const journalPath = join(previous, "meta", "_journal.json");
-    const journal = JSON.parse(await readFile(journalPath, "utf8")) as { entries: { tag: string }[] };
-    const retail = journal.entries.findIndex((entry) => entry.tag.endsWith("_retail"));
-    expect(retail).toBeGreaterThan(0);
-    journal.entries = journal.entries.slice(0, retail);
-    await writeFile(journalPath, JSON.stringify(journal));
-
-    await migrate(handle.db as never, { migrationsFolder: previous });
     const [first, second] = await handle.db
       .insert(workspaces)
       .values([
@@ -44,6 +30,5 @@ it("upgrades an existing workspace through the retail migration and scopes line 
     expect(await handle.db.select().from(retailSaleKeys)).toEqual([{ ...key, workspaceId: second!.id }]);
   } finally {
     await handle.close();
-    await rm(previous, { recursive: true, force: true });
   }
 }, 120_000);

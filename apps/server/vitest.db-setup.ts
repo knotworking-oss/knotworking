@@ -6,11 +6,9 @@ import { migrationsFolder } from "@knotworking/db";
 import { dumpTestDbTemplate, testDbTemplateEnv } from "@knotworking/db/testing";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 
-// Vitest isolates modules between files. Share one migrated snapshot across those module
-// graphs, in a private directory that belongs to this run, so it is rebuilt from the current
-// migrations every run and cannot go stale. The file name records which migrations it holds.
-// Demo data is not in the snapshot: createTestDb seeds each database against the caller's
-// clock, so date-relative fixtures (and fake timers) behave exactly as before.
+// Share one migrated PGlite snapshot across Vitest workers in a private directory that belongs to
+// this run, so it is rebuilt from the current migrations every run and cannot go stale. Workers
+// reuse a small pool of warm PGlite instances and snapshot/restore demo seed data in-place.
 export default async function setup() {
   const directory = await mkdtemp(join(tmpdir(), "knotworking-test-db-"));
   const previous = process.env[testDbTemplateEnv];

@@ -13,6 +13,7 @@
 // Steps: node, lockfile, format, migrations, typecheck, test, audit, secrets.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { cpus, totalmem } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -43,13 +44,22 @@ const isWindows = process.platform === "win32";
 const gitleaksImage = "ghcr.io/gitleaks/gitleaks:v8.30.1";
 const gitleaksMinimum = [8, 25];
 
-// The PGlite migration suites are memory hungry, so vitest gets a larger Node heap. TypeScript 7's
-// tsc is a native binary and ignores NODE_OPTIONS; tsconfig.base.json limits it to one checker.
-// Keep turbo serial and vitest to two workers.
+// Size Vitest workers and Node heap for the host's RAM so constrained servers stay out of swap.
+// TypeScript 7's tsc is a native binary and ignores NODE_OPTIONS; each package's typecheck script
+// passes --checkers 1. Keep turbo serial so heavy packages never contend on RAM.
+const totalMemMiB = Math.floor(totalmem() / 1024 ** 2);
+const totalMemGiB = totalMemMiB / 1024;
+const defaultWorkers = Math.max(1, Math.min(4, Math.floor(totalMemGiB / 3), Math.max(1, cpus().length - 1)));
+const maxWorkers = Math.max(
+  1,
+  Number.parseInt(process.env.PREFLIGHT_MAX_WORKERS ?? "", 10) || defaultWorkers,
+);
+const defaultHeapMiB = Math.min(4096, Math.max(1536, Math.floor(totalMemMiB * 0.3)));
 const env = { ...process.env };
 if (!/max-old-space-size/.test(env.NODE_OPTIONS ?? "")) {
-  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --max-old-space-size=6144`.trim();
+  env.NODE_OPTIONS = `${env.NODE_OPTIONS ?? ""} --max-old-space-size=${defaultHeapMiB}`.trim();
 }
+const prettierCacheArgs = ["--cache", "--cache-location", join(root, "node_modules/.cache/prettier")];
 
 // With shell: true (needed to run pnpm.cmd on Windows) Node joins arguments unquoted.
 const quote = (arg) => (isWindows && /[\s&|<>^%"()]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg);
@@ -135,9 +145,17 @@ const steps = [
     id: "format",
     title: formatAll ? "Prettier (all files)" : `Prettier (${changed.length} changed files)`,
     run() {
-      if (formatAll) return run("pnpm", ["exec", "prettier", "--check", "."]).ok;
+      if (formatAll) return run("pnpm", ["exec", "prettier", "--check", ...prettierCacheArgs, "."]).ok;
       if (changed.length === 0) return "skipped";
-      return run("pnpm", ["exec", "prettier", "--check", "--ignore-unknown", "--", ...changed]).ok;
+      return run("pnpm", [
+        "exec",
+        "prettier",
+        "--check",
+        ...prettierCacheArgs,
+        "--ignore-unknown",
+        "--",
+        ...changed,
+      ]).ok;
     },
   },
   {
@@ -167,7 +185,7 @@ const steps = [
     title: "Tests (dependency security + vitest)",
     run() {
       if (!run("node", ["--test", "scripts/dependency-security.test.mjs"]).ok) return false;
-      return run("pnpm", ["turbo", "run", "test", ...turboArgs, "--", "--maxWorkers=2"]).ok;
+      return run("pnpm", ["turbo", "run", "test", ...turboArgs, "--", `--maxWorkers=${maxWorkers}`]).ok;
     },
   },
   {

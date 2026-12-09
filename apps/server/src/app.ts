@@ -2,6 +2,8 @@ import { DEFAULT_UPLOAD_MAX_BYTES, moduleIds, type ModuleId } from "@knotworking
 import type { Database } from "@knotworking/db";
 import { DrizzleQueryError } from "drizzle-orm";
 import { Hono } from "hono";
+import type { HonoBase } from "hono/hono-base";
+import type { MergeSchemaPath } from "hono/types";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { routePath } from "hono/route";
@@ -156,6 +158,83 @@ export interface AppOptions {
   xero?: XeroConnectionService;
   intakeEmailSecret?: string;
 }
+
+const publicRouteGroups = [
+  publicRoutes,
+  kioskPairRoutes,
+  attachmentLinkRoutes,
+  publicCustomerLinkRoutes,
+] as const;
+
+const meRouteGroups = [apiTokenRoutes, assistantKeyRoutes] as const;
+
+const workspaceRouteGroups = [
+  workspaceRoutes,
+  taskRoutes,
+  intakeRoutes,
+  riskRegisterRoutes,
+  bookingRoutes,
+  recruitmentRoutes,
+  roadmapRoutes,
+  cycleRoutes,
+  automationPipelineRoutes,
+  taskAutomationRoutes,
+  docRoutes,
+  timeRoutes,
+  structureRoutes,
+  accessRoutes,
+  tokenActionRoutes,
+  meetingRoutes,
+  assetRoutes,
+  routingRoutes,
+  notificationRoutes,
+  itemRoutes,
+  sopRoutes,
+  stockRoutes,
+  facilityRoutes,
+  retailWorkspaceRoutes,
+  customerRoutes,
+  invoicingRoutes,
+  expenseRoutes,
+  hseRoutes,
+  hseIncidentRoutes,
+  workforceRoutes,
+  accountingRoutes,
+  salesRoutes,
+  despatchRoutes,
+  despatchOperationRoutes,
+  demandRoutes,
+  productionRoutes,
+  haccpRoutes,
+  peopleRoutes,
+  trainingRoutes,
+  attendanceRoutes,
+  qualityRoutes,
+  authenticityRoutes,
+  incidentRoutes,
+  purchasingRoutes,
+  purchaseInvoiceRoutes,
+  purchaseCreditNoteRoutes,
+  costingRoutes,
+  siteRoutes,
+  checklistRoutes,
+  foodserviceRoutes,
+  labelRoutes,
+  specificationRoutes,
+  testingRoutes,
+  npdRoutes,
+  defenceRoutes,
+  governanceRoutes,
+  concernRoutes,
+  purchaseRequestRoutes,
+  clientServicesRoutes,
+  staffCustomerLinkRoutes,
+  crmRoutes,
+  contractRoutes,
+  fieldServiceRoutes,
+  assistantRoutes,
+  biRoutes,
+] as const;
 
 export function createApp({
   db,
@@ -349,100 +428,78 @@ export function createApp({
   // Module gate: inactive modules answer 404, modules the member can't use 403 (modules/routes.ts).
   app.use("/v1/workspaces/:slug/*", moduleGuard as never);
 
-  // Chained so the route types flow into `AppType` for the typed client.
-  const routes = app
-    // Liveness: the process answers. Touches nothing else, so it stays cheap.
-    .get("/health", (c) => c.json({ ok: true }))
-    // Readiness: the database answers `SELECT 1` in time. A failure says only `ok: false`.
-    .get("/health/ready", async (c) =>
-      (await databaseReady()) ? c.json({ ok: true }) : c.json({ ok: false }, 503),
-    )
-    .route("/v1/public", publicRoutes)
-    .route("/v1/public", publicIntakeRoutes(secret, intakeEmailSecret))
-    .route("/v1/public", publicServiceDeskRoutes(secret))
-    .route("/v1/public", kioskPairRoutes)
-    .route("/v1/public", attachmentLinkRoutes)
-    .route("/v1/public", publicCustomerLinkRoutes)
-    .route("/v1/kiosk", kioskRoutes)
-    .get("/v1/me", async (c) =>
-      c.json({ user: c.var.user, workspaces: await listMyWorkspaces(c.var.db, c.var.user.id) }),
-    )
-    .route("/v1/me", apiTokenRoutes)
-    .route("/v1/me", assistantKeyRoutes)
-    .route("/v1/workspaces/:slug", workspaceRoutes)
-    .route("/v1/workspaces/:slug", taskRoutes)
-    .route("/v1/workspaces/:slug", intakeRoutes)
-    .route("/v1/workspaces/:slug", riskRegisterRoutes)
-    .route("/v1/workspaces/:slug", serviceDeskRoutes(secret))
-    .route("/v1/workspaces/:slug", bookingRoutes)
-    .route("/v1/workspaces/:slug", recruitmentRoutes)
-    .route("/v1/workspaces/:slug", roadmapRoutes)
-    .route("/v1/workspaces/:slug", cycleRoutes)
-    .route("/v1/workspaces/:slug", automationPipelineRoutes)
-    .route("/v1/workspaces/:slug", taskAutomationRoutes)
-    .route("/v1/workspaces/:slug", docRoutes)
-    .route("/v1/workspaces/:slug", timeRoutes)
-    .route("/v1/workspaces/:slug", structureRoutes)
-    .route("/v1/workspaces/:slug", accessRoutes)
-    .route("/v1/workspaces/:slug", tokenActionRoutes)
-    .route("/v1/workspaces/:slug", meetingRoutes)
-    .route("/v1/workspaces/:slug", assetRoutes)
-    .route("/v1/workspaces/:slug", routingRoutes)
-    .route("/v1/workspaces/:slug", notificationRoutes)
-    .route("/v1/workspaces/:slug", itemRoutes)
-    .route("/v1/workspaces/:slug/recipes", recipeRoutes)
-    .route("/v1/workspaces/:slug/boms", recipeRoutes)
-    .route("/v1/workspaces/:slug", sopRoutes)
-    .route("/v1/workspaces/:slug", stockRoutes)
-    .route("/v1/workspaces/:slug", facilityRoutes)
-    .route("/v1/workspaces/:slug", retailWorkspaceRoutes)
-    .route("/v1/workspaces/:slug", customerRoutes)
-    .route("/v1/workspaces/:slug", invoicingRoutes)
-    .route("/v1/workspaces/:slug", expenseRoutes)
-    .route("/v1/workspaces/:slug", hseRoutes)
-    .route("/v1/workspaces/:slug", hseIncidentRoutes)
-    .route("/v1/workspaces/:slug", workforceRoutes)
-    .route("/v1/workspaces/:slug", accountingRoutes)
-    .route("/", xeroCallbackRoutes)
-    .route("/v1/workspaces/:slug", salesRoutes)
-    .route("/v1/workspaces/:slug", despatchRoutes)
-    .route("/v1/workspaces/:slug", despatchOperationRoutes)
-    .route("/v1/workspaces/:slug", demandRoutes)
-    .route("/v1/workspaces/:slug", productionRoutes)
-    .route("/v1/workspaces/:slug", haccpRoutes)
-    .route("/v1/workspaces/:slug", peopleRoutes)
-    .route("/v1/workspaces/:slug", trainingRoutes)
-    .route("/v1/workspaces/:slug", attendanceRoutes)
-    .route("/v1/workspaces/:slug", qualityRoutes)
-    .route("/v1/workspaces/:slug", authenticityRoutes)
-    .route("/v1/workspaces/:slug", incidentRoutes)
-    .route("/v1/workspaces/:slug", purchasingRoutes)
-    .route("/v1/workspaces/:slug", purchaseInvoiceRoutes)
-    .route("/v1/workspaces/:slug", purchaseCreditNoteRoutes)
-    .route("/v1/workspaces/:slug", costingRoutes)
-    .route("/v1/workspaces/:slug/maintenance", maintenanceRoutes)
-    .route("/v1/workspaces/:slug/site/maintenance", maintenanceRoutes)
-    .route("/v1/workspaces/:slug", siteRoutes)
-    .route("/v1/workspaces/:slug", checklistRoutes)
-    .route("/v1/workspaces/:slug", foodserviceRoutes)
-    .route("/v1/workspaces/:slug", labelRoutes)
-    .route("/v1/workspaces/:slug", specificationRoutes)
-    .route("/v1/workspaces/:slug", testingRoutes)
-    .route("/v1/workspaces/:slug", npdRoutes)
-    .route("/v1/workspaces/:slug", defenceRoutes)
-    .route("/v1/workspaces/:slug", governanceRoutes)
-    .route("/v1/workspaces/:slug", concernRoutes)
-    .route("/v1/workspaces/:slug", purchaseRequestRoutes)
-    .route("/v1/workspaces/:slug", clientServicesRoutes)
-    .route("/v1/workspaces/:slug", staffCustomerLinkRoutes)
-    .route("/v1/workspaces/:slug", crmRoutes)
-    .route("/v1/workspaces/:slug", contractRoutes)
-    .route("/v1/workspaces/:slug", fieldServiceRoutes)
-    .route("/v1/workspaces/:slug", assistantRoutes)
-    .route("/v1/workspaces/:slug", biRoutes)
-    .route("/v1/calendar", calendarConnectionRoutes);
+  // Mount routes imperatively so TypeScript does not instantiate 80+ nested Hono<E, S1 | ... | Sk>
+  // types sequentially. `AppType` below combines the exact same route schemas from the shared lists.
+  // Liveness: the process answers. Touches nothing else, so it stays cheap.
+  app.get("/health", (c) => c.json({ ok: true }));
+  // Readiness: the database answers `SELECT 1` in time. A failure says only `ok: false`.
+  app.get("/health/ready", async (c) =>
+    (await databaseReady()) ? c.json({ ok: true }) : c.json({ ok: false }, 503),
+  );
+  for (const group of publicRouteGroups) app.route("/v1/public", group);
+  app.route("/v1/public", publicIntakeRoutes(secret, intakeEmailSecret));
+  app.route("/v1/public", publicServiceDeskRoutes(secret));
+  app.route("/v1/kiosk", kioskRoutes);
+  app.get("/v1/me", async (c) =>
+    c.json({ user: c.var.user, workspaces: await listMyWorkspaces(c.var.db, c.var.user.id) }),
+  );
+  for (const group of meRouteGroups) app.route("/v1/me", group);
+  for (const group of workspaceRouteGroups) app.route("/v1/workspaces/:slug", group);
+  app.route("/v1/workspaces/:slug", serviceDeskRoutes(secret));
+  app.route("/v1/workspaces/:slug/recipes", recipeRoutes);
+  app.route("/v1/workspaces/:slug/boms", recipeRoutes);
+  app.route("/", xeroCallbackRoutes);
+  app.route("/v1/workspaces/:slug/maintenance", maintenanceRoutes);
+  app.route("/v1/workspaces/:slug/site/maintenance", maintenanceRoutes);
+  app.route("/v1/calendar", calendarConnectionRoutes);
 
-  return routes;
+  return app;
 }
 
-export type AppType = ReturnType<typeof createApp>;
+type RouteSchema<T> = T extends HonoBase<any, infer S, any, any> ? S : never;
+
+type InlineRoutesSchema =
+  | { "/health": { $get: { input: {}; output: { ok: boolean }; outputFormat: "json"; status: 200 } } }
+  | {
+      "/health/ready": {
+        $get:
+          | { input: {}; output: { ok: boolean }; outputFormat: "json"; status: 200 }
+          | { input: {}; output: { ok: boolean }; outputFormat: "json"; status: 503 };
+      };
+    }
+  | {
+      "/v1/me": {
+        $get: {
+          input: {};
+          output: {
+            user: AppEnv["Variables"]["user"];
+            workspaces: Awaited<ReturnType<typeof listMyWorkspaces>>;
+          };
+          outputFormat: "json";
+          status: 200;
+        };
+      };
+    };
+
+type WorkspaceRoutesSchema =
+  RouteSchema<(typeof workspaceRouteGroups)[number]> | RouteSchema<ReturnType<typeof serviceDeskRoutes>>;
+
+type PublicRoutesSchema =
+  | RouteSchema<(typeof publicRouteGroups)[number]>
+  | RouteSchema<ReturnType<typeof publicIntakeRoutes>>
+  | RouteSchema<ReturnType<typeof publicServiceDeskRoutes>>;
+
+type AppSchema =
+  | InlineRoutesSchema
+  | MergeSchemaPath<PublicRoutesSchema, "/v1/public">
+  | MergeSchemaPath<RouteSchema<typeof kioskRoutes>, "/v1/kiosk">
+  | MergeSchemaPath<RouteSchema<(typeof meRouteGroups)[number]>, "/v1/me">
+  | MergeSchemaPath<WorkspaceRoutesSchema, "/v1/workspaces/:slug">
+  | MergeSchemaPath<RouteSchema<typeof recipeRoutes>, "/v1/workspaces/:slug/recipes">
+  | MergeSchemaPath<RouteSchema<typeof recipeRoutes>, "/v1/workspaces/:slug/boms">
+  | MergeSchemaPath<RouteSchema<typeof xeroCallbackRoutes>, "/">
+  | MergeSchemaPath<RouteSchema<typeof maintenanceRoutes>, "/v1/workspaces/:slug/maintenance">
+  | MergeSchemaPath<RouteSchema<typeof maintenanceRoutes>, "/v1/workspaces/:slug/site/maintenance">
+  | MergeSchemaPath<RouteSchema<typeof calendarConnectionRoutes>, "/v1/calendar">;
+
+export type AppType = Hono<AppEnv, AppSchema>;

@@ -1,9 +1,7 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 import {
   TASK_SUMMARY_NULL_KEY,
   taskLabelSummary,
@@ -13,25 +11,8 @@ import {
 
 describe("planner window performance migration", () => {
   it("backfills task summary tables from existing data, keeps them exact via triggers, and survives cascade delete", async () => {
-    const handle = createDb("memory://");
+    const handle = await createDbBeforeMigration("0161_planner_window_perf");
     try {
-      const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-        entries: { tag: string }[];
-      };
-      const apply = async (tag: string) => {
-        await handle.db.transaction(async (tx) => {
-          for (const statement of readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8").split(
-            "--> statement-breakpoint",
-          )) {
-            if (statement.trim()) await tx.execute(sql.raw(statement));
-          }
-        });
-      };
-      for (const { tag } of journal.entries) {
-        if (tag === "0161_planner_window_perf") break;
-        await apply(tag);
-      }
-
       const [wsId, teamId, openState, doneState, projectId, milestoneId, labelId, tOpen, tDone, tDeleted] =
         Array.from({ length: 10 }, () => newId()) as [
           string,
@@ -84,14 +65,7 @@ describe("planner window performance migration", () => {
       `);
 
       // Apply 0161 in one transaction (LOCK TABLE needs a transaction).
-      await handle.db.transaction(async (tx) => {
-        for (const statement of readFileSync(
-          `${migrationsFolder}/0161_planner_window_perf.sql`,
-          "utf8",
-        ).split("--> statement-breakpoint")) {
-          if (statement.trim()) await tx.execute(sql.raw(statement));
-        }
-      });
+      await applyMigration(handle, "0161_planner_window_perf");
 
       const buckets = await handle.db
         .select()

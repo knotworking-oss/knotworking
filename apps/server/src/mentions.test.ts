@@ -7,6 +7,7 @@ import {
   syncChanges,
   tasks,
   teams,
+  users,
   workflowStates,
   workspaces,
 } from "@knotworking/db";
@@ -251,16 +252,18 @@ describe("mentions: validation, notifications and backlinks", () => {
     });
 
     it("ignores people who are not members of this workspace, and removed members", async () => {
-      const olive = (await ctx.handle.db.query.users.findFirst({
-        where: (u, { eq }) => eq(u.email, "outsider@other.test"),
-      }))!;
+      const [olive] = await ctx.handle.db
+        .select()
+        .from(users)
+        .where(eq(users.email, "outsider@other.test"))
+        .limit(1);
       const doc = await createDoc(
         "Strangers",
-        d.doc(d.p(mentionOf(olive.id, "Olive"), mentionOf(GHOST, "Nobody"))),
+        d.doc(d.p(mentionOf(olive!.id, "Olive"), mentionOf(GHOST, "Nobody"))),
       );
       expect(doc.id).toBeTruthy();
       const rows = await ctx.handle.db.select().from(notifications);
-      expect(rows.filter((r) => r.userId === olive.id)).toEqual([]);
+      expect(rows.filter((r) => r.userId === olive!.id)).toEqual([]);
       expect(rows.filter((r) => r.userId === GHOST)).toEqual([]);
     });
 

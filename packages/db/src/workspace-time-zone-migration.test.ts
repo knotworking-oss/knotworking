@@ -1,36 +1,13 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { sql as dsql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 
 const TAG = "0037_workspace_time_zone";
-const raw = (text: string) => dsql.raw(text);
-
-async function apply(handle: ReturnType<typeof createDb>, tag: string) {
-  const text = readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8");
-  for (const statement of text.split("--> statement-breakpoint")) {
-    if (statement.trim()) await handle.db.execute(raw(statement));
-  }
-}
-
-/** Every migration before 0037, in journal order. */
-async function dbBefore0037() {
-  const handle = createDb("memory://");
-  const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-    entries: { tag: string }[];
-  };
-  for (const { tag } of journal.entries) {
-    if (tag === TAG) break;
-    await apply(handle, tag);
-  }
-  return handle;
-}
 
 describe("0037 workspace time zone migration", () => {
   it("carries over valid zones in canonical spelling and drops fixed-offset ones", async () => {
-    const handle = await dbBefore0037();
+    const handle = await createDbBeforeMigration(TAG);
     try {
       const saved: Record<string, string | null> = {
         "America/New_York": "America/New_York",
@@ -60,7 +37,7 @@ describe("0037 workspace time zone migration", () => {
           VALUES (${id}, ${zone}, 0, 0, 12, 'csv', 12)`);
       }
 
-      await apply(handle, TAG);
+      await applyMigration(handle, TAG);
 
       for (const [zone, expected] of Object.entries(saved)) {
         const result = await handle.db.execute(

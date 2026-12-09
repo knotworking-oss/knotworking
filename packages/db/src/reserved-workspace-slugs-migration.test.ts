@@ -2,9 +2,10 @@ import { readFileSync } from "node:fs";
 import { newId, RESERVED_WORKSPACE_SLUGS } from "@knotworking/core";
 import { eq, sql as dsql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./client";
 import { migrationsFolder } from "./migrate";
+import { createDbBeforeMigration } from "./migration-test-utils";
 import { syncChanges, workspaces } from "./schema";
+import { createTestDb } from "./testing";
 
 const FILE = "0007_reserved_workspace_slugs.sql";
 const sql = readFileSync(`${migrationsFolder}/${FILE}`, "utf8");
@@ -22,20 +23,7 @@ const columnsBefore0007 = {
 };
 
 /** Applies every migration before 0007 (in journal order), so rows can be seeded under the old rules. */
-async function dbBefore0007() {
-  const handle = createDb("memory://");
-  const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-    entries: { tag: string }[];
-  };
-  for (const { tag } of journal.entries) {
-    if (tag === FILE.replace(".sql", "")) break;
-    const text = readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8");
-    for (const statement of text.split("--> statement-breakpoint")) {
-      if (statement.trim()) await handle.db.execute(raw(statement));
-    }
-  }
-  return handle;
-}
+const dbBefore0007 = () => createDbBeforeMigration(FILE.replace(".sql", ""));
 
 function inlineList(text: string): string[] {
   const body = text.split("-- reserved-slugs:begin")[1]?.split("-- reserved-slugs:end")[0];
@@ -67,10 +55,8 @@ describe("reserved-slug migrations", () => {
   });
 
   it("0022 renames a workspace called kiosk", async () => {
-    const handle = createDb("memory://");
+    const handle = await createTestDb();
     try {
-      const { migrateDb } = await import("./migrate");
-      await migrateDb(handle);
       const later = readFileSync(`${migrationsFolder}/0022_reserve_kiosk_slug.sql`, "utf8");
       const [ws] = await handle.db
         .insert(workspaces)

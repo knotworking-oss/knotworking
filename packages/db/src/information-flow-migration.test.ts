@@ -1,29 +1,13 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 import { notifications } from "./schema";
 
 describe("information-flow migration", () => {
   it("skips historical inbox email while new notifications enter the durable queue", async () => {
-    const handle = createDb("memory://");
+    const handle = await createDbBeforeMigration("0055_module_information_flow");
     try {
-      const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-        entries: { tag: string }[];
-      };
-      const apply = async (tag: string) => {
-        for (const statement of readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8").split(
-          "--> statement-breakpoint",
-        )) {
-          if (statement.trim()) await handle.db.execute(sql.raw(statement));
-        }
-      };
-      for (const { tag } of journal.entries) {
-        if (tag === "0055_module_information_flow") break;
-        await apply(tag);
-      }
       const userId = newId(),
         workspaceId = newId(),
         oldId = newId();
@@ -36,7 +20,7 @@ describe("information-flow migration", () => {
       await handle.db.execute(
         sql`insert into notifications (id, workspace_id, user_id, type, data) values (${oldId}, ${workspaceId}, ${userId}, 'task_assigned', '{}')`,
       );
-      await apply("0055_module_information_flow");
+      await applyMigration(handle, "0055_module_information_flow");
       const [historical] = await handle.db.select().from(notifications).where(eq(notifications.id, oldId));
       expect(historical?.emailState).toBe("skipped");
       const [fresh] = await handle.db

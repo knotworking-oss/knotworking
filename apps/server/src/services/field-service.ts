@@ -66,6 +66,7 @@ import {
   eq,
   exists,
   gt,
+  gte,
   inArray,
   isNull,
   lt,
@@ -556,7 +557,7 @@ export async function getJob(db: Executor, workspaceId: string, id: string, link
             .then((r) => r[0] ?? null)
         : null,
       links.checklists ? checklistOf(db, workspaceId, job) : null,
-      links.time && job.taskId ? timeOf(db, workspaceId, job.taskId) : null,
+      links.time && job.taskId ? timeOf(db, workspaceId, job.taskId, jobTimeSince(job)) : null,
       links.invoicing ? invoiceOf(db, workspaceId, job.id) : null,
       live ? overlapping(db, workspaceId, job, technicianIds) : [],
       job.siteId
@@ -651,7 +652,15 @@ async function checklistOf(db: Executor, workspaceId: string, job: Job) {
   };
 }
 
-async function timeOf(db: Executor, workspaceId: string, taskId: string) {
+/**
+ * A job raised from a ticket logs time on the ticket's own task, which may already carry time
+ * from before the job existed. Only time logged from the job's creation counts towards the job.
+ */
+function jobTimeSince(job: { taskId: string | null; ticketTaskId: string | null; createdAt: Date }) {
+  return job.taskId && job.taskId === job.ticketTaskId ? job.createdAt : null;
+}
+
+async function timeOf(db: Executor, workspaceId: string, taskId: string, since: Date | null) {
   const rows = await db
     .select({
       userId: timeEntries.userId,
@@ -664,6 +673,7 @@ async function timeOf(db: Executor, workspaceId: string, taskId: string) {
         eq(timeEntries.taskId, taskId),
         isNull(timeEntries.deletedAt),
         sql`${timeEntries.minutes} is not null`,
+        since ? gte(timeEntries.createdAt, since) : undefined,
       ),
     )
     .groupBy(timeEntries.userId);

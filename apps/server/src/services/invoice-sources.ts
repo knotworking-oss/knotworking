@@ -23,7 +23,7 @@ import {
   timeEntries,
   type Executor,
 } from "@knotworking/db";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
 
 export const invoiceConflict = (message: string) => new ApiError(409, "invoice_conflict", message);
@@ -502,6 +502,8 @@ export async function fieldJobInvoiceSource(
             eq(timeEntries.workspaceId, ws),
             eq(timeEntries.taskId, job.taskId),
             isNull(timeEntries.deletedAt),
+            // Same rule as jobTimeSince in field-service: a ticket's earlier time isn't the job's.
+            job.ticketTaskId === job.taskId ? gte(timeEntries.createdAt, job.createdAt) : undefined,
           ),
         )
     : [];

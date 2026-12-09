@@ -462,10 +462,14 @@ describe("Field service", () => {
       }),
       201,
     );
+    // Time logged on the ticket before the job existed isn't the job's.
+    await body(await req("POST", `/tasks/${task.id}/time-entries`, { minutes: 60 }), 201);
     const job = await newJob({ title: "Leak call-out", ticketTaskId: task.id });
     expect(await body(await req("GET", `/field-service/jobs/${job.id}`))).toMatchObject({
       ticket: { taskId: task.id, title: "Boiler leaking" },
     });
+    const timed = await body(await req("POST", `/field-service/jobs/${job.id}/time`, { minutes: 30 }), 201);
+    expect(timed.time).toMatchObject({ taskId: task.id, totalMinutes: 30 });
     const onTicket = await body(await req("GET", `/field-service/jobs?status=all&ticketTaskId=${task.id}`));
     expect(onTicket.jobs.map((j: { id: string }) => j.id)).toEqual([job.id]);
     // A task that isn't a ticket can't be linked.

@@ -72,6 +72,8 @@ Knotworking-specific meaning, added alongside the shadcn variables:
 
 `PrintPage`, `PrintHeading`, `PrintNotice`, `SignatureLine`, `DateRangeForm` (`print-page.tsx`), `AuditRecordList` and `ExportCsvButton` are the print and export pieces: an A4 sheet that previews on screen and prints without the app's chrome (rules in `globals.css`, `.print-sheet` sets its own black-on-white variables), and CSV built in the browser. See [Printing and exports](modules.md#printing-and-exports). They are shown on `/design`.
 
+The web app's two-factor pieces (`apps/web/src/components/two-factor.tsx`: `TotpEnrollment`, `BackupCodesList`, `TwoFactorChallengeForm`, `PasswordConfirmDialog`) are presentational, take their actions as props and are shown on `/design`.
+
 The web app's `GanttChart` (`apps/web/src/components/gantt-chart.tsx`, the project Timeline view) builds on these: bars use the status colours as fills (`bg-status-*`), overdue and violated dependencies use `destructive`, and the project range and today line use `primary`. It is shown on `/design`.
 
 ## Guidelines

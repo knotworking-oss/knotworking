@@ -43,6 +43,10 @@ BASE=http://localhost:3000          # your APP_URL (the web app proxies /api/* t
 curl -s -c jar.txt -X POST "$BASE/api/auth/sign-in/email" \
   -H "Content-Type: application/json" -H "Origin: $BASE" \
   -d '{"email":"ada@knotworking.dev","password":"knotworking-demo"}'    # the demo login
+# With two-factor sign-in on, that answers {"twoFactorRedirect":true} and sets a challenge cookie
+# instead of a session: send a code from your authenticator app to finish signing in.
+# curl -s -b jar.txt -c jar.txt -X POST "$BASE/api/auth/two-factor/verify-totp" \
+#   -H "Content-Type: application/json" -H "Origin: $BASE" -d '{"code":"123456"}'
 
 # Create a token. scope is "read" or "write"; expiresInDays is optional (1-365).
 curl -s -b jar.txt -X POST "$BASE/api/v1/me/api-tokens" \
@@ -50,6 +54,8 @@ curl -s -b jar.txt -X POST "$BASE/api/v1/me/api-tokens" \
   -d '{"name":"Claude Code","scope":"write","expiresInDays":90}'
 # → {"token":"knw_…","apiToken":{"id":"…","scope":"write","prefix":"knw_ku9d",…}}
 ```
+
+A workspace that requires two-factor sign-in refuses to mint tokens for a password account that hasn't set it up (`403 two_factor_required`); tokens made earlier keep working, and the MCP server itself is unaffected because it only ever uses tokens.
 
 The `token` value is shown **once**; only its hash is stored. Keep it like a password (the web page keeps it in memory only: never in a URL, in local storage or in server-rendered HTML). `GET /api/v1/me/api-tokens` lists your tokens (prefix, scope, last used) and `DELETE /api/v1/me/api-tokens/:id` revokes one. In development you can also call the API directly: `http://127.0.0.1:4000/api/auth/sign-in/email` and `http://127.0.0.1:4000/v1/me/api-tokens`.
 

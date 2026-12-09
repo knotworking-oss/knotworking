@@ -364,6 +364,11 @@ export const workspaceSettingsSchema = z.object({
   /** Month the financial year starts in, 1 (January) to 12 (`DEFAULT_FINANCIAL_YEAR_START_MONTH`). */
   financialYearStartMonth: financialYearStartMonthSchema,
   closedTaskWindowDays: closedTaskWindowDaysSchema,
+  /**
+   * Members who sign in with a password must turn on two-factor sign-in before they can use the
+   * workspace. Turning it on needs the person doing it to have two-factor sign-in on.
+   */
+  requireTwoFactor: z.boolean(),
 });
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
 

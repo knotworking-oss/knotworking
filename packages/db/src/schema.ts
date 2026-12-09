@@ -58,6 +58,11 @@ export const users = pgTable(
     name: text("name").notNull(),
     avatarUrl: text("avatar_url"),
     timezone: text("timezone"),
+    /**
+     * Two-factor sign-in is on (Better Auth `twoFactor` plugin): a password sign-in must also pass
+     * an authenticator code or a backup code. The secret and codes are in `two_factors`.
+     */
+    twoFactorEnabled: boolean("two_factor_enabled").notNull().default(false),
     ...timestamps(),
   },
   (t) => [uniqueIndex("users_email_key").on(t.email)],
@@ -87,6 +92,11 @@ export const workspaces = pgTable(
       .default(DEFAULT_CLOSED_TASK_WINDOW_DAYS),
     /** Null inherits the installation's enabled modules. An empty array enables only the platform. */
     enabledModules: text("enabled_modules").array().$type<ModuleId[]>(),
+    /**
+     * Members who sign in with a password must have two-factor sign-in on before they can use this
+     * workspace (API tokens and OAuth-only accounts are exempt). Owners and admins set it.
+     */
+    requireTwoFactor: boolean("require_two_factor").notNull().default(false),
     ...timestamps(),
   },
   (t) => [
@@ -204,6 +214,29 @@ export const verifications = pgTable(
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
   (t) => [index("verifications_identifier_idx").on(t.identifier)],
+);
+
+/**
+ * A member's authenticator (TOTP) secret and backup codes (Better Auth `twoFactor` plugin). Both are
+ * encrypted with BETTER_AUTH_SECRET; a used backup code is removed. `verified` stays false until the
+ * first code from the authenticator app is accepted. Failed sign-in codes are counted per account and
+ * lock it for a while (`failed_verification_count`, `locked_until`).
+ */
+export const twoFactors = pgTable(
+  "two_factors",
+  {
+    id: pk(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    secret: text("secret").notNull(),
+    backupCodes: text("backup_codes").notNull(),
+    verified: boolean("verified").notNull().default(true),
+    failedVerificationCount: integer("failed_verification_count").notNull().default(0),
+    lockedUntil: ts("locked_until"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("two_factors_user_key").on(t.userId)],
 );
 
 /**

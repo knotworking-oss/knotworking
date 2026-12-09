@@ -44,3 +44,9 @@ it("hides the Labels settings link when Tasks is unavailable", () => {
   openMenu();
   expect(screen.queryByRole("menuitem", { name: "Labels" })).toBeNull();
 });
+
+it("links to the account's security settings, outside the workspace", () => {
+  openMenu();
+  const link = screen.getByText("Security").closest("a");
+  expect(link?.getAttribute("href")).toBe("/settings/security?from=demo");
+});

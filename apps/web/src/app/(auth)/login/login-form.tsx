@@ -35,15 +35,24 @@ export function LoginForm({
     const form = new FormData(e.currentTarget);
     setPending(true);
     setError(null);
-    const { error } = await authClient.signIn.email({
+    const { data, error } = await authClient.signIn.email({
       email: String(form.get("email")),
       password: String(form.get("password")),
     });
     if (error) {
       setPending(false);
       setError(
-        error.status === 401 ? "Incorrect email or password." : (error.message ?? "Couldn't sign in."),
+        error.status === 401
+          ? "Incorrect email or password."
+          : error.status === 429
+            ? "Too many attempts. Wait a minute and try again."
+            : (error.message ?? "Couldn't sign in."),
       );
+      return;
+    }
+    // Two-factor sign-in is on: the password was right, the second step comes next.
+    if (data && "twoFactorRedirect" in data && data.twoFactorRedirect) {
+      router.push("/login/two-factor");
       return;
     }
     router.replace("/");

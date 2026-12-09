@@ -51,7 +51,16 @@ import {
   TableRow,
 } from "@knotworking/ui/components/table";
 import { UserAvatar } from "@knotworking/ui/components/user-avatar";
-import { KeyRound, MoreHorizontal, Network, UserMinus, UserPlus, UserRoundCheck } from "lucide-react";
+import {
+  KeyRound,
+  MoreHorizontal,
+  Network,
+  ShieldCheck,
+  ShieldOff,
+  UserMinus,
+  UserPlus,
+  UserRoundCheck,
+} from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -95,6 +104,7 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
   } | null>(null);
   const [confirm, setConfirm] = useState<Member | null>(null);
   const [placing, setPlacing] = useState<Member | null>(null);
+  const [resetting, setResetting] = useState<Member | null>(null);
   const api = () => browserApi().v1.workspaces[":slug"];
   const roles: WorkspaceRole[] = isOwner
     ? ["owner", "admin", "member", "guest"]
@@ -123,6 +133,24 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
       () => unwrap(api().members[":userId"].reactivate.$post({ param: { slug, userId: m.userId } })),
       `${m.name} can sign in again`,
     );
+
+  async function resetTwoFactor(m: Member) {
+    try {
+      const res = await unwrap(
+        api().members[":userId"]["two-factor"].reset.$post({ param: { slug, userId: m.userId } }),
+      );
+      if (res.mailError) toast.warning(`Two-factor authentication is off for ${m.name}. ${res.mailError}`);
+      else
+        toast.success(
+          res.emailed
+            ? `Two-factor authentication is off for ${m.name}. We emailed them.`
+            : `Two-factor authentication is off for ${m.name}. Let them know: email isn't configured.`,
+        );
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    }
+  }
 
   async function resetLink(m: Member) {
     try {
@@ -191,13 +219,20 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
                     </div>
                   </TableCell>
                   <TableCell>
-                    {m.deactivatedAt ? (
-                      <Badge variant="outline">Deactivated</Badge>
-                    ) : (
-                      <Badge variant={m.role === "owner" || m.role === "admin" ? "default" : "secondary"}>
-                        {roleLabels[m.role]}
-                      </Badge>
-                    )}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {m.deactivatedAt ? (
+                        <Badge variant="outline">Deactivated</Badge>
+                      ) : (
+                        <Badge variant={m.role === "owner" || m.role === "admin" ? "default" : "secondary"}>
+                          {roleLabels[m.role]}
+                        </Badge>
+                      )}
+                      {m.twoFactorEnabled && (
+                        <Badge variant="outline" title="Two-factor authentication is on">
+                          <ShieldCheck /> 2FA
+                        </Badge>
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell className="text-muted-foreground">{relativeTime(m.lastActiveAt)}</TableCell>
                   {canManage && (
@@ -242,6 +277,12 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
                                     <KeyRound /> Password reset link
                                   </DropdownMenuItem>
                                 )}
+                                {m.twoFactorEnabled &&
+                                  (isOwner || m.role === "member" || m.role === "guest") && (
+                                    <DropdownMenuItem onClick={() => setResetting(m)}>
+                                      <ShieldOff /> Reset two-factor
+                                    </DropdownMenuItem>
+                                  )}
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem variant="destructive" onClick={() => setConfirm(m)}>
                                   <UserMinus /> Deactivate
@@ -394,6 +435,34 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
             <DialogClose asChild>
               <Button>Done</Button>
             </DialogClose>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={resetting !== null} onOpenChange={(o) => !o && setResetting(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Reset two-factor authentication for {resetting?.name}?</DialogTitle>
+            <DialogDescription>
+              Only do this when they have lost their authenticator app and their backup codes. Their password
+              will sign them in without a second step until they set it up again, and we&apos;ll email them to
+              say you did this.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <DialogClose asChild>
+              <Button variant="outline">Cancel</Button>
+            </DialogClose>
+            <Button
+              variant="destructive"
+              onClick={() => {
+                const m = resetting!;
+                setResetting(null);
+                void resetTwoFactor(m);
+              }}
+            >
+              Reset two-factor
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

@@ -22,6 +22,8 @@ import {
   SelectValue,
 } from "@knotworking/ui/components/select";
 import { Spinner } from "@knotworking/ui/components/spinner";
+import { Switch } from "@knotworking/ui/components/switch";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState, type FormEvent } from "react";
 import { toast } from "sonner";
@@ -93,6 +95,88 @@ export function ClosedTaskWindowForm({
         </Field>
       </Card>
     </form>
+  );
+}
+
+/**
+ * "Require two-factor authentication for members". Owners and admins switch it; switching it on needs
+ * the viewer's own two-factor sign-in to be on, so nobody locks themselves out (the API refuses it
+ * otherwise). Members who sign in with Google, Microsoft or GitHub only are not asked.
+ */
+export function TwoFactorRequirementForm({
+  slug,
+  required,
+  canManage,
+  viewerHasTwoFactor,
+}: {
+  slug: string;
+  required: boolean;
+  canManage: boolean;
+  viewerHasTwoFactor: boolean;
+}) {
+  const router = useRouter();
+  const [value, setValue] = useState(required);
+  const [saving, setSaving] = useState(false);
+  const blocked = !value && !viewerHasTwoFactor;
+
+  async function toggle(next: boolean) {
+    setSaving(true);
+    try {
+      await unwrap(
+        browserApi().v1.workspaces[":slug"].settings.$patch({
+          param: { slug },
+          json: { requireTwoFactor: next },
+        }),
+      );
+      setValue(next);
+      toast.success(
+        next ? "Two-factor authentication is now required" : "Two-factor authentication is optional",
+      );
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <section className="mx-auto flex max-w-2xl flex-col gap-3 p-6">
+      <h3 className="font-medium">Security</h3>
+      <Card className="px-4">
+        <div className="flex items-start gap-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <label htmlFor="require-two-factor" className="text-sm font-medium">
+              Require two-factor authentication for members
+            </label>
+            <p className="text-sm text-muted-foreground">
+              Members who sign in with a password must set up an authenticator app before they can use this
+              workspace. Sign-ins through Google, Microsoft or GitHub rely on that provider&apos;s own
+              verification. API tokens keep working.
+            </p>
+            {canManage && blocked && (
+              <p className="text-sm">
+                Turn on two-factor authentication in{" "}
+                <Link
+                  href={`/settings/security?from=${encodeURIComponent(slug)}`}
+                  className="underline underline-offset-4"
+                >
+                  your security settings
+                </Link>{" "}
+                first.
+              </p>
+            )}
+          </div>
+          <Switch
+            id="require-two-factor"
+            checked={value}
+            disabled={!canManage || saving || blocked}
+            onCheckedChange={toggle}
+            className="mt-0.5"
+          />
+        </div>
+      </Card>
+    </section>
   );
 }
 

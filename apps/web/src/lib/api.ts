@@ -60,11 +60,22 @@ async function load<T>(request: (api: Awaited<ReturnType<typeof client>>) => Pro
     return await request(api);
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) redirect("/login");
+    // The workspace requires two-factor sign-in and this account hasn't set it up yet.
+    if (err instanceof ApiError && err.code === "two_factor_required") redirect(securityPath(err.details));
     if (err instanceof ApiError && err.status === 404) notFound();
     // A module the viewer can't use looks like a page that doesn't exist.
     if (err instanceof ApiError && err.code === "module_forbidden") notFound();
     throw err;
   }
+}
+
+/** The account security page, remembering the workspace that sent the person there. */
+export function securityPath(details: unknown) {
+  const workspace =
+    details && typeof details === "object" && "workspace" in details && typeof details.workspace === "string"
+      ? details.workspace
+      : undefined;
+  return workspace ? `/settings/security?from=${encodeURIComponent(workspace)}` : "/settings/security";
 }
 
 const ws = (api: Awaited<ReturnType<typeof client>>) => api.v1.workspaces[":slug"];

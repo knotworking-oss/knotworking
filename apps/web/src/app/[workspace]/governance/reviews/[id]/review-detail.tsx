@@ -5,6 +5,8 @@ import {
   governanceAgendaTopics,
   governanceObjectiveRagLabels,
   newId,
+  projectHealthLabels,
+  projectStatusLabels,
   type GovernanceAgendaKey,
 } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
@@ -52,10 +54,20 @@ function evidenceFor(key: GovernanceAgendaKey, e: Evidence): string[] | string {
       return [
         `${plural(e.objectives.open, "open objective")}: ${e.objectives.atRisk} at risk, ${e.objectives.offTrack} off track, ${e.objectives.overdue} overdue`,
         `${e.objectives.achievedInPeriod} achieved and ${e.objectives.missedInPeriod} missed in the period`,
-        ...e.objectives.list.map(
-          (o) =>
-            `${o.title}: ${o.rag ? governanceObjectiveRagLabels[o.rag] : "no progress reported"}${o.value ? ` (${o.value})` : ""}`,
-        ),
+        ...e.objectives.list.flatMap((o) => [
+          `${o.title}: ${o.rag ? governanceObjectiveRagLabels[o.rag] : "no progress reported"}${o.value ? ` (${o.value})` : ""}${
+            o.derivedProgress?.percent != null ? `; ${o.derivedProgress.percent}% from linked projects` : ""
+          }`,
+          // Linked projects (Tasks readers): status, health and task completion.
+          ...(o.projects ?? []).map(
+            (p) =>
+              `  Project ${p.name}: ${projectStatusLabels[p.status].toLowerCase()}${
+                p.health ? `, ${projectHealthLabels[p.health].toLowerCase()}` : ""
+              }, ${p.progress.completed} of ${p.progress.total} tasks done${
+                p.lastUpdateOn ? `, last update ${formatUkDate(p.lastUpdateOn)}` : ""
+              }`,
+          ),
+        ]),
       ];
     case "culture":
       return [

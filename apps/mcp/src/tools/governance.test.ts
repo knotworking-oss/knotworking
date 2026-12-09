@@ -46,6 +46,43 @@ describe("governance tools", () => {
     expect(done.data.state).toBe("done");
   });
 
+  it("links goals to projects, lists them with their progress and unlinks them", async () => {
+    const { call, fake } = await session();
+    await call("save_governance_objective", {
+      workspace: "acme",
+      title: "Launch the allergen portal",
+      category: "quality",
+      progress_mode: "linked_projects",
+    });
+    const linked = await call("link_objective", {
+      workspace: "acme",
+      objective: "Launch the allergen portal",
+      project: "Launch",
+    });
+    expect(linked.data).toMatchObject({ target: "project" });
+    expect(fake.governanceModule.links).toHaveLength(1);
+    const listed = await call("list_goals", { workspace: "acme", project: "Launch" });
+    expect(listed.data.goals).toEqual([
+      expect.objectContaining({
+        title: "Launch the allergen portal",
+        progressMode: "linked_projects",
+        links: [expect.objectContaining({ name: "Launch", progress: { total: 4, completed: 1 } })],
+      }),
+    ]);
+    const twice = await call("link_objective", {
+      workspace: "acme",
+      objective: "Launch the allergen portal",
+      project: "Launch",
+    });
+    expect(twice.isError).toBe(true);
+    await call("unlink_objective", {
+      workspace: "acme",
+      objective: "Launch the allergen portal",
+      project: "Launch",
+    });
+    expect(fake.governanceModule.links).toHaveLength(0);
+  });
+
   it("prepares a management review with decisions; signing is a person's", async () => {
     const { call, fake } = await session();
     const r = await call("save_management_review", {

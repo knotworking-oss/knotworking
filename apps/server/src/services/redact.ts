@@ -157,6 +157,11 @@ export function filterChangesByModule(modules: ModuleAccessMap, changes: SyncCha
   const can = (id: "tasks" | "docs" | "time" | "calendar") => hasModuleLevel(modules[id], "read");
   return changes.filter((change) => {
     if (change.entity === "roadmap_goal" && !hasModuleLevel(modules.governance, "read")) return false;
+    // A goal link shows to readers of both sides (Governance, its owner, is checked below).
+    if (change.entity === "governance_objective_link" && change.data) {
+      if (change.data.projectId && !can("tasks")) return false;
+      if (change.data.initiativeId && !hasModuleLevel(modules.roadmap, "read")) return false;
+    }
     if (change.entity === "hse_permit" && !hasModuleLevel(modules.assets, "read")) return false;
     if (change.entity === "quality_recall_test" && !hasModuleLevel(modules.stock, "read")) return false;
     if (

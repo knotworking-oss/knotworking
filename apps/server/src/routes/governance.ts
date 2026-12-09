@@ -21,6 +21,8 @@ import {
   governanceRequirementUpdateSchema,
   governanceReviewCreateSchema,
   governanceReviewUpdateSchema,
+  objectiveLinkQuerySchema,
+  objectiveLinkSchema,
   type ModuleId,
 } from "@knotworking/core";
 import { Hono, type Context } from "hono";
@@ -28,12 +30,13 @@ import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
 import { notFound } from "../errors";
 import { forbidTokens } from "../middleware/auth";
-import { canRead, requireModuleLevel } from "../middleware/modules";
+import { assertModule, canRead, requireModuleLevel } from "../middleware/modules";
 import {
   createCulture,
   createObjective,
   createRequirement,
   createReview,
+  getObjective,
   getReview,
   governanceOverview,
   listConcerns,
@@ -74,6 +77,7 @@ import {
   listGapSnapshots,
   takeGapSnapshot,
 } from "../services/governance-snapshots";
+import { linkObjective, listObjectiveLinks, unlinkObjective } from "../services/objective-links";
 import { workspaceToday } from "../services/time-zone";
 import { ledgerInput } from "../middleware/ledger-command";
 import { validate } from "../validate";
@@ -83,6 +87,12 @@ const today = (c: Context<WorkspaceEnv>) => workspaceToday(c.var.db, c.var.works
 const readable = (c: Context<WorkspaceEnv>) => (m: ModuleId) => canRead(c, m);
 /** Evidence checks run only over modules that are on and that the reader can read. */
 const evidenceAccess = (c: Context<WorkspaceEnv>) => ({ active: c.var.activeModules, readable: readable(c) });
+/** Goal links show only with the other side readable: Tasks for projects, Roadmap for initiatives. */
+const linkAccess = (c: Context<WorkspaceEnv>) => ({
+  tasks: canRead(c, "tasks"),
+  roadmap: canRead(c, "roadmap"),
+});
+const linkParam = idParam.extend({ linkId: z.uuid() });
 const canManage = (c: Context<WorkspaceEnv>) => c.var.workspace.modules.governance === "manage";
 
 /**
@@ -341,8 +351,47 @@ export const governanceRoutes = new Hono<WorkspaceEnv>()
   })
   // Objectives.
   .get("/governance/objectives", async (c) =>
-    c.json(await listObjectives(c.var.db, c.var.workspace.id, await today(c))),
+    c.json(await listObjectives(c.var.db, c.var.workspace.id, await today(c), canRead(c, "tasks"))),
   )
+  .get("/governance/objectives/:id", validate("param", idParam), async (c) =>
+    c.json(
+      await getObjective(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("param").id,
+        await today(c),
+        linkAccess(c),
+      ),
+    ),
+  )
+  // Goal links (many to many): objectives and the projects (Tasks) and initiatives (Roadmap) that
+  // deliver them. Linking needs `write` here and read access to the linked record's module.
+  .get("/governance/objective-links", validate("query", objectiveLinkQuerySchema), async (c) =>
+    c.json({
+      links: await listObjectiveLinks(c.var.db, c.var.workspace.id, linkAccess(c), c.req.valid("query")),
+    }),
+  )
+  .post(
+    "/governance/objectives/:id/links",
+    validate("param", idParam),
+    validate("json", objectiveLinkSchema),
+    async (c) => {
+      const input = c.req.valid("json");
+      assertModule(c, input.target === "project" ? "tasks" : "roadmap", "read");
+      return c.json(
+        await linkObjective(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id, input),
+        201,
+      );
+    },
+  )
+  .delete("/governance/objectives/:id/links/:linkId", validate("param", linkParam), async (c) => {
+    const { id, linkId } = c.req.valid("param");
+    return c.json(
+      await unlinkObjective(c.var.db, c.var.workspace.id, c.var.user.id, id, linkId, (target) =>
+        assertModule(c, target === "project" ? "tasks" : "roadmap", "read"),
+      ),
+    );
+  })
   .post("/governance/objectives", validate("json", governanceObjectiveCreateSchema), async (c) =>
     c.json(
       await createObjective(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), await today(c)),

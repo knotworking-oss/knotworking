@@ -601,5 +601,6 @@ export * from "./schema/bookings";
 export * from "./schema/field-service";
 export * from "./schema/recruitment";
 export * from "./schema/roadmap";
+export * from "./schema/objective-links";
 export * from "./schema/foodservice";
 export * from "./schema/retail";

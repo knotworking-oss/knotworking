@@ -41,6 +41,7 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { defenceOverview } from "./defence";
+import { derivedObjectiveProgress, listObjectiveLinks } from "./objective-links";
 import { createTask } from "./tasks";
 
 /**
@@ -104,14 +105,41 @@ async function findObjective(db: Executor, workspaceId: string, id: string) {
   return row;
 }
 
-const objectiveView = (o: ObjectiveRow, names: Map<string, string>, today: string) => ({
+type DerivedProgress =
+  Awaited<ReturnType<typeof derivedObjectiveProgress>> extends Map<string, infer P> ? P : never;
+
+const objectiveView = (
+  o: ObjectiveRow,
+  names: Map<string, string>,
+  today: string,
+  /** In `linked_projects` mode, for Tasks readers: progress from the linked projects (not stored). */
+  derivedProgress: DerivedProgress | null = null,
+) => ({
   ...strip(o),
   ownerName: o.ownerUserId ? (names.get(o.ownerUserId) ?? null) : null,
   dueStatus: o.status === "open" ? governanceDueStatus(o.dueOn, today) : ("ok" as const),
   latest: o.progress.at(-1) ?? null,
+  derivedProgress: o.progressMode === "linked_projects" ? derivedProgress : null,
 });
 
-export async function listObjectives(db: Executor, workspaceId: string, today: string) {
+/** Derived progress for the `linked_projects` objectives among `rows`, when the reader can read Tasks. */
+async function derivedFor(db: Executor, workspaceId: string, rows: ObjectiveRow[], tasksReadable: boolean) {
+  const ids = rows.filter((o) => o.progressMode === "linked_projects").map((o) => o.id);
+  return tasksReadable && ids.length
+    ? derivedObjectiveProgress(db, workspaceId, ids)
+    : new Map<string, DerivedProgress>();
+}
+
+/**
+ * Objectives, open first. `tasksReadable` adds progress derived from linked projects to objectives
+ * in that mode; without it, `derivedProgress` stays null (the reader can't see the projects).
+ */
+export async function listObjectives(
+  db: Executor,
+  workspaceId: string,
+  today: string,
+  tasksReadable = false,
+) {
   const rows = await db
     .select()
     .from(governanceObjectives)
@@ -124,7 +152,28 @@ export async function listObjectives(db: Executor, workspaceId: string, today: s
     db,
     rows.map((r) => r.ownerUserId),
   );
-  return { objectives: rows.map((o) => objectiveView(o, names, today)) };
+  const derived = await derivedFor(db, workspaceId, rows, tasksReadable);
+  return { objectives: rows.map((o) => objectiveView(o, names, today, derived.get(o.id) ?? null)) };
+}
+
+/**
+ * One objective with its goal links the reader may see (projects for Tasks readers, initiatives for
+ * Roadmap readers), each with live progress, health and the latest project update.
+ */
+export async function getObjective(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  today: string,
+  access: { tasks: boolean; roadmap: boolean },
+) {
+  const row = await findObjective(db, workspaceId, id);
+  const [names, derived, links] = await Promise.all([
+    userNames(db, [row.ownerUserId]),
+    derivedFor(db, workspaceId, [row], access.tasks),
+    listObjectiveLinks(db, workspaceId, access, { objectiveId: id }),
+  ]);
+  return { objective: objectiveView(row, names, today, derived.get(id) ?? null), links };
 }
 
 export async function createObjective(
@@ -148,6 +197,7 @@ export async function createObjective(
         target: input.target ?? null,
         ownerUserId: input.ownerUserId ?? null,
         dueOn: input.dueOn ?? null,
+        progressMode: input.progressMode ?? "manual",
         createdBy: actorId,
       })
       .returning();
@@ -815,8 +865,12 @@ export async function assembleEvidence(
       })()
     : unavailable("Food defence");
 
-  // Governance's own records (the reader has Governance).
-  const { objectives } = await listObjectives(db, workspaceId, today);
+  // Governance's own records (the reader has Governance), with linked project status for Tasks readers.
+  const tasksReadable = readable("tasks");
+  const { objectives } = await listObjectives(db, workspaceId, today, tasksReadable);
+  const projectLinks = tasksReadable
+    ? await listObjectiveLinks(db, workspaceId, { tasks: true, roadmap: false })
+    : [];
   const { activities } = await listCulture(db, workspaceId, today);
   const inPeriod = (d: string | null) => !!d && d >= from && d <= to;
   const concernCounts = await db
@@ -918,6 +972,18 @@ export async function assembleEvidence(
           rag: o.latest?.rag ?? null,
           value: o.latest?.value ?? null,
           dueOn: o.dueOn,
+          derivedProgress: o.derivedProgress,
+          projects: projectLinks
+            .filter((link) => link.objectiveId === o.id && link.project)
+            .map(({ project }) => ({
+              id: project!.id,
+              name: project!.name,
+              status: project!.status,
+              health: project!.health,
+              targetDate: project!.targetDate,
+              progress: project!.progress,
+              lastUpdateOn: project!.latestUpdate?.createdAt.toISOString().slice(0, 10) ?? null,
+            })),
         })),
     },
     culture: {
@@ -974,6 +1040,15 @@ export function evidenceForReader(
     previousActions: readable("tasks")
       ? evidence.previousActions
       : evidence.previousActions.map((a) => ({ ...a, state: "unknown" as const })),
+    // Linked projects are Tasks records; snapshots signed before goal links have none.
+    objectives: {
+      ...evidence.objectives,
+      list: evidence.objectives.list.map((o) =>
+        readable("tasks")
+          ? { ...o, projects: o.projects ?? [], derivedProgress: o.derivedProgress ?? null }
+          : { ...o, projects: [], derivedProgress: null },
+      ),
+    },
     complaints: quality ? evidence.complaints : unavailable("Quality"),
     nonconformances: quality ? evidence.nonconformances : unavailable("Quality"),
     audits: quality ? evidence.audits : unavailable("Quality"),

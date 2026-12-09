@@ -1,22 +1,19 @@
-import { projectStatuses, type InitiativeInput, type RoadmapGoalTarget } from "@knotworking/core";
+import { projectStatuses, type InitiativeInput } from "@knotworking/core";
 import {
-  governanceObjectives,
   initiativeProjects,
   initiatives,
   lockWorkspaceLog,
   projects,
   projectTeams,
   recordChanges,
-  tasks,
   teams,
-  workflowStates,
   workspaceMembers,
-  roadmapGoals,
   type Database,
   type Executor,
 } from "@knotworking/db";
-import { and, asc, count, eq, inArray, isNull, ne } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull } from "drizzle-orm";
 import { badRequest, notFound } from "../errors";
+import { listObjectiveLinks, projectTaskCounts, removeInitiativeLinks } from "./objective-links";
 import { listProjectMilestones } from "./project-milestones";
 
 export async function listInitiatives(db: Executor, workspaceId: string) {
@@ -80,21 +77,14 @@ export async function changeInitiative(
         .returning({ id: initiatives.id });
       await tx.update(initiatives).set({ deletedAt: new Date() }).where(eq(initiatives.id, id));
       await tx.delete(initiativeProjects).where(eq(initiativeProjects.initiativeId, id));
-      await tx
-        .delete(roadmapGoals)
-        .where(
-          and(
-            eq(roadmapGoals.workspaceId, workspaceId),
-            eq(roadmapGoals.target, "initiative"),
-            eq(roadmapGoals.targetId, id),
-          ),
-        );
+      const unlinked = await removeInitiativeLinks(tx, workspaceId, id);
       const childIds = new Set(children.map((row) => row.id));
       const detached = children.length
         ? (await listInitiatives(tx, workspaceId)).filter((row) => childIds.has(row.id))
         : [];
       await recordChanges(tx, workspaceId, actorId, [
         { entity: "initiative", entityId: id, action: "delete" },
+        ...unlinked,
         ...detached.map((row) => ({
           entity: "initiative" as const,
           entityId: row.id,
@@ -156,107 +146,25 @@ export async function changeInitiative(
   });
 }
 
+/**
+ * Governance objective links of initiatives and projects (several per record), for readers of
+ * Governance. Roadmap readers can read Tasks, its hard dependency.
+ */
 export async function listRoadmapGoals(db: Executor, workspaceId: string) {
-  const rows = await db
-    .select({
-      target: roadmapGoals.target,
-      targetId: roadmapGoals.targetId,
-      objectiveId: roadmapGoals.objectiveId,
-      objectiveTitle: governanceObjectives.title,
-      initiativeName: initiatives.name,
-      projectName: projects.name,
-    })
-    .from(roadmapGoals)
-    .innerJoin(
-      governanceObjectives,
-      and(
-        eq(governanceObjectives.id, roadmapGoals.objectiveId),
-        eq(governanceObjectives.workspaceId, workspaceId),
-        isNull(governanceObjectives.deletedAt),
-      ),
-    )
-    .leftJoin(
-      initiatives,
-      and(
-        eq(roadmapGoals.target, "initiative"),
-        eq(initiatives.id, roadmapGoals.targetId),
-        eq(initiatives.workspaceId, workspaceId),
-        isNull(initiatives.deletedAt),
-      ),
-    )
-    .leftJoin(
-      projects,
-      and(
-        eq(roadmapGoals.target, "project"),
-        eq(projects.id, roadmapGoals.targetId),
-        eq(projects.workspaceId, workspaceId),
-        isNull(projects.deletedAt),
-      ),
-    )
-    .where(eq(roadmapGoals.workspaceId, workspaceId));
-  return rows.flatMap(({ initiativeName, projectName, ...row }) => {
-    const targetName = initiativeName ?? projectName;
-    return targetName ? [{ ...row, targetName }] : [];
-  });
-}
-
-export async function setRoadmapGoal(
-  db: Database,
-  workspaceId: string,
-  actorId: string,
-  target: RoadmapGoalTarget,
-  targetId: string,
-  objectiveId: string | null,
-) {
-  return db.transaction(async (tx) => {
-    await lockWorkspaceLog(tx, workspaceId);
-    const table = target === "project" ? projects : initiatives;
-    const [record] = await tx
-      .select({ id: table.id })
-      .from(table)
-      .where(and(eq(table.workspaceId, workspaceId), eq(table.id, targetId), isNull(table.deletedAt)));
-    if (!record) throw notFound(target === "project" ? "Project" : "Initiative");
-    if (objectiveId) {
-      const [goal] = await tx
-        .select({ id: governanceObjectives.id })
-        .from(governanceObjectives)
-        .where(
-          and(
-            eq(governanceObjectives.workspaceId, workspaceId),
-            eq(governanceObjectives.id, objectiveId),
-            isNull(governanceObjectives.deletedAt),
-          ),
-        );
-      if (!goal) throw notFound("Objective");
-    }
-    const [row] = objectiveId
-      ? await tx
-          .insert(roadmapGoals)
-          .values({ workspaceId, target, targetId, objectiveId })
-          .onConflictDoUpdate({
-            target: [roadmapGoals.workspaceId, roadmapGoals.target, roadmapGoals.targetId],
-            set: { objectiveId },
-          })
-          .returning({ id: roadmapGoals.id })
-      : await tx
-          .delete(roadmapGoals)
-          .where(
-            and(
-              eq(roadmapGoals.workspaceId, workspaceId),
-              eq(roadmapGoals.target, target),
-              eq(roadmapGoals.targetId, targetId),
-            ),
-          )
-          .returning({ id: roadmapGoals.id });
-    if (row)
-      await recordChanges(tx, workspaceId, actorId, [
-        { entity: "roadmap_goal", entityId: row.id, action: objectiveId ? "upsert" : "delete" },
-      ]);
-  });
+  const links = await listObjectiveLinks(db, workspaceId, { tasks: true, roadmap: true }, {}, false);
+  return links.map((row) => ({
+    id: row.id,
+    target: row.target,
+    targetId: row.targetId,
+    targetName: row.targetName,
+    objectiveId: row.objectiveId,
+    objectiveTitle: row.objectiveTitle,
+    objectiveStatus: row.objectiveStatus,
+  }));
 }
 
 export async function roadmapOverview(db: Executor, workspaceId: string, includeGoals: boolean) {
-  const [initiativeRows, projectRows, milestones, links, counts, goals] = await Promise.all([
+  const [initiativeRows, projectRows, milestones, links, progress, goals] = await Promise.all([
     listInitiatives(db, workspaceId),
     db
       .select()
@@ -269,25 +177,9 @@ export async function roadmapOverview(db: Executor, workspaceId: string, include
       .from(projectTeams)
       .innerJoin(teams, and(eq(teams.id, projectTeams.teamId), isNull(teams.deletedAt)))
       .where(and(eq(projectTeams.workspaceId, workspaceId), isNull(projectTeams.deletedAt))),
-    db
-      .select({ projectId: tasks.projectId, state: workflowStates.type, total: count() })
-      .from(tasks)
-      .innerJoin(teams, and(eq(teams.id, tasks.teamId), isNull(teams.deletedAt)))
-      .innerJoin(workflowStates, eq(workflowStates.id, tasks.stateId))
-      .where(
-        and(eq(tasks.workspaceId, workspaceId), isNull(tasks.deletedAt), ne(workflowStates.type, "canceled")),
-      )
-      .groupBy(tasks.projectId, workflowStates.type),
+    projectTaskCounts(db, workspaceId),
     includeGoals ? listRoadmapGoals(db, workspaceId) : [],
   ]);
-  const progress = new Map<string, { total: number; completed: number }>();
-  for (const row of counts) {
-    if (!row.projectId) continue;
-    const value = progress.get(row.projectId) ?? { total: 0, completed: 0 };
-    value.total += row.total;
-    if (row.state === "completed") value.completed += row.total;
-    progress.set(row.projectId, value);
-  }
   const delivery = projectRows.map((row) => ({
     id: row.id,
     name: row.name,

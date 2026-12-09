@@ -425,6 +425,12 @@ export const getGovernanceOverview = (slug: string) =>
   load((api) => unwrap(ws(api).governance.overview.$get({ param: { slug } })));
 export const getGovernanceObjectives = (slug: string) =>
   load((api) => unwrap(ws(api).governance.objectives.$get({ param: { slug } })));
+export const getGovernanceObjective = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).governance.objectives[":id"].$get({ param: { slug, id } })));
+export const getObjectiveLinks = (
+  slug: string,
+  query: { objectiveId?: string; projectId?: string; initiativeId?: string } = {},
+) => load((api) => unwrap(ws(api).governance["objective-links"].$get({ param: { slug }, query })));
 export const getGovernanceCulture = (slug: string) =>
   load((api) => unwrap(ws(api).governance.culture.$get({ param: { slug } })));
 export const getGovernanceRequirements = (slug: string) =>
@@ -1425,6 +1431,7 @@ export type DefenceControlRow = Awaited<ReturnType<typeof getDefenceControls>>["
 export type DefenceCheckRow = Awaited<ReturnType<typeof getDefenceChecks>>["checks"][number];
 export type GovernanceOverview = Awaited<ReturnType<typeof getGovernanceOverview>>;
 export type GovernanceObjective = Awaited<ReturnType<typeof getGovernanceObjectives>>["objectives"][number];
+export type ObjectiveLink = Awaited<ReturnType<typeof getObjectiveLinks>>["links"][number];
 export type GovernanceCultureActivity = Awaited<
   ReturnType<typeof getGovernanceCulture>
 >["activities"][number];

@@ -8,14 +8,18 @@ import {
   governanceObjectiveRags,
   governanceObjectiveStatuses,
   governanceObjectiveStatusLabels,
+  governanceProgressModeLabels,
+  governanceProgressModes,
   type GovernanceObjectiveCategory,
   type GovernanceObjectiveRag,
   type GovernanceObjectiveStatus,
+  type GovernanceProgressMode,
 } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@knotworking/ui/components/card";
 import { Field, FieldLabel } from "@knotworking/ui/components/field";
 import { Input } from "@knotworking/ui/components/input";
+import { Progress } from "@knotworking/ui/components/progress";
 import { Textarea } from "@knotworking/ui/components/textarea";
 import { Plus } from "lucide-react";
 import Link from "next/link";
@@ -25,7 +29,8 @@ import {
   GovernanceObjectiveStatusBadge,
   GovernanceRagBadge,
 } from "@/components/governance-badges";
-import type { GovernanceObjective, getRoadmapGoals } from "@/lib/api";
+import { objectiveHref } from "@/components/goal-links";
+import type { GovernanceObjective, ObjectiveLink } from "@/lib/api";
 import { browserApi, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 import { useWorkspaceToday } from "@/lib/workspace-time";
@@ -38,11 +43,11 @@ const gov = () => browserApi().v1.workspaces[":slug"].governance;
 export function ObjectivesBoard({
   slug,
   objectives,
-  roadmapLinks,
+  links,
 }: {
   slug: string;
   objectives: GovernanceObjective[];
-  roadmapLinks: Awaited<ReturnType<typeof getRoadmapGoals>>["links"];
+  links: ObjectiveLink[];
 }) {
   const canWrite = useWorkspace().can("governance", "write");
   const [dialog, setDialog] = useState<
@@ -72,7 +77,9 @@ export function ObjectivesBoard({
             <Card key={o.id} id={`objective-${o.id}`}>
               <CardHeader>
                 <CardTitle className="flex flex-wrap items-center gap-2">
-                  {o.title}
+                  <Link className="hover:underline" href={objectiveHref(slug, o.id)}>
+                    {o.title}
+                  </Link>
                   <GovernanceObjectiveStatusBadge status={o.status} />
                   {o.latest && o.status === "open" && <GovernanceRagBadge rag={o.latest.rag} />}
                   <GovernanceDueBadge status={o.dueStatus} />
@@ -84,11 +91,12 @@ export function ObjectivesBoard({
                 </CardDescription>
               </CardHeader>
               <CardContent className="flex flex-col gap-2 text-sm">
-                {roadmapLinks
+                <DerivedProgress objective={o} />
+                {links
                   .filter((row) => row.objectiveId === o.id)
                   .map((row) => (
                     <Link
-                      key={`${row.target}-${row.targetId}`}
+                      key={row.id}
                       className="underline"
                       href={
                         row.target === "initiative"
@@ -150,7 +158,23 @@ export function ObjectivesBoard({
   );
 }
 
-function ObjectiveDialog({
+/** Progress derived from linked projects, for objectives in that mode (Tasks readers only). */
+export function DerivedProgress({ objective }: { objective: GovernanceObjective }) {
+  if (objective.progressMode !== "linked_projects") return null;
+  const p = objective.derivedProgress;
+  if (!p) return <p className="text-xs text-muted-foreground">Progress comes from linked projects.</p>;
+  return (
+    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+      <span>From {p.projects === 1 ? "1 project" : `${p.projects} projects`}</span>
+      <Progress value={p.percent ?? 0} className="w-32" aria-label={`${objective.title} progress`} />
+      <span className="tabular-nums">
+        {p.percent === null ? "No tasks yet" : `${p.percent}% · ${p.completed}/${p.total} tasks`}
+      </span>
+    </div>
+  );
+}
+
+export function ObjectiveDialog({
   slug,
   objective,
   onClose,
@@ -167,6 +191,9 @@ function ObjectiveDialog({
   const [owner, setOwner] = useState<string | null>(objective?.ownerUserId ?? null);
   const [dueOn, setDueOn] = useState(objective?.dueOn ?? "");
   const [status, setStatus] = useState<GovernanceObjectiveStatus>(objective?.status ?? "open");
+  const [progressMode, setProgressMode] = useState<GovernanceProgressMode>(
+    objective?.progressMode ?? "manual",
+  );
   return (
     <FormDialog
       title={objective ? "Edit objective" : "New objective"}
@@ -181,6 +208,7 @@ function ObjectiveDialog({
           target: target.trim() || null,
           ownerUserId: owner,
           dueOn: dueOn || null,
+          progressMode,
         };
         void submit(
           () =>
@@ -241,6 +269,16 @@ function ObjectiveDialog({
           <MemberSelect label="Owner" value={owner} onChange={setOwner} />
         </Field>
       </div>
+      <Field>
+        <FieldLabel>Progress</FieldLabel>
+        <EnumSelect
+          label="Progress"
+          value={progressMode}
+          onChange={setProgressMode}
+          options={governanceProgressModes}
+          labels={governanceProgressModeLabels}
+        />
+      </Field>
       {objective && (
         <Field>
           <FieldLabel>Status</FieldLabel>
@@ -257,7 +295,7 @@ function ObjectiveDialog({
   );
 }
 
-function ProgressDialog({
+export function ProgressDialog({
   slug,
   objective,
   onClose,

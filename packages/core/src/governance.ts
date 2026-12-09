@@ -45,6 +45,21 @@ export const governanceObjectiveRagLabels: Record<GovernanceObjectiveRag, string
   off_track: "Off track",
 };
 
+/**
+ * How an objective's progress is shown: reported by people (`manual`), or derived on read from the
+ * completion of the projects linked to it (`linked_projects`, never stored).
+ */
+export const governanceProgressModes = ["manual", "linked_projects"] as const;
+export type GovernanceProgressMode = (typeof governanceProgressModes)[number];
+export const governanceProgressModeLabels: Record<GovernanceProgressMode, string> = {
+  manual: "Progress reports",
+  linked_projects: "From linked projects",
+};
+
+/** What an objective can be linked to: a project (Tasks) or an initiative (Roadmap). */
+export const objectiveLinkTargets = ["project", "initiative"] as const;
+export type ObjectiveLinkTarget = (typeof objectiveLinkTargets)[number];
+
 export const governanceCultureKinds = [
   "survey",
   "training",
@@ -143,6 +158,7 @@ export const governanceObjectiveCreateSchema = z.object({
   target: optionalText(500).optional(),
   ownerUserId: z.uuid().nullable().optional(),
   dueOn: isoDate.nullable().optional(),
+  progressMode: z.enum(governanceProgressModes).optional(),
 });
 export type GovernanceObjectiveCreateInput = z.infer<typeof governanceObjectiveCreateSchema>;
 
@@ -155,6 +171,7 @@ export const governanceObjectiveUpdateSchema = z
     ownerUserId: z.uuid().nullable(),
     dueOn: isoDate.nullable(),
     status: z.enum(governanceObjectiveStatuses),
+    progressMode: z.enum(governanceProgressModes),
   })
   .partial()
   .refine((p) => Object.keys(p).length > 0, "Nothing to update");
@@ -168,6 +185,43 @@ export const governanceProgressSchema = z.object({
   note: z.string().trim().min(1).max(2000),
 });
 export type GovernanceProgressInput = z.infer<typeof governanceProgressSchema>;
+
+/** Link an objective to a project or (with Roadmap) an initiative. */
+export const objectiveLinkSchema = z.object({
+  target: z.enum(objectiveLinkTargets),
+  targetId: z.uuid(),
+});
+export type ObjectiveLinkInput = z.infer<typeof objectiveLinkSchema>;
+
+/** Narrow the goal links listed to one objective, project or initiative. */
+export const objectiveLinkQuerySchema = z.object({
+  objectiveId: z.uuid().optional(),
+  projectId: z.uuid().optional(),
+  initiativeId: z.uuid().optional(),
+});
+export type ObjectiveLinkQuery = z.infer<typeof objectiveLinkQuerySchema>;
+
+/**
+ * Progress derived from linked projects: their live, non-cancelled tasks, each project counted once.
+ * `percent` is null when the projects have no tasks yet (nothing to measure, not 0%).
+ */
+export function linkedProjectsProgress(projects: { id: string; total: number; completed: number }[]) {
+  const seen = new Set<string>();
+  let total = 0;
+  let completed = 0;
+  for (const p of projects) {
+    if (seen.has(p.id)) continue;
+    seen.add(p.id);
+    total += p.total;
+    completed += p.completed;
+  }
+  return {
+    projects: seen.size,
+    total,
+    completed,
+    percent: total ? Math.round((completed / total) * 100) : null,
+  };
+}
 
 export interface GovernanceProgress {
   on: string;

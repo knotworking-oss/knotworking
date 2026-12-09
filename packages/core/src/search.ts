@@ -16,6 +16,7 @@ export const searchScopes = [
   "documents",
   "tasks",
   "risks",
+  "objectives",
   "expenses",
   "field_jobs",
   "recruitment",
@@ -61,6 +62,7 @@ export interface SearchResponse {
   query: string;
   documents: DocumentSearchHit[];
   risks?: SearchHit[];
+  objectives?: SearchHit[];
   /** Field service jobs, for readers of the module. */
   fieldJobs?: SearchHit[];
   tasks: TaskSearchHit[];

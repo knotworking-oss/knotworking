@@ -13,6 +13,7 @@ export type ContentHit =
   | { kind: "document"; hit: SearchResponse["documents"][number] }
   | { kind: "task"; hit: SearchResponse["tasks"][number] }
   | { kind: "risk"; hit: SearchHit }
+  | { kind: "objective"; hit: SearchHit }
   | { kind: "expense"; hit: SearchHit }
   | { kind: "field_job"; hit: SearchHit }
   | { kind: "opening"; hit: SearchHit }
@@ -39,6 +40,7 @@ export function contentHits(response: SearchResponse | null): ContentHit[] {
       .filter((hit) => hit.snippetMatches.length > 0)
       .map((hit): ContentHit => ({ kind: "task", hit })),
     ...(response.risks ?? []).map((hit): ContentHit => ({ kind: "risk", hit })),
+    ...(response.objectives ?? []).map((hit): ContentHit => ({ kind: "objective", hit })),
     ...(response.expenseClaims ?? []).map((hit): ContentHit => ({ kind: "expense", hit })),
     ...(response.fieldJobs ?? []).map((hit): ContentHit => ({ kind: "field_job", hit })),
     ...(response.recruitmentOpenings ?? []).map((hit): ContentHit => ({ kind: "opening", hit })),

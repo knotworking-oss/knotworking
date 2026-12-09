@@ -16,6 +16,7 @@ import {
   expenseClaims,
   expenseLines,
   fieldJobs,
+  governanceObjectives,
   recruitmentCandidates,
   recruitmentOpenings,
   riskRegisterRisks,
@@ -258,6 +259,42 @@ async function searchRisks(
   }));
 }
 
+async function searchObjectives(
+  db: Database,
+  workspaceId: string,
+  q: string,
+  limit: number,
+): Promise<SearchHit[]> {
+  const o = governanceObjectives;
+  const m = matcher(q);
+  const present = presentation(q);
+  const cand = db
+    .select({
+      id: o.id,
+      title: o.title,
+      updatedAt: o.updatedAt,
+      body: sql<string>`concat_ws(chr(10), ${o.measure}, ${o.target})`.as("body"),
+    })
+    .from(o)
+    .where(and(eq(o.workspaceId, workspaceId), isNull(o.deletedAt)))
+    .orderBy(desc(o.updatedAt))
+    .limit(SEARCH_CANDIDATE_LIMIT)
+    .as("cand");
+  const vec = vectorOf(cand.title, cand.body);
+  const rows = await db
+    .select()
+    .from(cand)
+    .where(m.where({ title: cand.title, body: cand.body, vec }))
+    .orderBy(desc(m.score({ title: cand.title, vec })), desc(cand.updatedAt), cand.id)
+    .limit(limit);
+  return rows.map((row) => ({
+    id: row.id,
+    title: row.title,
+    updatedAt: row.updatedAt.toISOString(),
+    ...present(row.title, null, row.body),
+  }));
+}
+
 async function searchExpenses(
   db: Database,
   workspaceId: string,
@@ -433,6 +470,7 @@ export async function search(
     documents: boolean;
     tasks: boolean;
     risks?: boolean;
+    objectives?: boolean;
     expenses?: ExpenseViewer;
     fieldJobs?: boolean;
     recruitment?: RecruitmentViewer;
@@ -442,10 +480,11 @@ export async function search(
   },
 ): Promise<SearchResponse> {
   const includes = (kind: string) => scope === "all" || scope === kind;
-  const [docs, found, risks, claims, jobs, hiring] = await Promise.all([
+  const [docs, found, risks, objectives, claims, jobs, hiring] = await Promise.all([
     includes("documents") && visible.documents ? searchDocuments(db, workspaceId, q, limit) : [],
     includes("tasks") && visible.tasks ? searchTasks(db, workspaceId, q, limit) : [],
     includes("risks") && visible.risks ? searchRisks(db, workspaceId, q, limit) : undefined,
+    includes("objectives") && visible.objectives ? searchObjectives(db, workspaceId, q, limit) : undefined,
     includes("expenses") && visible.expenses
       ? searchExpenses(db, workspaceId, q, limit, visible.expenses)
       : [],
@@ -459,6 +498,7 @@ export async function search(
     documents: docs,
     tasks: found,
     ...(risks ? { risks } : {}),
+    ...(objectives ? { objectives } : {}),
     ...(claims.length ? { expenseClaims: claims } : {}),
     ...(jobs ? { fieldJobs: jobs } : {}),
     ...(hiring?.openings.length ? { recruitmentOpenings: hiring.openings } : {}),

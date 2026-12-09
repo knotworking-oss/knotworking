@@ -26,3 +26,8 @@ Velocity uses completed estimates from the five most recent closed cycles, using
 - `PUT /cycles/:teamId/settings` accepts `cadenceDays` and `estimateScale`. A signed-in administrator configures cadence.
 - `PATCH /cycles/:teamId/tasks/:taskId` accepts `cycleId`, `expectedCycleId` and `estimatePoints`. Supply the current cycle as `expectedCycleId` for a membership change. Use null to return work to backlog. A conflicting move returns 409. This route requires a signed-in person.
 - `GET /tasks` accepts `cycleId` in the shared filter expression when the reader can use Cycles. Cycle headers and settings join bootstrap and sync. Task membership and point values are masked for readers without Cycles access. Cycle history is read through the report and task activity endpoints.
+
+With Tasks, Cycles and Dashboards read access, use the **Cycle** dimension in the Tasks dataset
+to group or filter delivery metrics by the task's current cycle. For historical planned vs.
+completed estimates and rollover-aware membership, use the cycle reports described above.
+See [Task delivery reporting](modules.md#task-delivery-reporting) for metric definitions.

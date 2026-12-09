@@ -220,8 +220,8 @@ export function biWidgetQuery(
   widget: BiDataWidget,
   spec: BiDashboardSpec,
   view: BiDashboardViewParams = { filters: {} },
+  dataset = biDataset(widget.query.dataset),
 ): BiQuerySpec {
-  const dataset = biDataset(widget.query.dataset);
   const query: BiQuerySpec = { ...widget.query, filters: [...widget.query.filters] };
   const period: BiPeriod | undefined = view.period ?? spec.params.period;
   if (period && !widget.pinPeriod && dataset) {
@@ -313,7 +313,10 @@ export function checkBiDashboard(spec: BiDashboardSpec, catalogue: readonly BiDa
     }
     // Check the query as the viewer will run it: with the dashboard period unless the widget pins
     // its own (a comparison may rely on the dashboard's period).
-    const runs = spec.params.period && !widget.pinPeriod ? biWidgetQuery(widget, spec) : widget.query;
+    const runs =
+      spec.params.period && !widget.pinPeriod
+        ? biWidgetQuery(widget, spec, undefined, dataset)
+        : widget.query;
     issues.push(...prefix(`${path}.query`, checkBiQuery(runs, dataset)));
     const grouped = widget.query.groupBy.map((g) => g.dim);
     for (const key of ["x", "series"] as const) {

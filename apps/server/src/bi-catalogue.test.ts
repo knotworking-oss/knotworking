@@ -29,6 +29,7 @@ function references(d: BiDataset): Array<{ where: string; table: string; column:
   for (const m of d.measures) {
     add(`measure ${m.id}`, m.of);
     add(`measure ${m.id} times`, m.times);
+    add(`measure ${m.id} elapsedSince`, m.elapsedSince);
     for (const w of m.where ?? []) add(`measure ${m.id} where`, w);
     if (m.convert) {
       add(`measure ${m.id} convert unit`, m.convert.unit);
@@ -137,6 +138,7 @@ describe("BI catalogue", () => {
         if (dim.instant) expect(dim.type, `${d.id}.${dim.id}`).toBe("date");
       }
       for (const m of d.measures) {
+        if (m.periodDate) expect(dims.get(m.periodDate)?.type, `${d.id}.${m.id}.periodDate`).toBe("date");
         if (m.agg !== "count") expect(m.of, `${d.id}.${m.id}`).toBeDefined();
         for (const split of m.splitBy ?? [])
           expect(dims.has(split), `${d.id}.${m.id} splitBy ${split}`).toBe(true);

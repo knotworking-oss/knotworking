@@ -72,12 +72,17 @@ async function viewerFor(
   } satisfies BiDashboardViewer;
 }
 
-function assertStepAccess(step: PipelineStep, viewer: BiDashboardViewer) {
+async function assertStepAccess(
+  db: Executor,
+  workspaceId: string,
+  step: PipelineStep,
+  viewer: BiDashboardViewer,
+) {
   const { module, level, label } = pipelineCapabilities[step.kind];
   if (!hasModuleLevel(viewer.modules[module], level)) {
     throw new ApiError(403, "module_forbidden", `You do not have access to use ${label} in a pipeline`);
   }
-  if (step.kind === "bi.query") checkBiQueryForViewer(step.query, viewer);
+  if (step.kind === "bi.query") await checkBiQueryForViewer(db, workspaceId, step.query, viewer);
 }
 
 function eventOf(key: string): PipelineEventKind | undefined {
@@ -134,7 +139,7 @@ export async function pipelineOptions(
   viewer: BiDashboardViewer,
   today: string,
 ) {
-  const [locations, standards, dashboards] = await Promise.all([
+  const [locations, standards, dashboards, catalogue] = await Promise.all([
     read(viewer, "stock") ? listLocations(db, workspaceId, { status: "active" }) : [],
     read(viewer, "governance")
       ? listStandards(db, workspaceId, today).then(({ standards }) =>
@@ -142,12 +147,13 @@ export async function pipelineOptions(
         )
       : [],
     read(viewer, "bi") ? listDashboards(db, workspaceId, viewer) : [],
+    read(viewer, "bi") ? describeCatalogue(db, workspaceId, viewer) : null,
   ]);
   return {
     locations: locations.map(({ id, name }) => ({ id, name })),
     standards: standards.map(({ id, name }) => ({ id, name })),
     dashboards: dashboards.map(({ id, title }) => ({ id, name: title })),
-    datasets: read(viewer, "bi") ? describeCatalogue(viewer).datasets : [],
+    datasets: catalogue?.datasets ?? [],
   };
 }
 
@@ -175,7 +181,7 @@ export async function savePipeline(
           `You do not have access to use ${pipelineEvents[kind].label}`,
         );
     }
-    for (const step of definition.steps) assertStepAccess(step, viewer);
+    for (const step of definition.steps) await assertStepAccess(tx, workspaceId, step, viewer);
     const values = { ownerId: viewer.userId, definition };
     const [saved] = old
       ? await tx.update(automationPipelines).set(values).where(eq(automationPipelines.id, old.id)).returning()
@@ -241,7 +247,7 @@ export function queueManualPipeline(
       .from(automationPipelines)
       .where(and(activePipeline(workspaceId), eq(automationPipelines.id, id)));
     if (!pipeline) throw notFound("Pipeline");
-    for (const step of pipeline.definition.steps) assertStepAccess(step, viewer);
+    for (const step of pipeline.definition.steps) await assertStepAccess(tx, workspaceId, step, viewer);
     return runHeader(
       await enqueue(tx, pipeline, `manual:${viewer.userId}:${commandId}`, today, viewer.userId),
     );
@@ -293,7 +299,7 @@ export async function readPipelineRun(
     let allowed = read(viewer, module);
     if (allowed) {
       try {
-        if (step.kind === "bi.query") checkBiQueryForViewer(step.query, viewer);
+        if (step.kind === "bi.query") await checkBiQueryForViewer(db, workspaceId, step.query, viewer);
         if (step.kind === "bi.snapshot" || step.kind === "bi.dashboard_draft") {
           await getDashboard(db, workspaceId, step.dashboardId, viewer);
         }
@@ -412,7 +418,7 @@ async function processRun(db: Database, candidate: Run, available: readonly Modu
         if (!source) throw notFound("Source step");
         // Resuming a checkpoint can reuse a metric produced under earlier grants.
         // The transaction below also fences changes to these grants before applying the task.
-        assertStepAccess(source, viewer);
+        await assertStepAccess(db, workspaceId, source, viewer);
       }
       prepared =
         viewer && hasModuleLevel(viewer.modules.automation, "manage")

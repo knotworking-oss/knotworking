@@ -16,6 +16,7 @@ import {
   type BiBoardPackItem,
   type ModuleId,
   type BiDashboardSpec,
+  type BiDataset,
   type BiDashboardViewer,
 } from "@knotworking/core";
 import {
@@ -32,6 +33,7 @@ import { ApiError, notFound } from "../../errors";
 import { visibleDataset } from "./access";
 import { dashboardData, getDashboard, parseDashboardInput } from "./dashboards";
 import type { BiWorkspace } from "./query";
+import { isTaskCustomBiField, taskReportingDataset } from "./task-reporting";
 
 /**
  * Board snapshots and packs (access rules in `@knotworking/core` bi/packs.ts).
@@ -100,10 +102,10 @@ function assertManager(viewer: BiDashboardViewer) {
 }
 
 /** Every figure's definition on a spec, keyed `<dataset>.<measure>`, as it reads today. */
-function definitionsOf(spec: BiDashboardSpec) {
+function definitionsOf(spec: BiDashboardSpec, tasks?: BiDataset) {
   const out: Record<string, { label: string; definition: string; unit: string; version?: string }> = {};
   for (const { widget } of biDataWidgets(spec)) {
-    const dataset = biDataset(widget.query.dataset);
+    const dataset = (widget.query.dataset === "tasks" && tasks) || biDataset(widget.query.dataset);
     for (const id of widget.query.measures) {
       const m = dataset?.measures.find((x) => x.id === id);
       if (!m) continue;
@@ -155,6 +157,13 @@ export async function prepareDashboardSnapshot(
     );
   }
   const spec = biDashboardSpecSchema.parse(dashboard.spec);
+  const customMeasures = biDataWidgets(spec).flatMap(({ widget }) =>
+    widget.query.dataset === "tasks" ? widget.query.measures.filter(isTaskCustomBiField) : [],
+  );
+  const tasks =
+    customMeasures.length && hasModuleLevel(viewer.modules.tasks, "read")
+      ? await taskReportingDataset(db, workspace.id, customMeasures)
+      : undefined;
   return {
     description: dashboard.description,
     values: {
@@ -166,7 +175,7 @@ export async function prepareDashboardSnapshot(
       spec,
       results: { widgets: results.widgets },
       catalogueVersion: BI_CATALOGUE_VERSION,
-      definitions: definitionsOf(spec),
+      definitions: definitionsOf(spec, tasks),
       view: results.view,
       takenBy: viewer.userId,
     },
@@ -265,7 +274,9 @@ function presentSnapshot(row: SnapshotRow, viewer: BiDashboardViewer, access: Sn
         ...widget.query.filters.map((f) => f.dim),
         ...(widget.query.period?.dim ? [widget.query.period.dim] : []),
       ];
-      if (used.every((f) => fields.has(f))) allowed.add(widget.id);
+      // Frozen custom fields stay readable after deletion under the dataset's Tasks grant.
+      if (used.every((f) => fields.has(f) || (visible.id === "tasks" && isTaskCustomBiField(f))))
+        allowed.add(widget.id);
     }
   }
   return snapshotBody(

@@ -1,4 +1,4 @@
-import type { BiDataset, BiDimension } from "./catalogue";
+import type { BiAggregate, BiDataset, BiDimension, BiDimensionType, BiUnit } from "./catalogue";
 import {
   biDataWidgetTypes,
   checkBiDashboard,
@@ -291,8 +291,20 @@ export function biRestrictCatalogue(
   datasets: readonly BiDataset[],
   visible: ReadonlyArray<{
     id: string;
-    dimensions: ReadonlyArray<{ id: string }>;
-    measures: ReadonlyArray<{ id: string }>;
+    dimensions: ReadonlyArray<{
+      id: string;
+      label?: string;
+      type?: BiDimensionType;
+      description?: string;
+      values?: readonly (string | number)[];
+    }>;
+    measures: ReadonlyArray<{
+      id: string;
+      label?: string;
+      description?: string;
+      aggregate?: BiAggregate;
+      unit?: BiUnit;
+    }>;
   }>,
 ): BiDataset[] {
   const byId = new Map(visible.map((v) => [v.id, v]));
@@ -304,8 +316,22 @@ export function biRestrictCatalogue(
     return [
       {
         ...d,
-        dimensions: d.dimensions.filter((x) => dims.has(x.id)),
-        measures: d.measures.filter((x) => measures.has(x.id)),
+        dimensions: [
+          ...d.dimensions.filter((x) => dims.has(x.id)),
+          ...v.dimensions.flatMap(({ id, label, type, description, values }) =>
+            label && type && !d.dimensions.some((x) => x.id === id)
+              ? [{ id, column: id, label, type, description, values }]
+              : [],
+          ),
+        ],
+        measures: [
+          ...d.measures.filter((x) => measures.has(x.id)),
+          ...v.measures.flatMap(({ id, label, description, aggregate, unit }) =>
+            label && description && aggregate && unit && !d.measures.some((x) => x.id === id)
+              ? [{ id, label, description, agg: aggregate, unit }]
+              : [],
+          ),
+        ],
       },
     ];
   });

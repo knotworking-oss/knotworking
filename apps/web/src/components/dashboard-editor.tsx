@@ -12,6 +12,7 @@ import {
   BI_LIMITS,
   BI_WIDGET_GROUPINGS,
   isBiDataWidgetType,
+  biPeriodDate,
   type BiDashboardSpec,
   type BiDataset,
   type BiDataWidget,
@@ -807,21 +808,22 @@ function PeriodEditor({
   const id = useId();
   const query = widget.query;
   const dates = dataset.dimensions.filter((d) => d.type === "date");
-  const dateDim = query.period?.dim ?? dataset.defaultDate;
+  const defaultDate = biPeriodDate(dataset, { measures: query.measures });
+  const dateDim = query.period?.dim ?? defaultDate;
   const dashboardPreset = spec.params.period?.preset;
-  const pinned = Boolean(widget.pinPeriod && query.period);
+  const pinned = Boolean(widget.pinPeriod);
   const presetValue = pinned ? (query.period?.preset ?? NONE) : DASHBOARD;
 
   function update(next: { dim?: string; preset?: string; compare?: BiQuerySpec["compare"] | null }) {
     const dim = next.dim ?? dateDim;
     const choice = next.preset ?? presetValue;
-    const dimPart = dim !== dataset.defaultDate ? { dim } : {};
+    const dimPart = dim !== defaultDate ? { dim } : {};
     let period: BiQuerySpec["period"];
     let pinPeriod: boolean | undefined;
     if (choice === DASHBOARD) {
       // Following the dashboard: a period is kept only to carry a non-default date field (its preset
       // is replaced by the dashboard's when the viewer opens it).
-      period = dim !== dataset.defaultDate ? { dim, preset: dashboardPreset ?? "last_12_months" } : undefined;
+      period = dim !== defaultDate ? { dim, preset: dashboardPreset ?? "last_12_months" } : undefined;
       pinPeriod = undefined;
     } else if (choice === NONE) {
       period = undefined;
@@ -830,7 +832,7 @@ function PeriodEditor({
       period = { ...dimPart, preset: choice as (typeof biPeriodPresets)[number] };
       pinPeriod = true;
     }
-    const compare = next.compare === null ? undefined : (next.compare ?? query.compare);
+    const compare = choice === NONE || next.compare === null ? undefined : (next.compare ?? query.compare);
     const { pinPeriod: _drop, ...rest } = widget;
     onChange({
       ...rest,

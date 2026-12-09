@@ -40,7 +40,8 @@ export type BiAggregate = "count" | "sum" | "avg" | "min" | "max" | "count_disti
  * What a measure's number is. `money` is in the dataset's currency (see `BiDataset.currency`);
  * `percent` is 0 to 100; `per_million` is a rate per million units.
  */
-export type BiUnit = "count" | "money" | "quantity" | "minutes" | "number" | "percent" | "per_million";
+export type BiUnit =
+  "count" | "money" | "quantity" | "minutes" | "days" | "number" | "percent" | "per_million";
 
 /** A column on the dataset's base table, or on one of its declared joins. */
 export interface BiColumnRef {
@@ -51,7 +52,7 @@ export interface BiColumnRef {
 
 /** A fixed condition (dataset scope or a measure's own filter). Values are catalogue constants. */
 export interface BiCondition extends BiColumnRef {
-  op: "eq" | "neq" | "in" | "not_in" | "is_null" | "not_null" | "gt" | "lt";
+  op: "eq" | "neq" | "in" | "not_in" | "is_null" | "not_null" | "gt" | "lt" | "before_today";
   value?: string | number | boolean | readonly string[];
 }
 
@@ -70,6 +71,8 @@ export interface BiJoin {
   kind: "parent" | "lookup";
   /** The module owning the joined table; the viewer needs `read` on it to use the join. Omit for platform tables. */
   module?: ModuleId;
+  /** A task custom field's value, unique per task and constrained to the definition's scope. */
+  taskField?: { id: string; teamId: string | null; projectId: string | null };
 }
 
 export interface BiFieldRules {
@@ -88,6 +91,8 @@ export interface BiDimension extends BiColumnRef, BiFieldRules {
   instant?: boolean;
   /** For `reference`: the column(s) on the same join (or base table) shown as its label, joined by spaces. */
   labelColumn?: string | readonly string[];
+  /** A single-select reference: read the first id in the JSON array and show its current label. */
+  optionLabels?: Readonly<Record<string, string>>;
   /** For `category`: the values it can take, for pickers and agents. */
   values?: readonly (string | number)[];
   /**
@@ -106,6 +111,12 @@ export interface BiMeasure extends BiFieldRules {
   of?: BiColumnRef;
   /** Multiply `of` by this column first (a line's value is quantity × unit price). */
   times?: BiColumnRef;
+  /** For a duration in days, subtract this instant from `of`. */
+  elapsedSince?: BiColumnRef;
+  /** Calendar days between `of` and workspace today. */
+  calendarAge?: boolean;
+  /** Date used for an implicit period when every selected measure uses this date. */
+  periodDate?: string;
   /**
    * `of` is in the item's base unit and `times` is per `unit`: convert `of` into
    * `unit` first, through the item's density or unit weight across dimensions (as
@@ -794,10 +805,15 @@ const trainingRecords: BiDataset = {
   defaultDate: "completed_on",
 };
 
+const taskCompleted: readonly BiCondition[] = [{ column: "completed_at", op: "not_null" }];
+const taskOpen: readonly BiCondition[] = [
+  { join: "state", column: "type", op: "not_in", value: ["completed", "canceled"] },
+];
+
 const tasks: BiDataset = {
   id: "tasks",
   label: "Tasks",
-  description: "Tasks with their workflow state, priority, assignee, project and dates.",
+  description: "Task delivery, workflow, planning dimensions and custom fields.",
   grain: "one task",
   module: "tasks",
   table: "tasks",
@@ -805,6 +821,23 @@ const tasks: BiDataset = {
     state: { table: "workflow_states", from: "state_id", kind: "lookup", module: "tasks" },
     project: { table: "projects", from: "project_id", kind: "lookup", module: "tasks" },
     team: { table: "teams", from: "team_id", kind: "lookup" },
+    cycle: { table: "cycles", from: "cycle_id", kind: "lookup", module: "cycles" },
+    milestone: { table: "project_milestones", from: "milestone_id", kind: "lookup", module: "tasks" },
+    initiative_link: {
+      table: "initiative_projects",
+      fromJoin: "project",
+      from: "id",
+      to: "project_id",
+      kind: "lookup",
+      module: "roadmap",
+    },
+    initiative: {
+      table: "initiatives",
+      fromJoin: "initiative_link",
+      from: "initiative_id",
+      kind: "lookup",
+      module: "roadmap",
+    },
     assignee: userJoin("assignee_id"),
   },
   dimensions: [
@@ -838,9 +871,67 @@ const tasks: BiDataset = {
       labelColumn: "name",
     },
     { id: "team", label: "Team", type: "reference", join: "team", column: "id", labelColumn: "name" },
+    { id: "cycle", label: "Cycle", type: "reference", join: "cycle", column: "id", labelColumn: "name" },
+    {
+      id: "milestone",
+      label: "Milestone",
+      type: "reference",
+      join: "milestone",
+      column: "id",
+      labelColumn: "name",
+    },
+    {
+      id: "initiative",
+      label: "Initiative",
+      description: "Direct project links. A task can appear under more than one initiative.",
+      type: "reference",
+      join: "initiative",
+      column: "id",
+      labelColumn: "name",
+    },
   ],
   measures: [
     count("task_count", "Tasks", "Number of tasks."),
+    {
+      ...count("throughput", "Throughput", "Tasks completed, using their current completion date."),
+      where: taskCompleted,
+      periodDate: "completed_on",
+    },
+    {
+      id: "cycle_time",
+      label: "Average cycle time",
+      description:
+        "Average elapsed days from the first recorded start to completion, using the stored start when history is incomplete.",
+      agg: "avg",
+      of: { column: "completed_at" },
+      elapsedSince: { column: "started_at" },
+      periodDate: "completed_on",
+      unit: "days",
+    },
+    {
+      id: "lead_time",
+      label: "Average lead time",
+      description: "Average elapsed days from task creation to completion.",
+      agg: "avg",
+      of: { column: "completed_at" },
+      elapsedSince: { column: "created_at" },
+      periodDate: "completed_on",
+      unit: "days",
+    },
+    {
+      id: "open_age",
+      label: "Average open age",
+      description: "Average calendar days since creation for tasks that are currently open.",
+      agg: "avg",
+      of: { column: "created_at" },
+      calendarAge: true,
+      where: taskOpen,
+      unit: "days",
+    },
+    {
+      ...count("overdue_count", "Overdue tasks", "Open tasks with a due date before today in the workspace."),
+      where: [...taskOpen, { column: "due_date", op: "before_today" }],
+    },
     {
       id: "estimate_minutes",
       label: "Estimate",
@@ -921,7 +1012,7 @@ export const biDatasets: readonly BiDataset[] = [
 ];
 
 /** The catalogue version: bumped whenever a dataset's meaning changes (board packs record it). */
-export const BI_CATALOGUE_VERSION = 4;
+export const BI_CATALOGUE_VERSION = 5;
 
 const byId = new Map(biDatasets.map((d) => [d.id, d]));
 export const biDataset = (id: string): BiDataset | undefined => byId.get(id);
@@ -945,6 +1036,7 @@ export const biFieldJoins = (field: BiDimension | BiMeasure): string[] => {
   return [
     field.of?.join,
     field.times?.join,
+    field.elapsedSince?.join,
     field.convert?.unit.join,
     field.convert?.itemJoin,
     ...(field.where ?? []).map((w) => w.join),

@@ -1,6 +1,8 @@
 import {
   BI_CATALOGUE_VERSION,
   biDataset,
+  biPeriodDate,
+  hasModuleLevel,
   biQuerySpecSchema,
   checkBiQuery,
   comparisonRange,
@@ -14,13 +16,14 @@ import {
   type BiQuerySpec,
   type BiUnit,
 } from "@knotworking/core";
-import type { Database } from "@knotworking/db";
+import type { Database, Executor } from "@knotworking/db";
 import { ApiError } from "../../errors";
-import { visibleCatalogue, visibleDataset, type BiViewer } from "./access";
+import { loadBiCatalogue, visibleCatalogue, visibleDataset, type BiViewer } from "./access";
 import { compileBiQuery, type CompiledColumn } from "./compile";
 import { runAnalyticQuery } from "./guard";
 import { cachedBiResult } from "./cache";
 import { runCertifiedQuery } from "./metrics";
+import { isTaskCustomBiField, taskReportingDataset } from "./task-reporting";
 
 /** The workspace facts a query needs, read once per request. */
 export interface BiWorkspace {
@@ -124,8 +127,13 @@ export function parseBiQuerySpec(input: unknown): BiQuerySpec {
  * The dataset as this viewer may use it. Refuses an unknown dataset (400, with the nearest visible
  * one), a dataset of a module the viewer can't read (403), and any field they may not use (403).
  */
-function datasetFor(spec: BiQuerySpec, viewer: BiViewer): BiDataset {
-  const full = biDataset(spec.dataset);
+async function datasetFor(
+  db: Executor,
+  workspaceId: string,
+  spec: BiQuerySpec,
+  viewer: BiViewer,
+): Promise<BiDataset> {
+  let full = biDataset(spec.dataset);
   if (!full) {
     const visible = visibleCatalogue(viewer).map((d) => d.id);
     const suggestion = nearest(spec.dataset, visible);
@@ -137,6 +145,19 @@ function datasetFor(spec: BiQuerySpec, viewer: BiViewer): BiDataset {
       },
     ]);
   }
+  const referenced = [
+    ...spec.measures,
+    ...spec.groupBy.map((g) => g.dim),
+    ...spec.filters.map((f) => f.dim),
+    ...(spec.period?.dim ? [spec.period.dim] : []),
+  ];
+  if (
+    full.id === "tasks" &&
+    hasModuleLevel(viewer.modules.tasks, "read") &&
+    referenced.some(isTaskCustomBiField)
+  ) {
+    full = await taskReportingDataset(db, workspaceId, referenced);
+  }
   const visible = visibleDataset(full, viewer);
   if (!visible) {
     throw new ApiError(
@@ -147,12 +168,6 @@ function datasetFor(spec: BiQuerySpec, viewer: BiViewer): BiDataset {
   }
   const fullIds = new Set([...full.dimensions, ...full.measures].map((f) => f.id));
   const visibleIds = new Set([...visible.dimensions, ...visible.measures].map((f) => f.id));
-  const referenced = [
-    ...spec.measures,
-    ...spec.groupBy.map((g) => g.dim),
-    ...spec.filters.map((f) => f.dim),
-    ...(spec.period?.dim ? [spec.period.dim] : []),
-  ];
   const forbidden = [...new Set(referenced.filter((id) => fullIds.has(id) && !visibleIds.has(id)))];
   if (forbidden.length) {
     throw new ApiError(
@@ -192,8 +207,13 @@ function shapeRow(row: Record<string, unknown>, columns: CompiledColumn[]): Reco
  * Runs a query spec as the viewer: checks access and the spec, compiles it, runs it under the
  * analytic guard, and (with `compare`) runs the comparison period and joins it on the group keys.
  */
-export function checkBiQueryForViewer(spec: BiQuerySpec, viewer: BiViewer): BiDataset {
-  const dataset = datasetFor(spec, viewer);
+export async function checkBiQueryForViewer(
+  db: Executor,
+  workspaceId: string,
+  spec: BiQuerySpec,
+  viewer: BiViewer,
+): Promise<BiDataset> {
+  const dataset = await datasetFor(db, workspaceId, spec, viewer);
   const issues = checkBiQuery(spec, dataset);
   if (issues.length) throw invalid(issues);
   return dataset;
@@ -206,7 +226,7 @@ export async function runBiQuery(
   input: unknown,
 ): Promise<BiQueryResult> {
   const spec = parseBiQuerySpec(input);
-  const dataset = checkBiQueryForViewer(spec, viewer);
+  const dataset = await checkBiQueryForViewer(db, workspace.id, spec, viewer);
   return cachedBiResult(db, workspace, viewer, spec, () =>
     // Certified metrics are computed by their module's services, never compiled to SQL.
     dataset.virtual
@@ -224,7 +244,7 @@ async function compileAndRun(
 ): Promise<BiQueryResult> {
   let period: BiQueryResult["period"] = null;
   if (spec.period) {
-    const dim = spec.period.dim ?? dataset.defaultDate;
+    const dim = biPeriodDate(dataset, spec);
     const range = spec.period.preset
       ? resolveBiPeriod(spec.period.preset, workspace.today, workspace.financialYearStartMonth)
       : { from: spec.period.from ?? "0001-01-01", to: spec.period.to ?? "9999-12-31" };
@@ -234,6 +254,7 @@ async function compileAndRun(
   const ctx = {
     workspaceId: workspace.id,
     timeZone: workspace.timeZone,
+    today: workspace.today,
     financialYearStartMonth: workspace.financialYearStartMonth,
   };
 
@@ -323,10 +344,11 @@ async function compileAndRun(
 }
 
 /** The viewer's catalogue as the API returns it (no table or column names). */
-export function describeCatalogue(viewer: BiViewer) {
+export async function describeCatalogue(db: Executor, workspaceId: string, viewer: BiViewer) {
+  const datasets = await loadBiCatalogue(db, workspaceId, viewer);
   return {
     catalogueVersion: BI_CATALOGUE_VERSION,
-    datasets: visibleCatalogue(viewer).map((d) => ({
+    datasets: datasets.map((d) => ({
       id: d.id,
       label: d.label,
       description: d.description,
@@ -346,6 +368,7 @@ export function describeCatalogue(viewer: BiViewer) {
         label: m.label,
         description: m.description,
         aggregate: m.agg,
+        ...(m.periodDate ? { periodDate: m.periodDate } : {}),
         unit: m.unit,
         ...(m.splitBy ? { splitBy: m.splitBy } : {}),
         ...(m.certified ? { certified: m.certified } : {}),

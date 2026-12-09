@@ -86,6 +86,8 @@ export function formatMeasure(unit: BiUnit | undefined, value: BiCell, currency:
       return currency ? formatMoney(value, currency, { maxDecimals: 2 }) : decimal.format(value);
     case "minutes":
       return formatMinutes(Math.round(value));
+    case "days":
+      return `${decimal.format(value)} d`;
     case "count":
       return integer.format(value);
     case "percent":
@@ -102,6 +104,7 @@ const percentFormat = new Intl.NumberFormat("en-GB", { maximumFractionDigits: 1 
 /** A short axis label: £24k, 1.2M, 12h. Full values stay in tooltips and tables. */
 export function formatAxis(unit: BiUnit | undefined, value: number, currency: string | null): string {
   if (unit === "minutes") return `${decimal.format(Math.round((value / 60) * 10) / 10)}h`;
+  if (unit === "days") return `${decimal.format(value)}d`;
   if (unit === "percent") return `${percentFormat.format(value)}%`;
   const options: Intl.NumberFormatOptions = {
     notation: "compact",

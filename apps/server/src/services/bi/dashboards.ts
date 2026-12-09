@@ -11,6 +11,7 @@ import {
   biFitSpecToCatalogue,
   biScopeModule,
   biWidgetQuery,
+  biDataset,
   biZodIssues,
   checkBiDashboard,
   hasModuleLevel,
@@ -31,7 +32,8 @@ import {
 import { and, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { z } from "zod";
 import { ApiError, notFound } from "../../errors";
-import { visibleCatalogue } from "./access";
+import { loadBiCatalogue } from "./access";
+import { isTaskCustomBiField, taskReportingDataset } from "./task-reporting";
 import { runBiQuery, type BiQueryResult, type BiWorkspace } from "./query";
 
 /**
@@ -85,8 +87,13 @@ export function parseDashboardInput<S extends z.ZodType>(schema: S, input: unkno
 }
 
 /** Checks a spec against what the author may query; widgets on data they can't read are refused. */
-function assertValidSpec(spec: BiDashboardSpec, viewer: BiDashboardViewer) {
-  const issues = checkBiDashboard(spec, visibleCatalogue({ modules: viewer.modules, role: viewer.role }));
+async function assertValidSpec(
+  db: Executor,
+  workspaceId: string,
+  spec: BiDashboardSpec,
+  viewer: BiDashboardViewer,
+) {
+  const issues = checkBiDashboard(spec, await loadBiCatalogue(db, workspaceId, viewer));
   // The same paths a structural error in the request body gets (`spec.sections[0]…`).
   if (issues.length) throw invalid(issues.map((i) => ({ ...i, path: `spec.${i.path}` })));
 }
@@ -211,8 +218,8 @@ export async function createDashboard(
 ) {
   const data = parseDashboardInput(biDashboardCreateSchema, input);
   assertScope(data.scope, viewer);
-  assertValidSpec(data.spec, viewer);
   return db.transaction(async (tx) => {
+    await assertValidSpec(tx, workspaceId, data.spec, viewer);
     const [row] = await tx
       .insert(biDashboards)
       .values({
@@ -261,7 +268,7 @@ export async function updateDashboard(
       );
     }
     if (patch.scope !== undefined) assertScope(patch.scope, viewer);
-    if (patch.spec !== undefined) assertValidSpec(patch.spec, viewer);
+    if (patch.spec !== undefined) await assertValidSpec(tx, workspaceId, patch.spec, viewer);
     const [updated] = await tx
       .update(biDashboards)
       .set({
@@ -297,10 +304,8 @@ export async function duplicateDashboard(
   const source = await loadVisible(db, workspaceId, id, viewer);
   const parsed = biDashboardSpecSchema.safeParse(source.spec);
   if (!parsed.success) throw invalid(biZodIssues(parsed.error, "spec"));
-  const spec = biFitSpecToCatalogue(
-    parsed.data,
-    visibleCatalogue({ modules: viewer.modules, role: viewer.role }),
-  );
+  const catalogue = await loadBiCatalogue(db, workspaceId, viewer);
+  const spec = biFitSpecToCatalogue(parsed.data, catalogue);
   const count = (s: BiDashboardSpec) => s.sections.reduce((n, x) => n + x.widgets.length, 0);
   const view = options.view;
   const draftSpec = view
@@ -310,7 +315,17 @@ export async function duplicateDashboard(
         sections: spec.sections.map((section) => ({
           ...section,
           widgets: section.widgets.map((widget) =>
-            widget.type === "text" ? widget : { ...widget, query: biWidgetQuery(widget, spec, view) },
+            widget.type === "text"
+              ? widget
+              : {
+                  ...widget,
+                  query: biWidgetQuery(
+                    widget,
+                    spec,
+                    view,
+                    catalogue.find((d) => d.id === widget.query.dataset),
+                  ),
+                },
           ),
         })),
       }
@@ -489,6 +504,13 @@ export async function dashboardData(
   if (!parsed.success) throw invalid(biZodIssues(parsed.error, "spec"));
   const spec = parsed.data;
   const widgets = biDataWidgets(spec);
+  const fieldFilters = spec.params.filters
+    .filter((param) => view.filters[param.id] !== undefined && isTaskCustomBiField(param.dim))
+    .map((param) => param.dim);
+  const tasks =
+    fieldFilters.length && hasModuleLevel(viewer.modules.tasks, "read")
+      ? await taskReportingDataset(db, workspace.id, fieldFilters)
+      : undefined;
   const out: BiWidgetData[] = new Array(widgets.length);
   let next = 0;
   const worker = async () => {
@@ -500,7 +522,12 @@ export async function dashboardData(
           db,
           workspace,
           { modules: viewer.modules, role: viewer.role },
-          biWidgetQuery(widget, spec, view),
+          biWidgetQuery(
+            widget,
+            spec,
+            view,
+            (widget.query.dataset === "tasks" && tasks) || biDataset(widget.query.dataset),
+          ),
         );
         out[i] = { widgetId: widget.id, status: "ok", result };
       } catch (err) {

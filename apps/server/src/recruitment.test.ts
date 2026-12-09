@@ -461,11 +461,13 @@ describe("recruitment", () => {
       201,
     );
     const secondId = second.interviews.find((i: { id: string }) => i.id !== ids.interview).id;
-    const firstOf = (app: { interviews: { id: string }[] }) =>
-      app.interviews.find((i) => i.id === ids.interview) as {
+    const firstOf = (app: {
+      interviews: {
+        id: string;
         feedbackVisible: boolean;
         interviewers: { userId: string; rating: number | null }[];
-      };
+      }[];
+    }) => app.interviews.find((i) => i.id === ids.interview)!;
     const blind = firstOf(
       await ok(await call(`/recruitment/applications/${ids.application}`, "GET", undefined, priya)),
     );

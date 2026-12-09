@@ -19,6 +19,8 @@ import {
   ClipboardList,
   CircleDot,
   ReceiptText,
+  BriefcaseBusiness,
+  Contact,
   Clock8,
   FileText,
   FolderKanban,
@@ -168,7 +170,17 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                       forceMount
                       onSelect={() =>
                         go(
-                          `${base}/${{ document: "docs", task: "task", risk: "risk", expense: "expenses", field_job: "field-service/jobs" }[item.kind]}/${item.hit.id}`,
+                          `${base}/${
+                            {
+                              document: "docs",
+                              task: "task",
+                              risk: "risk",
+                              expense: "expenses",
+                              field_job: "field-service/jobs",
+                              opening: "recruitment/openings",
+                              candidate: "recruitment/candidates",
+                            }[item.kind]
+                          }/${item.hit.id}`,
                         )
                       }
                     >
@@ -180,6 +192,10 @@ export function CommandMenuProvider({ data, children }: { data: CommandData; chi
                         <ReceiptText />
                       ) : item.kind === "field_job" ? (
                         <Wrench />
+                      ) : item.kind === "opening" ? (
+                        <BriefcaseBusiness />
+                      ) : item.kind === "candidate" ? (
+                        <Contact />
                       ) : (
                         <CircleDot />
                       )}

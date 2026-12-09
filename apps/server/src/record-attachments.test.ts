@@ -11,6 +11,10 @@ import {
 import {
   riskRegisterRisks,
   bookingResources,
+  recruitmentApplications,
+  recruitmentCandidates,
+  recruitmentOpenings,
+  recruitmentOpeningStages,
   hseRecords,
   hseVersions,
   hseEntries,
@@ -331,6 +335,36 @@ describe("attachments on module records", () => {
           .values({ workspaceId: w, name: "Fixture room", kind: "room" })
           .returning(),
       ),
+      // Marcus is the opening's hiring manager, so (with write) he may see the candidate's files.
+      recruitment_candidate: await (async () => {
+        const opening = await one(
+          db
+            .insert(recruitmentOpenings)
+            .values({
+              workspaceId: w,
+              title: "Baker",
+              employmentType: "full_time",
+              hiringManagerId: marcusId,
+            })
+            .returning(),
+        );
+        const stage = await one(
+          db
+            .insert(recruitmentOpeningStages)
+            .values({ workspaceId: w, openingId: opening, name: "Applied", position: 0 })
+            .returning(),
+        );
+        const candidate = await one(
+          db
+            .insert(recruitmentCandidates)
+            .values({ workspaceId: w, firstName: "Cara", lastName: "Fixture" })
+            .returning(),
+        );
+        await db
+          .insert(recruitmentApplications)
+          .values({ workspaceId: w, openingId: opening, candidateId: candidate, stageId: stage });
+        return candidate;
+      })(),
       hse_record: hseRecord,
       hse_entry: hseEntry,
       hse_permit: hsePermit,

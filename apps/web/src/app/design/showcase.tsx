@@ -4,6 +4,7 @@ import { IntakeQuestionInput } from "@/components/intake-submission";
 import { RiskHeatMap, RiskScore } from "@/components/risk-register";
 import { ExpenseStatusBadge } from "@/components/expense-status";
 import { BookingStatusBadge, BookingTimeline, ResourceKindBadge } from "@/components/bookings";
+import { ApplicationStatusBadge, OfferStatusBadge, OpeningStatusBadge } from "@/components/recruitment";
 import { ScheduleEditor, TargetBadge, TargetsEditor, TicketTargets } from "@/components/service-desk";
 import { ContractStatusBadge } from "@/components/contract-status";
 import { FieldJobPriorityBadge, FieldJobStatusBadge } from "@/components/field-job-status";
@@ -391,6 +392,7 @@ const sections = [
   ["expenses", "Expenses"],
   ["bookings", "Bookings"],
   ["field-service", "Field service"],
+  ["recruitment", "Recruitment"],
   ["knotworking", "Status & priority"],
   ["time", "Time tracking"],
   ["timeline", "Timeline"],
@@ -825,6 +827,26 @@ export function Showcase() {
               <div className="flex flex-wrap gap-2">
                 {(["draft", "submitted", "approved", "rejected", "paid"] as const).map((status) => (
                   <ExpenseStatusBadge key={status} status={status} />
+                ))}
+              </div>
+            </Demo>
+          </Section>
+
+          <Section
+            id="recruitment"
+            title="Recruitment"
+            description="Opening, application and offer states. Rejected and withdrawn applications stay in their stage, dimmed."
+          >
+            <Demo>
+              <div className="flex flex-wrap gap-1.5">
+                {(["draft", "open", "on_hold", "filled", "closed"] as const).map((status) => (
+                  <OpeningStatusBadge key={status} status={status} />
+                ))}
+                {(["active", "rejected", "withdrawn", "hired"] as const).map((status) => (
+                  <ApplicationStatusBadge key={status} status={status} />
+                ))}
+                {(["draft", "made", "accepted", "declined", "withdrawn"] as const).map((status) => (
+                  <OfferStatusBadge key={status} status={status} />
                 ))}
               </div>
             </Demo>

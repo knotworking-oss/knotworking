@@ -309,23 +309,38 @@ export async function createStaff(
   actorId: string,
   input: StaffCreateInput,
 ) {
-  const { jobRoleIds, id, staffNumber: requested, ...fields } = input;
   return db.transaction(async (tx) => {
-    // Check-then-insert on the staff number and user link: queue behind other writers.
-    await lockWorkspaceLog(tx, workspaceId);
-    const staffNumber = requested ?? (await suggestStaffNumber(tx, workspaceId));
-    if (!staffNumber)
-      throw new ApiError(409, "staff_numbers_exhausted", "Every six-digit staff number is in use");
-    await assertStaffNumberFree(tx, workspaceId, staffNumber);
-    if (fields.userId) await assertUserLinkable(tx, workspaceId, fields.userId);
-    const [row] = await tx
-      .insert(staff)
-      .values({ ...fields, staffNumber, ...(id ? { id } : {}), workspaceId })
-      .returning();
-    const roleChanges = jobRoleIds ? await setStaffJobRoles(tx, workspaceId, row!.id, jobRoleIds) : [];
-    await recordChanges(tx, workspaceId, actorId, [staffChange(row!), ...roleChanges]);
-    return getStaff(tx, workspaceId, row!.id);
+    const id = await insertStaff(tx, workspaceId, actorId, input);
+    return getStaff(tx, workspaceId, id);
   });
+}
+
+/**
+ * Adds a staff record inside the caller's transaction (People's own route, and Recruitment's hire),
+ * with the same checks: a free staff number (the next one by default) and a linkable login.
+ * Records the sync changes and returns the new id.
+ */
+export async function insertStaff(
+  tx: Transaction,
+  workspaceId: string,
+  actorId: string,
+  input: StaffCreateInput,
+): Promise<string> {
+  const { jobRoleIds, id, staffNumber: requested, ...fields } = input;
+  // Check-then-insert on the staff number and user link: queue behind other writers.
+  await lockWorkspaceLog(tx, workspaceId);
+  const staffNumber = requested ?? (await suggestStaffNumber(tx, workspaceId));
+  if (!staffNumber)
+    throw new ApiError(409, "staff_numbers_exhausted", "Every six-digit staff number is in use");
+  await assertStaffNumberFree(tx, workspaceId, staffNumber);
+  if (fields.userId) await assertUserLinkable(tx, workspaceId, fields.userId);
+  const [row] = await tx
+    .insert(staff)
+    .values({ ...fields, staffNumber, ...(id ? { id } : {}), workspaceId })
+    .returning();
+  const roleChanges = jobRoleIds ? await setStaffJobRoles(tx, workspaceId, row!.id, jobRoleIds) : [];
+  await recordChanges(tx, workspaceId, actorId, [staffChange(row!), ...roleChanges]);
+  return row!.id;
 }
 
 export async function updateStaff(

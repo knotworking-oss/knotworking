@@ -1,5 +1,6 @@
 import {
   d,
+  recruitmentDefaultStages,
   sortKeysBetween,
   type DocContent,
   type TagColorName,
@@ -19,6 +20,13 @@ import {
   labels,
   projects,
   projectTeams,
+  recruitmentApplicationEvents,
+  recruitmentApplications,
+  recruitmentCandidates,
+  recruitmentInterviewFeedback,
+  recruitmentInterviews,
+  recruitmentOpeningStages,
+  recruitmentOpenings,
   teamMembers,
   teams,
   workflowStates,
@@ -855,6 +863,127 @@ export async function seed(db: Database): Promise<{ skipped: boolean; workspaceS
         status: "pending" as const,
       },
     ]);
+
+    // ── An open sales role with a few made-up candidates (seen once recruitment is switched on) ──
+    const [opening] = await tx
+      .insert(recruitmentOpenings)
+      .values({
+        workspaceId,
+        title: "Sales executive",
+        department: "Sales",
+        location: "Head office, hybrid",
+        employmentType: "full_time" as const,
+        hiringManagerId: marcus.id,
+        hiringTeamIds: [priya.id],
+        status: "open" as const,
+        openedAt: at(-14, 9),
+        description:
+          "Look after our wholesale accounts and bring in new ones. Two years' B2B sales experience.",
+        createdBy: ada.id,
+      })
+      .returning();
+    const stageRows = await tx
+      .insert(recruitmentOpeningStages)
+      .values(
+        recruitmentDefaultStages.map((s, position) => ({
+          workspaceId,
+          openingId: opening!.id,
+          name: s.name,
+          kind: s.kind,
+          position,
+        })),
+      )
+      .returning();
+    const stage = (name: string) => stageRows.find((s) => s.name === name)!;
+    const candidateSeeds = [
+      { firstName: "Sam", lastName: "Okafor", source: "Referral", stage: "Interview" },
+      { firstName: "Lena", lastName: "Fischer", source: "Job board", stage: "Screening" },
+      { firstName: "Ravi", lastName: "Menon", source: "Job board", stage: "Applied" },
+      { firstName: "Holly", lastName: "Bright", source: "Agency", stage: "Applied", rejected: true },
+    ];
+    let interviewApplicationId: string | null = null;
+    for (const [i, c] of candidateSeeds.entries()) {
+      const [candidate] = await tx
+        .insert(recruitmentCandidates)
+        .values({
+          workspaceId,
+          firstName: c.firstName,
+          lastName: c.lastName,
+          email: `${c.firstName.toLowerCase()}@example.com`,
+          source: c.source,
+          createdBy: priya.id,
+        })
+        .returning();
+      const applied = at(-10 + i, 10);
+      const [application] = await tx
+        .insert(recruitmentApplications)
+        .values({
+          workspaceId,
+          openingId: opening!.id,
+          candidateId: candidate!.id,
+          stageId: stage(c.stage).id,
+          status: c.rejected ? ("rejected" as const) : ("active" as const),
+          rejectionReason: c.rejected ? ("experience" as const) : null,
+          closedAt: c.rejected ? at(-3, 15) : null,
+          createdBy: priya.id,
+        })
+        .returning();
+      await tx.insert(recruitmentApplicationEvents).values([
+        {
+          workspaceId,
+          applicationId: application!.id,
+          kind: "created" as const,
+          toStageId: stage("Applied").id,
+          toStageName: "Applied",
+          actorId: priya.id,
+          at: applied,
+        },
+        ...(c.stage === "Applied"
+          ? []
+          : [
+              {
+                workspaceId,
+                applicationId: application!.id,
+                kind: "moved" as const,
+                fromStageId: stage("Applied").id,
+                fromStageName: "Applied",
+                toStageId: stage(c.stage).id,
+                toStageName: c.stage,
+                actorId: marcus.id,
+                at: at(-2, 11),
+              },
+            ]),
+        ...(c.rejected
+          ? [
+              {
+                workspaceId,
+                applicationId: application!.id,
+                kind: "rejected" as const,
+                rejectionReason: "experience" as const,
+                actorId: marcus.id,
+                at: at(-3, 15),
+              },
+            ]
+          : []),
+      ]);
+      if (c.stage === "Interview") interviewApplicationId = application!.id;
+    }
+    const [interview] = await tx
+      .insert(recruitmentInterviews)
+      .values({
+        workspaceId,
+        applicationId: interviewApplicationId!,
+        openingId: opening!.id,
+        title: "First interview",
+        startsAt: at(1, 10, 30),
+        endsAt: at(1, 11, 30),
+        location: "Focus room",
+        createdBy: marcus.id,
+      })
+      .returning();
+    await tx
+      .insert(recruitmentInterviewFeedback)
+      .values([marcus, priya].map((u) => ({ workspaceId, interviewId: interview!.id, interviewerId: u.id })));
   });
 
   return { skipped: false, workspaceSlug: WORKSPACE_SLUG };

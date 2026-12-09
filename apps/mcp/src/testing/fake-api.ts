@@ -73,6 +73,7 @@ import { mountFakeRiskRegister } from "./fake-risk-register";
 import { mountFakeExpenses } from "./fake-expenses";
 import { mountFakeServiceDesk } from "./fake-service-desk";
 import { mountFakeBookings } from "./fake-bookings";
+import { mountFakeRecruitment } from "./fake-recruitment";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
 import { mountFakeContracts } from "./fake-contracts";
@@ -400,6 +401,7 @@ export function createFakeApi() {
     expenses: "manage",
     bookings: "manage",
     field_service: "manage",
+    recruitment: "manage",
   };
   /**
    * The token actions an owner or admin has enabled (Settings -> API access). Tests edit this set; the
@@ -437,6 +439,9 @@ export function createFakeApi() {
     ["post", "/field-service/jobs/:id/parts", "field_service.jobs"],
     ["post", "/field-service/schedules", "field_service.manage"],
     ["patch", "/field-service/schedules/:id", "field_service.manage"],
+    ["post", "/recruitment/openings", "recruitment.manage_openings"],
+    ["patch", "/recruitment/openings/:id", "recruitment.manage_openings"],
+    ["post", "/recruitment/applications/:id/hire", "recruitment.hire"],
   ];
   for (const [method, path, action] of gated) {
     app[method as "post"](`${ws}${path}`, async (c, next) => {
@@ -1272,6 +1277,7 @@ export function createFakeApi() {
   const risk = mountFakeRiskRegister(app, ws, ids.me);
   const serviceDesk = mountFakeServiceDesk(app, ws);
   const bookingsModule = mountFakeBookings(app, ws);
+  const recruitmentModule = mountFakeRecruitment(app, ws);
   mountFakeChecklists(app, ws);
   mountFakeCrm(app, ws);
   const contracts = mountFakeContracts(app, ws);
@@ -1327,6 +1333,7 @@ export function createFakeApi() {
     expenses,
     bookingsModule,
     fieldService,
+    recruitmentModule,
     itemsModule,
     recipesModule,
     specificationsModule,

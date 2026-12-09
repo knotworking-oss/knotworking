@@ -75,6 +75,7 @@ export const moduleIds = [
   "food_diary",
   "menus",
   "bookings",
+  "recruitment",
 ] as const;
 export type ModuleId = (typeof moduleIds)[number];
 
@@ -117,6 +118,22 @@ export interface ModuleDefinition {
 }
 
 export const modules: Record<ModuleId, ModuleDefinition> = {
+  recruitment: {
+    id: "recruitment",
+    name: "Recruitment",
+    description:
+      "Openings with their own hiring pipeline, candidates, interviews with blind feedback, offers and hiring into People. Candidate data is restricted to managers and each opening's hiring team.",
+    dependsOn: ["people"],
+    enhancedBy: ["calendar"],
+    defaultAccess: "none",
+    defaultActive: false,
+    syncEntities: [
+      "recruitment_settings",
+      "recruitment_opening",
+      "recruitment_application",
+      "recruitment_candidate",
+    ],
+  },
   bookings: {
     id: "bookings",
     name: "Bookings",

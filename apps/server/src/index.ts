@@ -70,6 +70,7 @@ const stopSweep = config.notificationSweepIntervalMs
   ? startNotificationSweep(handle.db, {
       activeModules: config.activeModules,
       intervalMs: config.notificationSweepIntervalMs,
+      storage,
     })
   : () => {};
 

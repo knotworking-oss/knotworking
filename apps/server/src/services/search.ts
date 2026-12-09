@@ -16,6 +16,8 @@ import {
   expenseClaims,
   expenseLines,
   fieldJobs,
+  recruitmentCandidates,
+  recruitmentOpenings,
   riskRegisterRisks,
   tasks,
   teams,
@@ -24,6 +26,7 @@ import {
 import { and, desc, eq, isNull, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 
 import { expenseVisibility, type ExpenseViewer } from "./expenses";
+import { candidateScope, type RecruitmentViewer } from "./recruitment";
 
 /**
  * Workspace search over documents and tasks (title and body), with no stored index.
@@ -347,6 +350,80 @@ async function searchFieldJobs(
   }));
 }
 
+/** Openings (every recruitment reader) and the candidates the viewer may see (`candidateScope`). */
+async function searchRecruitment(
+  db: Database,
+  workspaceId: string,
+  q: string,
+  limit: number,
+  viewer: RecruitmentViewer,
+): Promise<{ openings: SearchHit[]; candidates: SearchHit[] }> {
+  const m = matcher(q);
+  const present = presentation(q);
+  const run = async (cand: ReturnType<typeof openingCandidates>) => {
+    const vec = vectorOf(cand.title, cand.body);
+    const rows = await db
+      .select()
+      .from(cand)
+      .where(m.where({ title: cand.title, body: cand.body, vec }))
+      .orderBy(desc(m.score({ title: cand.title, vec })), desc(cand.updatedAt), cand.id)
+      .limit(limit);
+    return rows.map((row) => ({
+      id: row.id,
+      title: row.title,
+      updatedAt: row.updatedAt.toISOString(),
+      ...present(row.title, null, row.body),
+    }));
+  };
+  const openingCandidates = () =>
+    db
+      .select({
+        id: recruitmentOpenings.id,
+        title: recruitmentOpenings.title,
+        updatedAt: recruitmentOpenings.updatedAt,
+        body: sql<string>`concat_ws(chr(10), ${recruitmentOpenings.department}, ${recruitmentOpenings.location}, ${recruitmentOpenings.description})`.as(
+          "body",
+        ),
+      })
+      .from(recruitmentOpenings)
+      .where(and(eq(recruitmentOpenings.workspaceId, workspaceId), isNull(recruitmentOpenings.deletedAt)))
+      .orderBy(desc(recruitmentOpenings.updatedAt))
+      .limit(SEARCH_CANDIDATE_LIMIT)
+      .as("cand");
+  const candidateCandidates = () =>
+    db
+      .select({
+        id: recruitmentCandidates.id,
+        title: sql<string>`${recruitmentCandidates.firstName} || ' ' || ${recruitmentCandidates.lastName}`.as(
+          "title",
+        ),
+        updatedAt: recruitmentCandidates.updatedAt,
+        body: sql<string>`concat_ws(chr(10), ${recruitmentCandidates.email}, ${recruitmentCandidates.phone}, ${recruitmentCandidates.source})`.as(
+          "body",
+        ),
+      })
+      .from(recruitmentCandidates)
+      .where(
+        and(
+          eq(recruitmentCandidates.workspaceId, workspaceId),
+          isNull(recruitmentCandidates.deletedAt),
+          isNull(recruitmentCandidates.anonymisedAt),
+          candidateScope(viewer),
+        ),
+      )
+      .orderBy(desc(recruitmentCandidates.updatedAt))
+      .limit(SEARCH_CANDIDATE_LIMIT)
+      .as("cand");
+  const [openings, candidates] = await Promise.all([
+    run(openingCandidates()),
+    // Same columns (id, title, updatedAt, body); only the source table's type differs.
+    viewer.canWrite
+      ? run(candidateCandidates() as unknown as ReturnType<typeof openingCandidates>)
+      : Promise.resolve([]),
+  ]);
+  return { openings, candidates };
+}
+
 export async function search(
   db: Database,
   workspaceId: string,
@@ -358,13 +435,14 @@ export async function search(
     risks?: boolean;
     expenses?: ExpenseViewer;
     fieldJobs?: boolean;
+    recruitment?: RecruitmentViewer;
   } = {
     documents: true,
     tasks: true,
   },
 ): Promise<SearchResponse> {
   const includes = (kind: string) => scope === "all" || scope === kind;
-  const [docs, found, risks, claims, jobs] = await Promise.all([
+  const [docs, found, risks, claims, jobs, hiring] = await Promise.all([
     includes("documents") && visible.documents ? searchDocuments(db, workspaceId, q, limit) : [],
     includes("tasks") && visible.tasks ? searchTasks(db, workspaceId, q, limit) : [],
     includes("risks") && visible.risks ? searchRisks(db, workspaceId, q, limit) : undefined,
@@ -372,6 +450,9 @@ export async function search(
       ? searchExpenses(db, workspaceId, q, limit, visible.expenses)
       : [],
     includes("field_jobs") && visible.fieldJobs ? searchFieldJobs(db, workspaceId, q, limit) : undefined,
+    includes("recruitment") && visible.recruitment
+      ? searchRecruitment(db, workspaceId, q, limit, visible.recruitment)
+      : undefined,
   ]);
   return {
     query: q,
@@ -380,5 +461,7 @@ export async function search(
     ...(risks ? { risks } : {}),
     ...(claims.length ? { expenseClaims: claims } : {}),
     ...(jobs ? { fieldJobs: jobs } : {}),
+    ...(hiring?.openings.length ? { recruitmentOpenings: hiring.openings } : {}),
+    ...(hiring?.candidates.length ? { recruitmentCandidates: hiring.candidates } : {}),
   };
 }

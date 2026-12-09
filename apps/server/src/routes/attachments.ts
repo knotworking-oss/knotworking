@@ -11,6 +11,7 @@ import { z } from "zod";
 import type { AppEnv, WorkspaceEnv } from "../env";
 import { ApiError, notFound } from "../errors";
 import { assertExpenseReceiptRead } from "../services/expenses";
+import { assertCandidateVisible, recruitmentViewer } from "../services/recruitment";
 import { assertModule } from "../middleware/modules";
 import { requireWriter } from "../middleware/roles";
 import { makeAttachmentLink } from "../services/attachment-links";
@@ -71,6 +72,27 @@ async function assertReceiptRead(
     id: c.var.user.id,
     canManage: hasModuleLevel(c.var.workspace.modules.expenses, "manage"),
   });
+}
+
+/**
+ * A candidate's files follow the candidate: only recruitment managers and the hiring teams (with
+ * write) of the candidate's openings may list, read or change them; others get 404. Nothing is
+ * attached to an anonymised candidate.
+ */
+async function assertCandidateFiles(
+  c: Context<WorkspaceEnv>,
+  parent: { entityType?: string | null; entityId?: string | null },
+  needed: "read" | "write",
+) {
+  if (parent.entityType !== "recruitment_candidate" || !parent.entityId) return;
+  const candidate = await assertCandidateVisible(
+    c.var.db,
+    c.var.workspace.id,
+    parent.entityId,
+    recruitmentViewer(c.var.user.id, c.var.workspace.modules.recruitment),
+  );
+  if (needed === "write" && candidate.anonymisedAt)
+    throw new ApiError(409, "candidate_anonymised", "This candidate was anonymised");
 }
 
 function assertReceiptWrite(c: Context<WorkspaceEnv>, parent: { entityType?: string | null }) {
@@ -140,6 +162,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     const { entityType, entityId } = c.req.valid("query");
     assertParentModule(c, { entityType }, "read");
     await assertReceiptRead(c, { entityType, entityId });
+    await assertCandidateFiles(c, { entityType, entityId }, "read");
     return c.json(await listRecordAttachments(c.var.db, c.var.workspace.id, entityType, entityId));
   })
   /**
@@ -155,6 +178,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     try {
       assertParentModule(c, upload.fields, "write");
       assertReceiptWrite(c, upload.fields);
+      await assertCandidateFiles(c, upload.fields, "write");
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;
@@ -168,6 +192,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "read");
     await assertReceiptRead(c, row);
+    await assertCandidateFiles(c, row, "read");
     return c.json(serializeAttachment(row));
   })
   /**
@@ -181,6 +206,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "read");
     await assertReceiptRead(c, row);
+    await assertCandidateFiles(c, row, "read");
     return serveAttachment(c, row, { download: c.req.valid("query").download === "1", revalidate: true });
   })
   /**
@@ -195,6 +221,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     assertParentModule(c, row, "read");
     await assertReceiptRead(c, row);
     if (row.entityType === "service_desk_message") throw notFound("Attachment link");
+    await assertCandidateFiles(c, row, "read");
     return c.json(
       makeAttachmentLink(
         c.var.attachmentLinkKey,
@@ -222,6 +249,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       assertParentModule(c, row, "write");
       assertReceiptWrite(c, row);
       if (row.entityType === "service_desk_message") throw notFound("Replaceable attachment");
+      await assertCandidateFiles(c, row, "write");
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;
@@ -243,6 +271,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     const row = await getAttachment(c.var.db, c.var.workspace.id, c.req.valid("param").id);
     assertParentModule(c, row, "write");
     assertReceiptWrite(c, row);
+    await assertCandidateFiles(c, row, "write");
     await deleteAttachment(
       c.var.db,
       c.var.storage,

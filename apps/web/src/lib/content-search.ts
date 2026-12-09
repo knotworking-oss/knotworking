@@ -14,7 +14,9 @@ export type ContentHit =
   | { kind: "task"; hit: SearchResponse["tasks"][number] }
   | { kind: "risk"; hit: SearchHit }
   | { kind: "expense"; hit: SearchHit }
-  | { kind: "field_job"; hit: SearchHit };
+  | { kind: "field_job"; hit: SearchHit }
+  | { kind: "opening"; hit: SearchHit }
+  | { kind: "candidate"; hit: SearchHit };
 
 /** The trimmed query, or null when it is too short to search the server for. */
 export function searchableQuery(raw: string): string | null {
@@ -39,6 +41,8 @@ export function contentHits(response: SearchResponse | null): ContentHit[] {
     ...(response.risks ?? []).map((hit): ContentHit => ({ kind: "risk", hit })),
     ...(response.expenseClaims ?? []).map((hit): ContentHit => ({ kind: "expense", hit })),
     ...(response.fieldJobs ?? []).map((hit): ContentHit => ({ kind: "field_job", hit })),
+    ...(response.recruitmentOpenings ?? []).map((hit): ContentHit => ({ kind: "opening", hit })),
+    ...(response.recruitmentCandidates ?? []).map((hit): ContentHit => ({ kind: "candidate", hit })),
   ];
 }
 

@@ -2,6 +2,7 @@ import { attachmentTargets, type AttachmentTargetType, type ModuleId } from "@kn
 import {
   riskRegisterRisks,
   bookingResources,
+  recruitmentCandidates,
   hseRecords,
   hseEntries,
   hsePermits,
@@ -68,6 +69,9 @@ const targets: Record<
   // Reference files for a room, vehicle or piece of equipment: never final.
   booking_resource: { table: bookingResources, locked: () => false },
   service_desk_message: { table: serviceDeskMessages, locked: () => true },
+  // A CV or other papers. Who may see them is checked per candidate (routes/attachments.ts).
+  // Locked once anonymised: nothing is attached to an erased candidate.
+  recruitment_candidate: { table: recruitmentCandidates, locked: (r) => r.anonymisedAt != null },
   hse_record: { table: hseRecords, locked: () => true },
   hse_entry: { table: hseEntries, locked: () => true },
   hse_permit: { table: hsePermits, locked: () => true },

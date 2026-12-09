@@ -314,6 +314,12 @@ export async function canReadModule(slug: string, moduleId: ModuleId) {
   return hasModuleLevel(boot.modules.find((m) => m.id === moduleId)?.access, "read");
 }
 
+/** Whether the viewer has at least this level of a module (to show or hide a page's parts). */
+export async function hasModuleAccess(slug: string, moduleId: ModuleId, level: "read" | "write" | "manage") {
+  const boot = await getBootstrap(slug);
+  return hasModuleLevel(boot.modules.find((m) => m.id === moduleId)?.access, level);
+}
+
 /** Items module: one page of items (see `itemListQuerySchema`). */
 export const getItems = (
   slug: string,
@@ -1975,6 +1981,37 @@ export const getBooking = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).bookings[":id"].$get({ param: { slug, id } })));
 export type BookingResourceRow = Awaited<ReturnType<typeof getBookingResources>>["resources"][number];
 export type BookingRow = Awaited<ReturnType<typeof getBookings>>["bookings"][number];
+
+/** Recruitment module: openings (every reader) and, for managers and hiring teams, candidates. */
+export const getRecruitmentSettings = (slug: string) =>
+  load((api) => unwrap(ws(api).recruitment.settings.$get({ param: { slug } })));
+export const getRecruitmentOpenings = (
+  slug: string,
+  query: { status?: string; q?: string; mine?: "true" | "false"; limit?: string; offset?: string } = {},
+) => load((api) => unwrap(ws(api).recruitment.openings.$get({ param: { slug }, query: query as never })));
+export const getRecruitmentOpening = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).recruitment.openings[":id"].$get({ param: { slug, id } })));
+export const getRecruitmentBoard = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).recruitment.openings[":id"].board.$get({ param: { slug, id } })));
+export const getRecruitmentCandidates = (
+  slug: string,
+  query: { q?: string; openingId?: string; limit?: string; offset?: string } = {},
+) => load((api) => unwrap(ws(api).recruitment.candidates.$get({ param: { slug }, query })));
+export const getRecruitmentCandidate = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).recruitment.candidates[":id"].$get({ param: { slug, id } })));
+export const getRecruitmentApplication = (slug: string, id: string) =>
+  load((api) => unwrap(ws(api).recruitment.applications[":id"].$get({ param: { slug, id } })));
+export const getRecruitmentInterviews = (
+  slug: string,
+  query: { mine?: "true" | "false"; feedbackDue?: "true" | "false"; from?: string; limit?: string } = {},
+) => load((api) => unwrap(ws(api).recruitment.interviews.$get({ param: { slug }, query })));
+export type RecruitmentOpeningRow = Awaited<ReturnType<typeof getRecruitmentOpenings>>["openings"][number];
+export type RecruitmentBoard = Awaited<ReturnType<typeof getRecruitmentBoard>>;
+export type RecruitmentApplicationDetail = Awaited<ReturnType<typeof getRecruitmentApplication>>;
+export type RecruitmentCandidateDetail = Awaited<ReturnType<typeof getRecruitmentCandidate>>;
+export type RecruitmentInterviewRow = Awaited<
+  ReturnType<typeof getRecruitmentInterviews>
+>["interviews"][number];
 
 export const getRoadmap = (slug: string) => load((api) => unwrap(ws(api).roadmap.$get({ param: { slug } })));
 export const getRoadmapGoals = (slug: string) =>

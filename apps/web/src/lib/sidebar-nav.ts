@@ -51,6 +51,9 @@ import {
   Workflow,
   Zap,
   type LucideIcon,
+  BriefcaseBusiness,
+  MessagesSquare,
+  Contact,
 } from "lucide-react";
 import { recipeTerms } from "./recipe-terms";
 
@@ -901,6 +904,35 @@ export const navAreas: readonly NavArea[] = [
             icon: IdCard,
             show: needs("workforce_hr"),
           },
+        ],
+      },
+    ],
+  },
+  {
+    id: "recruitment",
+    label: "Recruitment",
+    description: "Openings, candidates, interviews and offers",
+    icon: UserPlus,
+    group: "People",
+    visible: needs("recruitment"),
+    keywords: ["hiring", "jobs", "vacancies", "applicants", "candidates", "interviews", "ats"],
+    sections: [
+      {
+        items: [
+          { label: "Openings", path: "recruitment", icon: BriefcaseBusiness, exact: true },
+          {
+            label: "Candidates",
+            path: "recruitment/candidates",
+            icon: Contact,
+            show: needs("recruitment", "write"),
+          },
+          {
+            label: "My interviews",
+            path: "recruitment/interviews",
+            icon: MessagesSquare,
+            show: needs("recruitment", "write"),
+          },
+          { label: "Settings", path: "recruitment/settings", icon: Settings2 },
         ],
       },
     ],

@@ -36,6 +36,12 @@ export const syncEntityTypes = [
   // Bookings module: resources (metadata) and bookings (times, status and who, never notes).
   "booking_resource",
   "booking",
+  // Recruitment: settings and openings (no candidate data) for readers; applications (ids, stage,
+  // status) and candidates (id, revision) only for managers and the opening's hiring team.
+  "recruitment_settings",
+  "recruitment_opening",
+  "recruitment_application",
+  "recruitment_candidate",
   "workspace",
   /** Enabled modules changed. Clients fetch a new snapshot under the new scope. */
   "workspace_modules",

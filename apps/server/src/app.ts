@@ -89,6 +89,7 @@ import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
 import { riskRegisterRoutes } from "./routes/risk-register";
 import { publicServiceDeskRoutes, serviceDeskRoutes } from "./routes/service-desk";
 import { bookingRoutes } from "./routes/bookings";
+import { recruitmentRoutes } from "./routes/recruitment";
 import { registerServiceDeskDelivery } from "./services/service-desk";
 import { cycleRoutes } from "./routes/cycles";
 import { taskRoutes } from "./routes/tasks";
@@ -367,6 +368,7 @@ export function createApp({
     .route("/v1/workspaces/:slug", riskRegisterRoutes)
     .route("/v1/workspaces/:slug", serviceDeskRoutes(secret))
     .route("/v1/workspaces/:slug", bookingRoutes)
+    .route("/v1/workspaces/:slug", recruitmentRoutes)
     .route("/v1/workspaces/:slug", roadmapRoutes)
     .route("/v1/workspaces/:slug", cycleRoutes)
     .route("/v1/workspaces/:slug", automationPipelineRoutes)

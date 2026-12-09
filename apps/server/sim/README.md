@@ -51,7 +51,9 @@ on the demo workspace, then after adding a realistic open set (1,500 open tasks 
 window), then after adding 50,000 tasks closed between 31 days and three years ago. For each step it reports the
 task count, payload bytes (raw and gzipped) and the median, fastest and slowest server time over seven requests
 after a warm-up, and times the two queries that read the tasks table (the windowed task list and the
-`closedWindow` counts) on their own. It also times the full-replica bootstrap once the history is in. It fails if the history changes
+`closedWindow` counts) on their own. It times uncached Tasks BI queries for recent completion trends with
+a custom measure, delivery time across all completions, and open work by project. Seeded tasks mix recorded
+start transitions with legacy rows. It also times the full-replica bootstrap once the history is in. It fails if the history changes
 which tasks the windowed snapshot holds or grows it by more than 2 KB, and writes `sim/out/planner-bootstrap.json`.
 Times are the server's: the in-process request plus reading the body, without network or browser parsing.
 

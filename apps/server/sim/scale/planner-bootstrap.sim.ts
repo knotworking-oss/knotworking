@@ -1,8 +1,18 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
-import { labels, projects, teams, workflowStates, workspaceMembers } from "@knotworking/db";
+import { newId, todayInZone } from "@knotworking/core";
+import {
+  customFieldDefinitions,
+  labels,
+  projects,
+  teams,
+  workflowStates,
+  workspaceMembers,
+} from "@knotworking/db";
 import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { resetBiCache } from "../../src/services/bi/cache";
+import { runBiQuery, type BiWorkspace } from "../../src/services/bi/query";
 import { taskWindowSummary } from "../../src/services/task-window";
 import { listTasks } from "../../src/services/tasks";
 import { signIn } from "../../src/test-utils";
@@ -44,6 +54,8 @@ describe("planner bootstrap at scale", () => {
   const w = new World();
   let cookie = "";
   let workspaceId = "";
+  let workspace: BiWorkspace;
+  const numericField = newId();
   const results: Measurement[] = [];
   const breakdown: Breakdown[] = [];
   let cutoff = "";
@@ -53,6 +65,21 @@ describe("planner bootstrap at scale", () => {
     cookie = (await signIn(w.ctx, "ada@knotworking.dev")).cookie;
     const boot = await (await w.ctx.req(`${WS}/bootstrap`, { cookie })).json();
     workspaceId = boot.workspace.id;
+    workspace = {
+      id: workspaceId,
+      timeZone: boot.workspace.timeZone,
+      currency: boot.workspace.currency,
+      financialYearStartMonth: 1,
+      today: todayInZone(boot.workspace.timeZone),
+    };
+    await w.ctx.handle.db.insert(customFieldDefinitions).values({
+      id: numericField,
+      workspaceId,
+      name: "Scale task size",
+      target: "task",
+      type: "number",
+      sortOrder: "a0",
+    });
     cutoff = (await (await w.ctx.req(`${WS}/bootstrap?taskWindow=recent`, { cookie })).json()).closedWindow
       .cutoff;
   }, 120_000);
@@ -86,13 +113,41 @@ describe("planner bootstrap at scale", () => {
   }
 
   /**
-   * Times the two windowed-bootstrap queries that read the tasks table, called directly: the
-   * windowed task list and the full-workspace counts behind `closedWindow`.
+   * Times the startup reads directly, alongside uncached delivery queries through the BI guard.
    */
   async function timeQueries(phase: string) {
+    const report = (spec: object) => {
+      resetBiCache(); // Each measurement includes the guarded SQL, not a cached answer.
+      return runBiQuery(
+        w.ctx.handle.db,
+        workspace,
+        { modules: { tasks: "read" }, role: "owner" },
+        {
+          dataset: "tasks",
+          ...spec,
+        },
+      );
+    };
     const queries = {
       "windowed task list": () => listTasks(w.ctx.handle.db, workspaceId, { windowCutoff: cutoff }, true),
       "closedWindow counts": () => taskWindowSummary(w.ctx.handle.db, workspaceId, cutoff, true),
+      "BI completions and duration by month and team": () =>
+        report({
+          measures: ["throughput", "cycle_time", "lead_time", `custom_field_${numericField}`],
+          groupBy: [{ dim: "completed_on", grain: "month" }, { dim: "team" }],
+          period: { dim: "completed_on", preset: "last_90_days" },
+        }),
+      "BI completion history by team": () =>
+        report({
+          measures: ["throughput", "cycle_time", "lead_time"],
+          groupBy: [{ dim: "team" }],
+        }),
+      "BI open age and overdue by project": () =>
+        report({
+          measures: ["open_age", "overdue_count"],
+          groupBy: [{ dim: "project" }],
+          filters: [{ dim: "state_type", op: "not_in", value: ["completed", "canceled"] }],
+        }),
     };
     for (const [query, run] of Object.entries(queries)) {
       const times: number[] = [];
@@ -192,6 +247,27 @@ describe("planner bootstrap at scale", () => {
         `);
       }
     }
+    const seeded = sql`t.title like ${`Scale task ${salt}-%`} and t.workspace_id = ${workspaceId}`;
+    // Mix legacy tasks with recorded starts, including an earlier start than the stored one.
+    await db.execute(sql`
+      insert into task_events (id, workspace_id, task_id, source, details, created_at)
+      select gen_random_uuid(), t.workspace_id, t.id, 'internal',
+             jsonb_build_object('kind', 'updated', 'changes', jsonb_build_object(
+               'stateId', jsonb_build_object('from', null::uuid, 'to', s.id))),
+             t.started_at - interval '1 day'
+      from tasks t
+      join workflow_states s on s.team_id = t.team_id and s.type = 'started'
+      where ${seeded} and t.completed_at is not null and t.started_at is not null
+        and mod(hashtext(t.id::text), 2) = 0
+    `);
+    await db.execute(sql`
+      insert into custom_field_values (id, workspace_id, field_id, task_id, number_value)
+      select gen_random_uuid(), t.workspace_id, ${numericField}, t.id, mod(hashtext(t.id::text), 10) + 10
+      from tasks t
+      where ${seeded} and mod(hashtext(t.id::text), 3) = 0
+    `);
+    await db.execute(sql`analyze task_events`);
+    await db.execute(sql`analyze custom_field_values`);
     await db.execute(sql`analyze tasks`);
     await db.execute(sql`analyze task_labels`);
   }

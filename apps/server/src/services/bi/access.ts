@@ -9,6 +9,8 @@ import {
   type ModuleAccessMap,
   type WorkspaceRole,
 } from "@knotworking/core";
+import type { Executor } from "@knotworking/db";
+import { taskReportingDataset } from "./task-reporting";
 
 /** Who is asking: their module levels (a token's allowlist already applied) and workspace role. */
 export interface BiViewer {
@@ -52,8 +54,15 @@ export function visibleDataset(dataset: BiDataset, viewer: BiViewer): BiDataset 
 }
 
 /** The viewer's catalogue: datasets they can read, each cut down to the fields they may use. */
-export const visibleCatalogue = (viewer: BiViewer): BiDataset[] =>
+export const visibleCatalogue = (viewer: BiViewer, tasks?: BiDataset): BiDataset[] =>
   biDatasets.flatMap((d) => {
-    const visible = visibleDataset(d, viewer);
+    const visible = visibleDataset(d.id === "tasks" && tasks ? tasks : d, viewer);
     return visible && visible.measures.length ? [visible] : [];
   });
+
+export async function loadBiCatalogue(db: Executor, workspaceId: string, viewer: BiViewer) {
+  const tasks = hasModuleLevel(viewer.modules.tasks, "read")
+    ? await taskReportingDataset(db, workspaceId)
+    : undefined;
+  return visibleCatalogue(viewer, tasks);
+}

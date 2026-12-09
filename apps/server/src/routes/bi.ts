@@ -122,8 +122,8 @@ async function biWorkspace(c: Context<WorkspaceEnv>): Promise<BiWorkspace> {
 }
 
 export const biRoutes = new Hono<WorkspaceEnv>()
-  .get("/bi/datasets", (c) =>
-    c.json(describeCatalogue({ modules: c.var.workspace.modules, role: c.var.workspace.role })),
+  .get("/bi/datasets", async (c) =>
+    c.json(await describeCatalogue(c.var.db, c.var.workspace.id, c.var.workspace)),
   )
   .get("/bi/query", validate("query", querySchema), async (c) => {
     const spec = parseJsonParam(c.req.valid("query").spec, "spec");

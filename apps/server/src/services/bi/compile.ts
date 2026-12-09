@@ -12,6 +12,7 @@ import type {
 import { QUANTITY_DECIMALS, unitCodes, units, type UnitCode } from "@knotworking/core";
 import { sql, type SQL } from "drizzle-orm";
 import { requireTable } from "./registry";
+import { taskFirstStarts } from "./task-reporting";
 
 /**
  * Compiles a checked query spec (`checkBiQuery`) into one parameterised SQL statement. Identifiers
@@ -24,6 +25,7 @@ import { requireTable } from "./registry";
 export interface CompileContext {
   workspaceId: string;
   timeZone: string;
+  today: string;
   financialYearStartMonth: number;
   /** The resolved period, if any, on `periodDim`. */
   period?: { dim: string; range: BiDateRange };
@@ -49,7 +51,7 @@ const BASE = "t";
 const alias = (join?: string) => sql.identifier(join ? `j_${join}` : BASE);
 const col = (ref: BiColumnRef) => sql`${alias(ref.join)}.${sql.identifier(ref.column)}`;
 
-function conditionSql(c: BiCondition): SQL {
+function conditionSql(c: BiCondition, ctx: CompileContext): SQL {
   const target = col(c);
   switch (c.op) {
     case "is_null":
@@ -65,6 +67,8 @@ function conditionSql(c: BiCondition): SQL {
       return sql`${target} > ${c.value}`;
     case "lt":
       return sql`${target} < ${c.value}`;
+    case "before_today":
+      return sql`${target} < ${ctx.today}::date`;
     case "in":
     case "not_in": {
       const values = sql.join(
@@ -80,7 +84,11 @@ function conditionSql(c: BiCondition): SQL {
 }
 
 /** Every condition must hold. */
-const allOf = (conditions: readonly BiCondition[]) => sql.join(conditions.map(conditionSql), sql` and `);
+const allOf = (conditions: readonly BiCondition[], ctx: CompileContext) =>
+  sql.join(
+    conditions.map((condition) => conditionSql(condition, ctx)),
+    sql` and `,
+  );
 
 /**
  * `factor` and `dimension` of every unit, as SQL CASE expressions over a unit column. Built from the
@@ -141,9 +149,11 @@ function categoryExpr(dim: BiDimension): SQL {
   )} else ${col(dim)}::text end)`;
 }
 
+const referenceId = (dim: BiDimension) => (dim.optionLabels ? sql`(${col(dim)} ->> 0)` : col(dim));
+
 /** The value a filter compares: the date in the workspace zone, a mapped category, or the column (a reference's id). */
 const filterTarget = (dim: BiDimension, ctx: CompileContext) =>
-  dim.type === "date" ? dateExpr(dim, ctx) : dim.type === "category" ? categoryExpr(dim) : col(dim);
+  dim.type === "date" ? dateExpr(dim, ctx) : dim.type === "category" ? categoryExpr(dim) : referenceId(dim);
 
 function filterSql(dim: BiDimension, f: BiFilter, ctx: CompileContext): SQL {
   const target = filterTarget(dim, ctx);
@@ -184,11 +194,26 @@ function filterSql(dim: BiDimension, f: BiFilter, ctx: CompileContext): SQL {
   }
 }
 
-function measureSql(m: BiMeasure): SQL {
-  const filter = m.where?.length ? sql` filter (where ${allOf(m.where)})` : sql``;
-  const quantity =
-    m.convert && m.of ? convertedQuantity({ ...m, convert: m.convert }) : m.of ? col(m.of) : undefined;
-  const value = quantity && m.times ? sql`(${quantity} * ${col(m.times)})` : quantity;
+function measureValue(m: BiMeasure, ctx: CompileContext): SQL | undefined {
+  if (!m.of) return undefined;
+  const of = col(m.of);
+  if (m.calendarAge) return sql`${ctx.today}::date - (${of} at time zone ${ctx.timeZone})::date`;
+  if (m.elapsedSince) {
+    const since = col(m.elapsedSince);
+    // lifecycleFor assigns the same timestamp to started_at and completed_at on a direct completion.
+    const start =
+      m.id === "cycle_time"
+        ? sql`least(first_start.first_started_at, case when ${since} < ${of} then ${since} end)`
+        : since;
+    return sql`case when ${start} <= ${of} then extract(epoch from (${of} - greatest(${start}, ${col({ column: "created_at" })}))) / 86400 end`;
+  }
+  const quantity = m.convert ? convertedQuantity({ ...m, convert: m.convert }) : of;
+  return m.times ? sql`(${quantity} * ${col(m.times)})` : quantity;
+}
+
+function measureSql(m: BiMeasure, ctx: CompileContext): SQL {
+  const filter = m.where?.length ? sql` filter (where ${allOf(m.where, ctx)})` : sql``;
+  const value = measureValue(m, ctx);
   switch (m.agg) {
     case "count":
       return sql`count(*)${filter}`;
@@ -229,6 +254,8 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
   const grouped = spec.groupBy.map((g) => ({ dim: dims.get(g.dim)!, grain: g.grain }));
   const filters = spec.filters.map((f) => ({ dim: dims.get(f.dim)!, filter: f }));
   const periodDim = ctx.period ? dims.get(ctx.period.dim)! : undefined;
+  const initiativeOnlyFilters = dataset.id === "tasks" && !grouped.some(({ dim }) => dim.id === "initiative");
+  const initiativeFilters = initiativeOnlyFilters ? filters.filter(({ dim }) => dim.id === "initiative") : [];
 
   const base = requireTable(dataset.table);
   const joins = orderedJoins(dataset, [
@@ -239,17 +266,18 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
       measures.flatMap((m) => [
         m.of,
         m.times,
+        m.elapsedSince,
         m.convert?.unit,
         m.convert ? { join: m.convert.itemJoin, column: "unit" } : undefined,
         ...(m.where ?? []),
       ]),
     ),
     ...refJoins(grouped.map((g) => g.dim)),
-    ...refJoins(filters.map((f) => f.dim)),
+    ...refJoins(filters.filter((f) => !initiativeFilters.includes(f)).map((f) => f.dim)),
     ...refJoins([periodDim]),
   ]);
 
-  const joinSql = joins.map((name) => {
+  const joinClause = (name: string) => {
     const join = dataset.joins[name]!;
     const table = requireTable(join.table);
     const on = [
@@ -257,14 +285,35 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
     ];
     if (table.hasWorkspaceId) on.push(sql`${alias(name)}.workspace_id = ${ctx.workspaceId}`);
     if (join.kind === "parent" && table.hasDeletedAt) on.push(sql`${alias(name)}.deleted_at is null`);
+    if (join.taskField) {
+      const { id, teamId, projectId } = join.taskField;
+      on.push(sql`${alias(name)}.field_id = ${id}`);
+      if (teamId) on.push(sql`${alias()}.team_id = ${teamId}`);
+      if (projectId) on.push(sql`${alias()}.project_id = ${projectId}`);
+    }
     const kind = join.kind === "parent" ? sql`inner join` : sql`left join`;
     return sql` ${kind} ${sql.identifier(table.name)} as ${alias(name)} on ${sql.join(on, sql` and `)}`;
-  });
+  };
+  const joinSql = joins.map(joinClause);
+  if (dataset.id === "tasks" && measures.some((m) => m.id === "cycle_time")) {
+    const completionPeriod = ctx.period?.dim === "completed_on" ? ctx.period.range : undefined;
+    joinSql.push(sql` left join ${taskFirstStarts(ctx.workspaceId, ctx.timeZone, completionPeriod)} as first_start
+      on first_start.task_id = ${alias()}.id`);
+  }
 
   const where: SQL[] = [sql`${alias()}.workspace_id = ${ctx.workspaceId}`];
   if (base.hasDeletedAt) where.push(sql`${alias()}.deleted_at is null`);
-  for (const condition of dataset.scope ?? []) where.push(conditionSql(condition));
-  for (const { dim, filter } of filters) where.push(filterSql(dim, filter, ctx));
+  for (const condition of dataset.scope ?? []) where.push(conditionSql(condition, ctx));
+  for (const entry of filters) {
+    if (!initiativeFilters.includes(entry)) where.push(filterSql(entry.dim, entry.filter, ctx));
+  }
+  if (initiativeFilters.length) {
+    // A project can belong to several initiatives. A filter alone must still count each task once.
+    const membership = orderedJoins(dataset, ["initiative"]).map(joinClause);
+    const matches = initiativeFilters.map(({ dim, filter }) => filterSql(dim, filter, ctx));
+    where.push(sql`exists (select 1 from (select 1) as seed ${sql.join(membership, sql` `)}
+      where ${sql.join(matches, sql` and `)})`);
+  }
   if (periodDim && ctx.period) {
     const expr = dateExpr(periodDim, ctx);
     where.push(sql`${expr} >= ${ctx.period.range.from}::date and ${expr} < ${ctx.period.range.to}::date`);
@@ -278,15 +327,23 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
   for (const { dim, grain } of grouped) {
     if (dim.type === "reference") {
       const labels = Array.isArray(dim.labelColumn) ? dim.labelColumn : [dim.labelColumn ?? dim.column];
-      const label =
-        labels.length === 1
+      const options = Object.entries(dim.optionLabels ?? {});
+      const id = referenceId(dim);
+      const label = dim.optionLabels
+        ? options.length
+          ? sql`case ${id} ${sql.join(
+              options.map(([key, name]) => sql`when ${key} then ${name}::text`),
+              sql` `,
+            )} else ${id} end`
+          : id
+        : labels.length === 1
           ? sql`${col({ join: dim.join, column: labels[0]! })}::text`
           : sql`concat_ws(' ', ${sql.join(
               labels.map((c) => col({ join: dim.join, column: c })),
               sql`, `,
             )})`;
       select.push(
-        sql`${col(dim)}::text as ${sql.identifier(`${dim.id}__id`)}`,
+        sql`${id}::text as ${sql.identifier(`${dim.id}__id`)}`,
         sql`${label} as ${sql.identifier(dim.id)}`,
       );
       groupBy.push(sql.raw(String(select.length - 1)), sql.raw(String(select.length)));
@@ -305,7 +362,7 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
     }
   }
   for (const m of measures) {
-    select.push(sql`${measureSql(m)} as ${sql.identifier(m.id)}`);
+    select.push(sql`${measureSql(m, ctx)} as ${sql.identifier(m.id)}`);
     columns.push({ key: m.id, kind: "measure", measure: m });
   }
 
@@ -317,7 +374,10 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
       ? grouped.filter((g) => g.dim.type === "date").map((g) => sql`${sql.identifier(g.dim.id)} asc`)
       : [sql`${sql.identifier(measures[0]!.id)} desc nulls last`];
   // Ties broken by every grouped column, so results (and row caps) are deterministic.
-  for (const g of grouped) order.push(sql`${sql.identifier(g.dim.id)} asc nulls last`);
+  for (const { dim } of grouped) {
+    order.push(sql`${sql.identifier(dim.id)} asc nulls last`);
+    if (dim.type === "reference") order.push(sql`${sql.identifier(`${dim.id}__id`)} asc nulls last`);
+  }
 
   const statement = sql`select ${sql.join(select, sql`, `)} from ${sql.identifier(base.name)} as ${alias()}${sql.join(
     joinSql,

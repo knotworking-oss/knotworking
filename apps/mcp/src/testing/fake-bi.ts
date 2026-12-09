@@ -11,6 +11,7 @@ import {
   biDashboardViewParamsSchema,
   type BiDashboardViewParams,
   biDataset,
+  biPeriodDate,
   biDatasets,
   biQuerySpecSchema,
   biWidgetQuery,
@@ -89,9 +90,7 @@ export function mountFakeBi(app: Hono, ws: string) {
       ],
       rows: rows.slice(0, limit),
       truncated: rows.length > limit,
-      period: spec.period
-        ? { dim: spec.period.dim ?? dataset.defaultDate, from: "2025-12-01", to: "2026-11-19" }
-        : null,
+      period: spec.period ? { dim: biPeriodDate(dataset, spec), from: "2025-12-01", to: "2026-11-19" } : null,
       comparePeriod: spec.compare ? { from: "2024-12-01", to: "2025-11-19" } : null,
       compareTruncated: false,
       currency: dataset.currencyDimension ? null : "GBP",
@@ -137,6 +136,7 @@ export function mountFakeBi(app: Hono, ws: string) {
           label: m.label,
           description: m.description,
           aggregate: m.agg,
+          ...(m.periodDate ? { periodDate: m.periodDate } : {}),
           unit: m.unit,
           ...(m.splitBy ? { splitBy: m.splitBy } : {}),
         })),

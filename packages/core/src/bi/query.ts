@@ -121,6 +121,13 @@ export const biQuerySpecSchema = z.object({
 export type BiQuerySpec = z.infer<typeof biQuerySpecSchema>;
 export type BiQuerySpecInput = z.input<typeof biQuerySpecSchema>;
 
+/** Use a measure-specific period date when all selected measures agree on one. */
+export function biPeriodDate(dataset: BiDataset, spec: Pick<BiQuerySpec, "period" | "measures">): string {
+  if (spec.period?.dim) return spec.period.dim;
+  const dates = new Set(spec.measures.map((id) => dataset.measures.find((m) => m.id === id)?.periodDate));
+  return (dates.size === 1 ? dates.values().next().value : undefined) ?? dataset.defaultDate;
+}
+
 /** A problem with a spec: where, why, and the nearest valid alternative when there is one. */
 export interface BiIssue {
   path: string;
@@ -397,7 +404,7 @@ export function checkBiQuery(spec: BiQuerySpec, dataset: BiDataset): BiIssue[] {
   });
 
   const dateDims = dataset.dimensions.filter((d) => d.type === "date").map((d) => d.id);
-  const periodDim = spec.period?.dim ?? dataset.defaultDate;
+  const periodDim = biPeriodDate(dataset, spec);
   if (spec.period) {
     const dim = dims.get(periodDim);
     if (!dim) issues.push(unknown("period.dim", "date dimension", periodDim, dateDims));

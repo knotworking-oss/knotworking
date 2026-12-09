@@ -12,10 +12,10 @@ export const schema = { ...tables, ...relations };
 export type Schema = typeof schema;
 
 /** Driver-agnostic database handle (works for both Postgres and PGlite). */
-export type Database = PgDatabase<PgQueryResultHKT, Schema>;
+export type Database = PgDatabase<PgQueryResultHKT>;
 export type Transaction = Parameters<Parameters<Database["transaction"]>[0]>[0];
 /** Anything you can run queries against: the db or an open transaction. */
-export type Executor = Database | Transaction;
+export type Executor = Database;
 
 export interface DbHandle {
   db: Database;
@@ -54,7 +54,7 @@ export function createDb(
       },
     });
     return {
-      db: drizzlePostgres({ client, schema }) as unknown as Database,
+      db: drizzlePostgres({ client }) as unknown as Database,
       driver: "postgres",
       close: () => client.end(),
     };
@@ -71,7 +71,7 @@ export function createDb(
 
 export function createPgliteHandle(client: PGlite): DbHandle {
   return {
-    db: drizzlePglite({ client, schema }) as unknown as Database,
+    db: drizzlePglite({ client }) as unknown as Database,
     driver: "pglite",
     close: () => client.close(),
   };

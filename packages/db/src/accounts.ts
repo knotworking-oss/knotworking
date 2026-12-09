@@ -11,7 +11,12 @@ import { accounts, teamMembers, teams, users, workflowStates, workspaceMembers }
  */
 export async function createPasswordUser(
   db: Executor,
-  input: { email: string; name: string; password: string },
+  input: {
+    email: string;
+    name: string;
+    password: string;
+    hashPassword?: (password: string) => Promise<string>;
+  },
 ): Promise<typeof users.$inferSelect> {
   const [user] = await db
     .insert(users)
@@ -21,7 +26,7 @@ export async function createPasswordUser(
     userId: user!.id,
     providerId: "credential",
     accountId: user!.id,
-    password: await hashPassword(input.password),
+    password: await (input.hashPassword ?? hashPassword)(input.password),
   });
   return user!;
 }

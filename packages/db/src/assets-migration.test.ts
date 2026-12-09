@@ -1,39 +1,15 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { sql as dsql, type SQL } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 
 const TAG = "0097_assets";
-
-async function apply(handle: ReturnType<typeof createDb>, tag: string) {
-  const text = readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8");
-  // One transaction per migration, as the migrator runs them (some take table locks).
-  await handle.db.execute(dsql.raw("BEGIN"));
-  for (const statement of text.split("--> statement-breakpoint")) {
-    if (statement.trim()) await handle.db.execute(dsql.raw(statement));
-  }
-  await handle.db.execute(dsql.raw("COMMIT"));
-}
-
-async function dbBefore() {
-  const handle = createDb("memory://");
-  const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-    entries: { tag: string }[];
-  };
-  for (const { tag } of journal.entries) {
-    if (tag === TAG) break;
-    await apply(handle, tag);
-  }
-  return handle;
-}
 
 type Row = Record<string, unknown>;
 
 describe("0097 assets migration", () => {
   it("copies both registers into assets with the same ids and re-points every reference", async () => {
-    const handle = await dbBefore();
+    const handle = await createDbBeforeMigration(TAG);
     const run = async (q: SQL) => (await handle.db.execute(q)) as unknown as { rows: Row[] };
     try {
       const [ws, other, ada, bob, cy] = Array.from({ length: 5 }, () => newId()) as [
@@ -127,7 +103,7 @@ describe("0097 assets migration", () => {
         (${unscoped}, ${bob}, 'All', 'h2', 'knw_b', 'write', NULL),
         (${unrelated}, ${bob}, 'Docs', 'h3', 'knw_c', 'read', '["docs"]'::jsonb)`);
 
-      await apply(handle, TAG);
+      await applyMigration(handle, TAG);
 
       const assets = new Map(
         (

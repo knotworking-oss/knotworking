@@ -1,5 +1,5 @@
 import { addDays, DEFAULT_TIME_ZONE, moduleIds, newId, todayInZone } from "@knotworking/core";
-import { hseIncidentInjuries } from "@knotworking/db";
+import { hseIncidentInjuries, workspaces } from "@knotworking/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { hseIncidentOverview } from "./services/hse-incident-follow-up";
@@ -302,11 +302,8 @@ describe("restricted HSE incident follow-up", () => {
   });
 
   it("keeps the overview available on leap day", async () => {
-    const overview = await hseIncidentOverview(
-      ctx.handle.db,
-      (await ctx.handle.db.query.workspaces.findFirst())!.id,
-      "2024-02-29",
-    );
+    const [ws] = await ctx.handle.db.select().from(workspaces).limit(1);
+    const overview = await hseIncidentOverview(ctx.handle.db, ws!.id, "2024-02-29");
     expect(overview.today).toBe("2024-02-29");
     expect(overview.counts).toEqual(expect.objectContaining({ open: expect.any(Number) }));
   });

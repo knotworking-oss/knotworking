@@ -62,7 +62,10 @@ export async function connect(
   await client.connect(clientTransport);
 
   const catalogue = catalogueOf(server)!;
-  const native = new Set((await client.listTools()).tools.map((t) => t.name));
+  const native =
+    listMode === "catalogue"
+      ? new Set((await client.listTools()).tools.map((t) => t.name))
+      : new Set<string>();
   /** In catalogue mode: the generic call an agent makes to reach `name`. */
   function route(name: string, args: Record<string, unknown>) {
     if (listMode !== "catalogue" || native.has(name)) return { name, arguments: args };

@@ -1,30 +1,14 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { eq, sql } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 import { reconcileStockBalances } from "./stock-balances";
 import { stockBalances, stockMovements } from "./schema";
 
 describe("stock balances migration", () => {
   it("fills balances from the existing ledger, then the trigger keeps them equal", async () => {
-    const handle = createDb("memory://");
+    const handle = await createDbBeforeMigration("0084_stock_balances");
     try {
-      const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-        entries: { tag: string }[];
-      };
-      const apply = async (tag: string) => {
-        for (const statement of readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8").split(
-          "--> statement-breakpoint",
-        )) {
-          if (statement.trim()) await handle.db.execute(sql.raw(statement));
-        }
-      };
-      for (const { tag } of journal.entries) {
-        if (tag === "0084_stock_balances") break;
-        await apply(tag);
-      }
       const [userId, workspaceId, itemId, store, chill, lotA, lotB, lotC] = Array.from({ length: 8 }, () =>
         newId(),
       ) as [string, string, string, string, string, string, string, string];
@@ -64,12 +48,7 @@ describe("stock balances migration", () => {
       await move(lotC, store, 60_000_000_000_000, "adjustment");
 
       // The migrator applies pending migrations in one transaction; so must this (LOCK TABLE needs one).
-      await handle.db.transaction(async (tx) => {
-        for (const statement of readFileSync(`${migrationsFolder}/0084_stock_balances.sql`, "utf8").split(
-          "--> statement-breakpoint",
-        ))
-          if (statement.trim()) await tx.execute(sql.raw(statement));
-      });
+      await applyMigration(handle, "0084_stock_balances");
       const rows = await handle.db
         .select()
         .from(stockBalances)

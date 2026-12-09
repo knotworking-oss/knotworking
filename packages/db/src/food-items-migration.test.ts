@@ -1,24 +1,15 @@
 import { newId } from "@knotworking/core";
 import { eq, sql } from "drizzle-orm";
-import { readMigrationFiles } from "drizzle-orm/migrator";
 import { expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 import { foodItems, items, memberModuleAccess, recipeVersions, users, workspaces } from "./schema";
 
+const TAG = "0105_food_items";
+
 it("moves legacy food declarations in place and preserves their recipe versions and access", async () => {
-  const handle = createDb("memory://");
+  const handle = await createDbBeforeMigration(TAG);
   try {
     const { db } = handle;
-    const migrations = readMigrationFiles({ migrationsFolder });
-    const migration = migrations.find((entry) =>
-      entry.sql.some((s) => s.includes('CREATE TABLE "food_items"')),
-    )!;
-    const apply = (statements: string[]) =>
-      db.transaction(async (tx) => {
-        for (const statement of statements) await tx.execute(sql.raw(statement));
-      });
-    for (const earlier of migrations.slice(0, migrations.indexOf(migration))) await apply(earlier.sql);
 
     const workspaceId = newId();
     await db.execute(sql`
@@ -60,7 +51,7 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       values (${versionId}, ${workspaceId}, ${recipeId}, 1, 'approved', 1, 'each', '{"contains":["milk"],"mayContain":["eggs"]}')
     `);
 
-    await apply(migration.sql);
+    await applyMigration(handle, TAG);
 
     const declarations = await db.select().from(foodItems);
     expect(declarations).toHaveLength(3);

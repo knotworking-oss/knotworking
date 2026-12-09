@@ -29,6 +29,11 @@ export interface AuthConfig {
   google?: { clientId: string; clientSecret: string };
   github?: { clientId: string; clientSecret: string };
   microsoft?: { clientId: string; clientSecret: string; tenantId: string };
+  /** Test-only override for password hashing/verification (production always uses Better Auth's scrypt). */
+  password?: {
+    hash: (password: string) => Promise<string>;
+    verify: (data: { hash: string; password: string }) => Promise<boolean>;
+  };
 }
 
 const resetLinkCapture = new AsyncLocalStorage<{ url?: string }>();
@@ -74,6 +79,7 @@ export function createAuth(config: AuthConfig) {
       disableSignUp: true,
       minPasswordLength: 10,
       revokeSessionsOnPasswordReset: true,
+      ...(config.password ? { password: config.password } : {}),
       // Personal API tokens are credentials too: a completed reset invalidates them.
       async onPasswordReset({ user }) {
         await revokeAllApiTokens(db, user.id);

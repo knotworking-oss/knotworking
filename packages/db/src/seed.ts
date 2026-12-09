@@ -40,7 +40,10 @@ const WORKSPACE_SLUG = "acme";
 export const DEMO_PASSWORD = "knotworking-demo";
 
 /** Idempotent demo data: a small business with Marketing, Operations and Sales teams, projects, tasks, docs and meetings. */
-export async function seed(db: Database): Promise<{ skipped: boolean; workspaceSlug: string }> {
+export async function seed(
+  db: Database,
+  options: { hashPassword?: (password: string) => Promise<string> } = {},
+): Promise<{ skipped: boolean; workspaceSlug: string }> {
   const existing = await db.select().from(workspaces).where(eq(workspaces.slug, WORKSPACE_SLUG));
   if (existing.length) return { skipped: true, workspaceSlug: WORKSPACE_SLUG };
 
@@ -55,7 +58,14 @@ export async function seed(db: Database): Promise<{ skipped: boolean; workspaceS
       ["tomas@knotworking.dev", "Tomás Silva"],
       ["noor@knotworking.dev", "Noor Haddad"],
     ] as const) {
-      people.push(await createPasswordUser(tx, { email, name, password: DEMO_PASSWORD }));
+      people.push(
+        await createPasswordUser(tx, {
+          email,
+          name,
+          password: DEMO_PASSWORD,
+          hashPassword: options.hashPassword,
+        }),
+      );
     }
     const [ada, marcus, priya, tomas, noor] = people as [
       (typeof people)[0],

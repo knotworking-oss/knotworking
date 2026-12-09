@@ -2,13 +2,14 @@ import type { AccountingAdapterRegistry } from "./accounting/registry";
 import { AssistantHub } from "./assistant-hub";
 import type { ModuleId } from "@knotworking/core";
 import type { DbHandle } from "@knotworking/db";
-import { createTestDb } from "@knotworking/db/testing";
+import { createTestDb, testPassword } from "@knotworking/db/testing";
 import { createApp, type AppOptions } from "./app";
 import { createAuth, type AuthConfig } from "./auth";
 import type { CalendarDeps } from "./calendar/sync";
 import { createMemoryMailer, type Mailer } from "./mailer";
 import type { ApiTokenRateLimitOptions } from "./middleware/rate-limit";
 import { MemoryStorage, type Storage } from "./storage";
+import { SyncHub } from "./sync-hub";
 
 export const APP_URL = "http://localhost:3000";
 export const DEMO_PASSWORD = "knotworking-demo";
@@ -51,6 +52,7 @@ export async function makeApp(options: {
     appUrl: APP_URL,
     secret: TEST_SECRET,
     mailer,
+    password: testPassword,
     ...options.auth,
   });
   const calendar: CalendarDeps = {
@@ -58,6 +60,12 @@ export async function makeApp(options: {
     providers: {},
     getAccessToken: async () => "unused",
     ...options.calendar?.(handle.db),
+  };
+  const syncHub = new SyncHub(handle.db);
+  const originalClose = handle.close;
+  handle.close = async () => {
+    syncHub.close();
+    await originalClose();
   };
   const app = createApp({
     db: handle.db,
@@ -67,6 +75,7 @@ export async function makeApp(options: {
     log: options.log,
     calendar,
     setupToken: SETUP_TOKEN,
+    syncHub,
     intakeEmailSecret: options.intakeEmailSecret,
     publicRateLimit: options.publicRateLimit,
     apiTokenRateLimit: options.apiTokenRateLimit,

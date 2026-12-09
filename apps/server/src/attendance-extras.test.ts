@@ -1,4 +1,6 @@
 import { lastFinishedPayPeriod, moduleIds, todayInZone, DEFAULT_TIME_ZONE } from "@knotworking/core";
+import { notificationSweeps } from "@knotworking/db";
+import { and, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { signInVisitor } from "./services/attendance";
 import { sweepDueNotifications } from "./services/notification-sweep";
@@ -282,9 +284,12 @@ describe("attendance: pay periods, visitor passes and notifications", () => {
   describe("missed clock-out notifications", () => {
     const attendanceSwept = async () =>
       (
-        await ctx.handle.db.query.notificationSweeps.findMany({
-          where: (t, { eq, and }) => and(eq(t.workspaceId, workspaceId), eq(t.module, "attendance")),
-        })
+        await ctx.handle.db
+          .select()
+          .from(notificationSweeps)
+          .where(
+            and(eq(notificationSweeps.workspaceId, workspaceId), eq(notificationSweeps.module, "attendance")),
+          )
       ).length;
 
     it("tells the people who can fix it, and the person, once the shift is past the maximum", async () => {

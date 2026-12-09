@@ -1,32 +1,15 @@
-import { readFileSync } from "node:fs";
 import { newId } from "@knotworking/core";
 import { sql, type SQL } from "drizzle-orm";
 import { expect, it } from "vitest";
-import { createDb } from "./client";
-import { migrationsFolder } from "./migrate";
+import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
 
 const migration = "0099_checklists";
 
 it("preserves Site checklist history and grants access to the shared engine", async () => {
-  const handle = createDb("memory://");
+  const handle = await createDbBeforeMigration(migration);
   const run = async (query: SQL) =>
     ((await handle.db.execute(query)) as unknown as { rows: Record<string, unknown>[] }).rows;
-  const apply = async (tag: string) => {
-    const text = readFileSync(`${migrationsFolder}/${tag}.sql`, "utf8");
-    await handle.db.transaction(async (tx) => {
-      for (const statement of text.split("--> statement-breakpoint")) {
-        if (statement.trim()) await tx.execute(sql.raw(statement));
-      }
-    });
-  };
   try {
-    const journal = JSON.parse(readFileSync(`${migrationsFolder}/meta/_journal.json`, "utf8")) as {
-      entries: { tag: string }[];
-    };
-    for (const { tag } of journal.entries) {
-      if (tag === migration) break;
-      await apply(tag);
-    }
     const workspace = newId();
     const user = newId();
     const template = newId();
@@ -50,7 +33,7 @@ it("preserves Site checklist history and grants access to the shared engine", as
     await run(sql`insert into site_checklist_check_items (id, workspace_id, check_id, item_id, prompt, result)
       values (${newId()}, ${workspace}, ${check}, ${item}, 'Inspect guard', 'pass')`);
 
-    await apply(migration);
+    await applyMigration(handle, migration);
 
     expect(await run(sql`select module_id, level from member_module_access order by module_id`)).toEqual([
       { module_id: "checklists", level: "write" },

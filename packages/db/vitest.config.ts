@@ -1,9 +1,12 @@
 import { defineConfig } from "vitest/config";
 
-// Migration suites replay every SQL migration into PGlite before they assert anything. That takes
-// 30–90 seconds on a modest machine, and longer while other packages' tests share the CPU.
+// `vitest.db-setup.ts` replays the migration chain once and snapshots the pre-migration states
+// that the migration tests exercise. All suites are isolated by per-test PGlite instances (no
+// module mocks), so workers can be reused across files (`isolate: false`).
 export default defineConfig({
   test: {
+    globalSetup: "./vitest.db-setup.ts",
+    isolate: false,
     testTimeout: 180_000,
     hookTimeout: 180_000,
   },

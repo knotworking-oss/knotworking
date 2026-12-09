@@ -13,7 +13,7 @@
     "typecheck": "turbo run typecheck",
     "test": "node --test scripts/dependency-security.test.mjs && turbo run test",
     "format": "prettier --write .",
-    "format:check": "prettier --check .",
+    "format:check": "prettier --check --cache --cache-location node_modules/.cache/prettier .",
     "preflight": "node scripts/preflight.mjs",
     "db:generate": "pnpm --filter @knotworking/db generate",
     "db:migrate": "pnpm --filter @knotworking/db migrate",

@@ -140,6 +140,7 @@ export async function bootstrap(
     initiativeRows,
     cycleRows,
     facilityRows,
+    viewerMembership,
   ] = await Promise.all([
     db
       .select({
@@ -209,6 +210,12 @@ export async function bootstrap(
     can("roadmap") ? listInitiatives(db, workspaceId) : none,
     can("tasks") && can("cycles") ? cycleBootstrap(db, workspaceId) : { cycles: [], cycleSettings: [] },
     listVisibleFacilities(db, workspaceId, options.facilities ?? ALL_FACILITIES),
+    options.userId
+      ? db
+          .select({ defaultFacilityId: workspaceMembers.defaultFacilityId })
+          .from(workspaceMembers)
+          .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, options.userId)))
+      : [],
   ]);
 
   const labelMap = new Map<string, string[]>();
@@ -253,8 +260,20 @@ export async function bootstrap(
     timeEntries: timeEntryRows,
     /** The facilities the viewer can see (archived ones included), each with the viewer's `cap`. */
     facilities: facilityRows,
+    /**
+     * The viewer's own facility scope: `all` (every facility, including ones added later; false for
+     * a token narrowed by its allowlist) and where their switcher starts, when it is still visible.
+     */
+    viewerFacilities: {
+      all: (options.facilities ?? ALL_FACILITIES).all,
+      defaultFacilityId: visibleDefault(viewerMembership[0]?.defaultFacilityId ?? null, facilityRows),
+    },
   };
 }
+
+/** A member's default facility, only while it is one of the facilities they can see. */
+const visibleDefault = (id: string | null, visible: readonly { id: string }[]) =>
+  id && visible.some((f) => f.id === id) ? id : null;
 
 /** Whether the user still has a live membership in a live workspace (used to keep `/events` streams honest). */
 export async function hasWorkspaceAccess(db: Database, workspaceId: string, userId: string) {

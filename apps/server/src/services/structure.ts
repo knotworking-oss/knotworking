@@ -13,6 +13,7 @@ import {
 } from "@knotworking/core";
 import {
   defaultWorkflow,
+  facilities,
   labels,
   recordChanges,
   taskLabels,
@@ -70,6 +71,29 @@ const patchOf = (input: object) =>
   Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
 
 // ─── Teams ───────────────────────────────────────────────────────────────────
+
+/**
+ * A team's facility label must be a live facility of the workspace, and an archived one can't be
+ * newly chosen (it accepts no new records); a team that already carries it keeps it. Whether the
+ * caller can see it is the route's check (`assertFacility`). The label never restricts access.
+ */
+async function assertTeamFacility(
+  tx: Transaction,
+  workspaceId: string,
+  facilityId: string | null | undefined,
+  current?: string | null,
+) {
+  if (!facilityId || facilityId === current) return;
+  const [facility] = await tx
+    .select({ status: facilities.status })
+    .from(facilities)
+    .where(
+      and(eq(facilities.id, facilityId), eq(facilities.workspaceId, workspaceId), isNull(facilities.deletedAt)),
+    );
+  if (!facility) throw notFound("Facility");
+  if (facility.status !== "active")
+    throw new ApiError(409, "facility_archived", "An archived facility can't be chosen for a team");
+}
 
 async function getLiveTeam(tx: Transaction, workspaceId: string, teamId: string) {
   const [team] = await tx
@@ -132,6 +156,7 @@ export async function createTeam(db: Database, workspaceId: string, actorId: str
     await assertKeyFree(tx, workspaceId, input.key);
     const memberIds = [...new Set(input.memberIds ?? [])];
     await assertActiveMembers(tx, workspaceId, memberIds);
+    await assertTeamFacility(tx, workspaceId, input.facilityId);
 
     const [team] = await tx
       .insert(teams)
@@ -143,6 +168,7 @@ export async function createTeam(db: Database, workspaceId: string, actorId: str
         description: input.description ?? null,
         icon: input.icon ?? null,
         color: input.color ?? "gray",
+        facilityId: input.facilityId ?? null,
       })
       .returning();
     const keys = sortKeysBetween(null, null, defaultWorkflow.length);
@@ -209,6 +235,7 @@ export async function updateTeam(
     }
     if (Object.keys(patchOf(input)).length === 0) return current;
     if (fields.key && fields.key !== current.key) await assertKeyFree(tx, workspaceId, fields.key, teamId);
+    await assertTeamFacility(tx, workspaceId, fields.facilityId, current.facilityId);
 
     const patch: Partial<typeof teams.$inferInsert> = { ...fields };
     if (archived !== undefined) patch.deletedAt = archived ? new Date() : null;

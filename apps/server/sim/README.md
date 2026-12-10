@@ -98,14 +98,19 @@ and `SIM_MULTISITE_RUNS` set the sizes and repetitions. `SIM_MULTISITE_REPLAY=0`
 Compare runs of the same tier on the same machine.
 
 `multi-site-scenario.ts` holds the scenario as data: which members are restricted and to which facility, the module levels
-and the sync mix. It also has the hooks a later phase changes:
+(every module in the sync mix is readable, hard dependencies included), the sync mix and which entities carry a facility.
+It also has the hooks a later phase changes:
 
 - `applyFacilityScope` gives the site members their facility. Today that's a report grant. Phase 1 writes the facility scope.
 - `SYNC_FACILITY_COLUMN` names the `sync_changes` column that receives each generated row's facility. It's null today.
-- `facilitySelection` returns the query string a viewer adds to `/bootstrap` and `/sync` to choose facilities. It's empty today.
+  Once it's set, the sim expects the restricted member's `/sync` page to hold fewer changes than the all-facilities
+  member's; while it's null, the same number.
 
-Generated rows of facility-scoped modules already point their `locationId`, `outputLocationId` and `lineId` at one
-facility's anchors, so a stamped rerun is consistent with the data.
+`/sync` and `/bootstrap` take no facility parameter, now or in Phase 1: the plan's switcher filters the member's whole
+scoped snapshot on the client. Generated rows already point their `locationId`, `outputLocationId`, `deliveryLocationId`
+and `lineId` at one facility's anchors. Rows of the entities in `FACILITY_STAMPED_ENTITIES` (the plan's Required and
+Derived ones) carry that facility. The rest, Never entities such as stock lots and Optional ones generated as group records,
+carry none. So a stamped rerun is consistent with the data.
 
 ## What it checks
 

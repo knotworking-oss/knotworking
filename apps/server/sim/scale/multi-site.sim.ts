@@ -21,11 +21,10 @@ import { createMaster, createPeople } from "../lib/setup";
 import { World, WS } from "../lib/world";
 import {
   applyFacilityScope,
-  facilitySelection,
+  FACILITY_STAMPED_ENTITIES,
   facilitySpecs,
   MEMBER_ACCESS,
   memberSpecs,
-  SCOPED_MIX,
   SYNC_FACILITY_COLUMN,
   SYNC_MIX,
   type MemberSpec,
@@ -46,8 +45,9 @@ import {
  * bulk is SQL, like `load.sql`: members, a ledger of lots and movements spread over the facilities'
  * locations (with their sync rows), planned batches on every line, tasks for the bootstrap, and
  * sync rows cloned from the real ones of each module in the proportions of `SYNC_MIX`, with their
- * location and line references pointed at one facility's anchors. Generated rows are inserted
- * shuffled in chunks, so a page holds a realistic mix of entities.
+ * location and line references pointed at one facility's anchors. Rows of the entities in
+ * `FACILITY_STAMPED_ENTITIES` carry that facility for the Phase 1 stamp; the rest carry none.
+ * Generated rows are inserted shuffled in chunks, so a page holds a realistic mix of entities.
  *
  * Sizes come from the environment (defaults are the plan's size):
  *   SIM_MULTISITE_FACILITIES  facilities (20)
@@ -506,7 +506,8 @@ describe("multi-site baseline", () => {
                jsonb_build_object('id', lot_id, 'workspaceId', ${workspaceId}::uuid, 'itemId', item_id,
                  'lotCode', ${tag} || '-' || g, 'supplierId', case when is_ing then sup_id end, 'status', status,
                  'receivedOn', received, 'expiresOn', expires, 'expiryType', 'best_before', 'deletedAt', null),
-               (${uuidArray(actors)})[1 + floor(random() * ${actors.length}::int)::int], (${facs})[1 + f], random()
+               -- Lots are Never in the plan (a lot can sit in several facilities): no stamp.
+               (${uuidArray(actors)})[1 + floor(random() * ${actors.length}::int)::int], null, random()
         from ms_gen`);
       await db().execute(sql`
         insert into ms_chunk (entity, entity_id, action, data, actor_id, facility_id, k)
@@ -523,7 +524,6 @@ describe("multi-site baseline", () => {
       if (bucket === "stock") continue;
       const count = Math.round(rows * share);
       if (count <= 0) continue;
-      const scoped = SCOPED_MIX.has(bucket);
       await db().execute(sql`
         insert into ms_chunk (entity, entity_id, action, data, actor_id, facility_id, k)
         select t.entity, g.nid, t.action,
@@ -531,10 +531,12 @@ describe("multi-site baseline", () => {
                  t.data || jsonb_build_object('id', g.nid)
                    || case when t.data->>'locationId' is not null then jsonb_build_object('locationId', g.loc) else '{}'::jsonb end
                    || case when t.data->>'outputLocationId' is not null then jsonb_build_object('outputLocationId', g.loc) else '{}'::jsonb end
+                   || case when t.data->>'deliveryLocationId' is not null then jsonb_build_object('deliveryLocationId', g.loc) else '{}'::jsonb end
                    || case when t.data->>'lineId' is not null then jsonb_build_object('lineId', g.line) else '{}'::jsonb end
                end,
                (${uuidArray(actors)})[1 + floor(random() * ${actors.length}::int)::int],
-               case when ${scoped} then (${facs})[1 + g.f] end, random()
+               case when t.entity = any(${`{${[...FACILITY_STAMPED_ENTITIES].join(",")}}`}::text[]) then (${facs})[1 + g.f] end,
+               random()
         from (
           select gen_random_uuid() as nid, f,
                  (${locs})[1 + f * ${LOCATIONS_PER_FACILITY}::int + floor(random() * ${LOCATIONS_PER_FACILITY}::int)::int] as loc,
@@ -623,11 +625,10 @@ describe("multi-site baseline", () => {
     what: string,
     path: string,
     count: (body: any) => number,
-    runs = RUNS,
   ) {
     const times: number[] = [];
     let body = "";
-    for (let run = 0; run <= runs; run++) {
+    for (let run = 0; run <= RUNS; run++) {
       const started = performance.now();
       const response = await w.ctx.req(`${WS}${path}`, { cookie });
       body = await response.text();
@@ -659,14 +660,14 @@ describe("multi-site baseline", () => {
   }
 
   /** A client that's far behind: every page from cursor 0, once, at the route's maximum page size. */
-  async function replay(viewer: string, cookie: string, query: string) {
+  async function replay(viewer: string, cookie: string) {
     let after = "0";
     let pages = 0;
     let changes = 0;
     let bytes = 0;
     const started = performance.now();
     for (;;) {
-      const response = await w.ctx.req(`${WS}/sync?after=${after}&limit=1000${query}`, { cookie });
+      const response = await w.ctx.req(`${WS}/sync?after=${after}&limit=1000`, { cookie });
       const text = await response.text();
       expect(response.status).toBe(200);
       const page = JSON.parse(text) as { changes: unknown[]; cursor: string; hasMore: boolean };
@@ -740,15 +741,16 @@ describe("multi-site baseline", () => {
     ];
     const from = END;
     const to = addDays(END, 13);
+    // `/sync` and `/bootstrap` take no facility, now or in Phase 1: the plan's switcher is a
+    // client-side filter over the member's whole scoped snapshot (section 6), so these measure
+    // exactly what a client downloads.
     for (const viewer of viewers) {
-      const select = facilitySelection(viewer.spec, facilities);
-      const query = select ? `&${select}` : "";
       for (const position of positions) {
         await measure(
           viewer.key,
           viewer.cookie,
           position.what,
-          `/sync?after=${position.after}&limit=${PAGE}${query}`,
+          `/sync?after=${position.after}&limit=${PAGE}`,
           (b) => b.changes.length,
         );
       }
@@ -756,17 +758,10 @@ describe("multi-site baseline", () => {
         viewer.key,
         viewer.cookie,
         "bootstrap (windowed)",
-        `/bootstrap?taskWindow=recent${query}`,
+        "/bootstrap?taskWindow=recent",
         (b) => b.tasks.length,
       );
-      await measure(
-        viewer.key,
-        viewer.cookie,
-        "bootstrap (full)",
-        `/bootstrap${select ? `?${select}` : ""}`,
-        (b) => b.tasks.length,
-        Math.min(RUNS, 5),
-      );
+      await measure(viewer.key, viewer.cookie, "bootstrap (full)", "/bootstrap", (b) => b.tasks.length);
       const site = facilityIds[viewer.spec.scope === "all" ? 1 : viewer.spec.facilityIndexes[0]!]!;
       await measure(viewer.key, viewer.cookie, "facility list", "/facilities", (b) => b.facilities.length);
       await measure(
@@ -798,7 +793,7 @@ describe("multi-site baseline", () => {
       `/facilities/all/production?from=${from}&to=${to}`,
       (b) => b.rows.length,
     );
-    if (REPLAY) for (const viewer of viewers) await replay(viewer.key, viewer.cookie, "");
+    if (REPLAY) for (const viewer of viewers) await replay(viewer.key, viewer.cookie);
 
     const syncPages = (viewer: string) => {
       const pages = results.filter((r) => r.viewer === viewer && r.what.startsWith("sync page"));
@@ -869,12 +864,15 @@ describe("multi-site baseline", () => {
     console.table(replays);
     console.log("MULTISITE_BASELINE", JSON.stringify({ tier: TIER, peakRssMb, headline: summary.headline }));
 
-    // Today a site member sees exactly what an all-facilities member sees, apart from the reports.
-    for (const what of ["sync page at 50%", "bootstrap (windowed)"]) {
-      const [all, restricted] = viewers.map((v) =>
-        results.find((r) => r.viewer === v.key && r.what === what)!,
-      );
-      expect(restricted!.items).toBe(all!.items);
-    }
+    const itemsOf = (what: string) =>
+      viewers.map((v) => results.find((r) => r.viewer === v.key && r.what === what)!.items);
+    // Tasks are Never scoped, so the bootstrap's tasks are the same for both, before and after Phase 1.
+    const [allTasks, restrictedTasks] = itemsOf("bootstrap (windowed)");
+    expect(restrictedTasks).toBe(allTasks);
+    // Without the stamp a site member sees exactly what an all-facilities member sees on `/sync`.
+    // With it (Phase 1), the facility filter drops other facilities' rows from their pages.
+    const [allChanges, restrictedChanges] = itemsOf("sync page at 50%");
+    if (SYNC_FACILITY_COLUMN) expect(restrictedChanges!).toBeLessThan(allChanges!);
+    else expect(restrictedChanges).toBe(allChanges);
   }, 7_200_000);
 });

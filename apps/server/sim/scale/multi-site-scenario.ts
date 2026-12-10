@@ -98,17 +98,22 @@ export function memberSpecs(count: number, facilities: number): MemberSpec[] {
 
 /**
  * The same module levels for every scenario member, so an all-facilities member and a site member
- * differ only in facility scope.
+ * differ only in facility scope. Every module in `SYNC_MIX` is readable, hard dependencies
+ * included (`resolveModuleAccess` drops a module whose `dependsOn` isn't readable): Despatch and
+ * Sales need Customers, Training needs People, Food items needs Items.
  */
 export const MEMBER_ACCESS: Partial<Record<ModuleId, ModuleAccessLevel>> = {
   items: "read",
+  food_items: "read",
   recipes: "read",
   stock: "write",
   waste: "write",
   production: "write",
   routings: "read",
   demand: "read",
+  customers: "read",
   despatch: "read",
+  sales: "read",
   purchasing: "read",
   haccp: "write",
   site: "write",
@@ -118,6 +123,7 @@ export const MEMBER_ACCESS: Partial<Record<ModuleId, ModuleAccessLevel>> = {
   maintenance: "read",
   quality: "read",
   people: "read",
+  training: "read",
   attendance: "write",
   workforce: "read",
 };
@@ -144,12 +150,43 @@ export const SYNC_MIX: Record<string, number> = {
 };
 
 /**
- * Modules whose generated rows belong to one facility in the plan (Required or Derived in
- * section 4). Each generated row of these gets an intended facility, and its `locationId`,
- * `outputLocationId` and `lineId` point at that facility's anchors. Rows of other modules are
- * unscoped (null).
+ * Entities whose generated sync rows carry an intended facility, by the plan's classes
+ * (docs/plans/multi-site.md, section 4): Required ones, and Derived ones whose anchor is Required
+ * or, for purchasing, the order's delivery location. Every other entity is generated unscoped
+ * (null): Never ones (stock lots, tasks, items, recipes, customers, training and the rest), and
+ * Optional ones, which are generated as group records (HACCP plans and their CCPs, assets and
+ * their HACCP schedules, checklist templates and their items, sales orders, quality records,
+ * staff). `recordChanges` asserts a null stamp for Never entities in Phase 1, so a lot must never
+ * carry one.
+ *
+ * Every row, scoped or not, has its `locationId`, `outputLocationId`, `deliveryLocationId` and
+ * `lineId` pointed at the anchors of one facility, which is the stamped one when it's stamped.
  */
-export const SCOPED_MIX = new Set(["stock", "production", "haccp", "site", "checklists", "despatch"]);
+export const FACILITY_STAMPED_ENTITIES = new Set([
+  // Stock: locations Required, movements Derived. Lots are Never.
+  "stock_location",
+  "stock_movement",
+  // Production: batches Required, records Derived.
+  "production_batch",
+  "production_record",
+  // HACCP: monitoring records Required. Plans are Optional (generated as group plans), and an
+  // asset's HACCP schedule follows its asset, Optional for equipment (generated as group-owned).
+  "haccp_ccp_log",
+  "haccp_cleaning_record",
+  "haccp_corrective_action",
+  // Site programmes: storage units Required, readings Derived.
+  "site_storage_unit",
+  "site_storage_reading",
+  // Checklists: checks Required, their results Derived. Templates are Optional.
+  "checklist_check",
+  "checklist_check_item",
+  // Despatch: Required (the ship-from facility).
+  "despatch",
+  // Purchasing: orders Derived from the delivery location, lines and receipts from the order.
+  "purchase_order",
+  "purchase_order_line",
+  "purchase_receipt",
+]);
 
 // ─── Phase 1 hooks ──────────────────────────────────────────────────────────────
 
@@ -194,13 +231,4 @@ export async function applyFacilityScope(
       .values(grants.slice(at, at + 1_000))
       .onConflictDoNothing();
   }
-}
-
-/**
- * Extra query string a viewer sends to choose facilities (the plan's switcher, `?facility=`).
- * Empty today: `/bootstrap` and `/sync` take no facility. Phase 1 can return
- * `facility=<code>` for a selection to time the filtered snapshot.
- */
-export function facilitySelection(_viewer: MemberSpec, _facilities: FacilitySpec[]): string {
-  return "";
 }

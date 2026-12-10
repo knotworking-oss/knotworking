@@ -31,6 +31,8 @@ import { toast } from "sonner";
 import { CycleSettingsCard } from "@/components/cycle-settings-card";
 import type { Team, WorkflowState } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
+import { FacilityPicker } from "@/components/facilities";
 import { WorkflowEditor } from "./workflow-editor";
 
 interface Person {
@@ -171,10 +173,14 @@ function GeneralCard({ slug, team, canManage }: { slug: string; team: Team; canM
   const [icon, setIcon] = useState(team.icon ?? "");
   const [color, setColor] = useState<TagColorName>(team.color);
   const [description, setDescription] = useState(team.description ?? "");
+  const currentFacility = (team as { facilityId?: string | null }).facilityId ?? null;
+  const [facilityId, setFacilityId] = useState<string | null>(currentFacility);
+  const { facilities, facilityNoun } = useWorkspace();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const dirty =
+    facilityId !== currentFacility ||
     name !== team.name ||
     key !== team.key ||
     icon !== (team.icon ?? "") ||
@@ -189,7 +195,14 @@ function GeneralCard({ slug, team, canManage }: { slug: string; team: Team; canM
       const saved = await unwrap(
         browserApi().v1.workspaces[":slug"].teams[":id"].$patch({
           param: { slug, id: team.id },
-          json: { name, key, color, icon: icon.trim() || null, description: description.trim() || null },
+          json: {
+            name,
+            key,
+            color,
+            icon: icon.trim() || null,
+            description: description.trim() || null,
+            ...(facilityId !== currentFacility ? { facilityId } : {}),
+          },
         }),
       );
       toast.success("Team saved");
@@ -248,6 +261,16 @@ function GeneralCard({ slug, team, canManage }: { slug: string; team: Team; canM
               </Field>
             </div>
             {error && <FieldDescription className="text-destructive">{error}</FieldDescription>}
+            <FacilityPicker
+              id="team-facility"
+              mode="optional"
+              facilities={facilities}
+              noun={facilityNoun}
+              value={facilityId}
+              onChange={setFacilityId}
+              disabled={!canManage}
+              className="max-w-sm"
+            />
             <Field>
               <FieldLabel htmlFor="team-description">Description</FieldLabel>
               <Textarea

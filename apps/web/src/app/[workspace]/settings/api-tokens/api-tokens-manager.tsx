@@ -27,11 +27,11 @@ import {
 } from "@knotworking/ui/components/select";
 import { Spinner } from "@knotworking/ui/components/spinner";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@knotworking/ui/components/tabs";
-import { Check, Copy, KeyRound, Pencil, Plus, TriangleAlert, Trash2 } from "lucide-react";
+import { Check, Copy, KeyRound, MapPin, Pencil, Plus, TriangleAlert, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { toast } from "sonner";
-import { tokenActionList, type ModuleId, type TokenActionId } from "@knotworking/core";
+import { facilityNounLabel, tokenActionList, type ModuleId, type TokenActionId } from "@knotworking/core";
 import type { ApiToken } from "@/lib/api";
 import {
   claudeCodeCommand,
@@ -47,6 +47,7 @@ import {
   type TokenScope,
 } from "@/lib/api-tokens";
 import { browserApi, unwrap, unwrapEmpty } from "@/lib/auth-client";
+import { offeredFacilities } from "@/lib/facilities";
 import { formatLongDate } from "@/lib/format";
 import { relativeTime } from "@/lib/relative-time";
 import { useWorkspace } from "@/lib/workspace-store";
@@ -63,6 +64,7 @@ export function ApiTokensManager({ slug, tokens }: { slug: string; tokens: ApiTo
   const [revealed, setRevealed] = useState<Revealed | null>(null);
   const [revoking, setRevoking] = useState<ApiToken | null>(null);
   const [editing, setEditing] = useState<ApiToken | null>(null);
+  const [editingFacilities, setEditingFacilities] = useState<ApiToken | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const sorted = [...tokens].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
@@ -103,7 +105,13 @@ export function ApiTokensManager({ slug, tokens }: { slug: string; tokens: ApiTo
           <Card className="gap-0 py-0">
             <ul>
               {sorted.map((t) => (
-                <TokenRow key={t.id} token={t} onRevoke={() => setRevoking(t)} onEdit={() => setEditing(t)} />
+                <TokenRow
+                  key={t.id}
+                  token={t}
+                  onRevoke={() => setRevoking(t)}
+                  onEdit={() => setEditing(t)}
+                  onEditFacilities={() => setEditingFacilities(t)}
+                />
               ))}
             </ul>
           </Card>
@@ -112,6 +120,10 @@ export function ApiTokensManager({ slug, tokens }: { slug: string; tokens: ApiTo
 
       <RevokeDialog token={revoking} onOpenChange={(o) => !o && setRevoking(null)} />
       <EditActionsDialog token={editing} onOpenChange={(o) => !o && setEditing(null)} />
+      <EditFacilitiesDialog
+        token={editingFacilities}
+        onOpenChange={(o) => !o && setEditingFacilities(null)}
+      />
     </div>
   );
 }
@@ -137,6 +149,8 @@ function CreateTokenForm({
   // Person-only actions the token may use (none by default); an owner or admin must also allow each.
   const [actions, setActions] = useState<TokenActionId[]>([]);
   const [orderLimit, setOrderLimit] = useState("");
+  // Facilities the token may see. `null` = every facility you can see (including ones you gain later).
+  const [facilities, setFacilities] = useState<string[] | null>(null);
   const toggleModule = (id: string, on: boolean) => {
     const current = allowed ?? usable.map((m) => m.id);
     const next = on ? [...current, id] : current.filter((m) => m !== id);
@@ -160,6 +174,7 @@ function CreateTokenForm({
             expiresInDays: Number(days),
             modules: allowed as ModuleId[] | null,
             tokenActions: actions,
+            facilities,
             ...(actions.includes("purchasing.send") ? { maxOrderValue: limit } : {}),
           },
         }),
@@ -170,6 +185,7 @@ function CreateTokenForm({
       setAllowed(null);
       setActions([]);
       setOrderLimit("");
+      setFacilities(null);
       setDays(String(DEFAULT_TOKEN_EXPIRY_DAYS));
       router.refresh();
     } catch (err) {
@@ -260,6 +276,8 @@ function CreateTokenForm({
                   </FieldDescription>
                 </Field>
               )}
+
+              <TokenFacilitiesField idPrefix="new" value={facilities} onChange={setFacilities} />
 
               {scope === "write" && (
                 <TokenActionsField
@@ -589,16 +607,152 @@ function EditActionsDialog({
   );
 }
 
+/**
+ * Which of this workspace's facilities a token may see: every one you can see (the default, which
+ * follows your own access as it changes) or only those ticked. It can only take facilities away:
+ * the API still intersects it with your own facilities on every call. Shown only when there is a
+ * choice (two or more active facilities you can see).
+ */
+export function TokenFacilitiesField({
+  idPrefix,
+  value,
+  onChange,
+}: {
+  idPrefix: string;
+  value: string[] | null;
+  onChange: (next: string[] | null) => void;
+}) {
+  const { facilities, facilityNoun } = useWorkspace();
+  const choosable = offeredFacilities(facilities);
+  if (choosable.length <= 1) return null;
+  const plural = facilityNounLabel(facilityNoun, { plural: true, lower: true });
+  const here = new Set(facilities.map((f) => f.id));
+  const isAllowed = (id: string) => value === null || value.includes(id);
+  const toggle = (id: string, on: boolean) => {
+    const current = value ?? choosable.map((f) => f.id);
+    // Facilities of other workspaces on the same token are kept as they are.
+    const elsewhere = current.filter((f) => !here.has(f));
+    const mine = current.filter((f) => here.has(f) && f !== id);
+    const next = on ? [...mine, id] : mine;
+    onChange(value === null && choosable.every((f) => next.includes(f.id)) ? null : [...elsewhere, ...next]);
+  };
+  return (
+    <Field>
+      <FieldLabel id={`${idPrefix}-facilities-label`}>
+        {facilityNounLabel(facilityNoun, { plural: true })}
+      </FieldLabel>
+      <div className="flex items-center gap-2">
+        <Checkbox
+          id={`${idPrefix}-facilities-all`}
+          checked={value === null}
+          onCheckedChange={(on) => onChange(on === true ? null : choosable.map((f) => f.id))}
+        />
+        <Label htmlFor={`${idPrefix}-facilities-all`}>
+          Every {facilityNounLabel(facilityNoun, { lower: true })} you can see
+        </Label>
+      </div>
+      {value !== null && (
+        <div
+          role="group"
+          aria-labelledby={`${idPrefix}-facilities-label`}
+          className="flex flex-wrap gap-x-5 gap-y-2"
+        >
+          {choosable.map((f) => (
+            <div key={f.id} className="flex items-center gap-2">
+              <Checkbox
+                id={`${idPrefix}-facility-${f.id}`}
+                checked={isAllowed(f.id)}
+                onCheckedChange={(on) => toggle(f.id, on === true)}
+              />
+              <Label htmlFor={`${idPrefix}-facility-${f.id}`}>
+                {f.name} <span className="text-muted-foreground">({f.code})</span>
+              </Label>
+            </div>
+          ))}
+        </div>
+      )}
+      <FieldDescription>
+        Limit a till or site integration to its {plural}. The token never sees one you can&apos;t.
+      </FieldDescription>
+    </Field>
+  );
+}
+
+function EditFacilitiesDialog({
+  token,
+  onOpenChange,
+}: {
+  token: ApiToken | null;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const router = useRouter();
+  const { facilityNoun } = useWorkspace();
+  const [value, setValue] = useState<string[] | null>(null);
+  const [pending, setPending] = useState(false);
+  const [shown, setShown] = useState<ApiToken | null>(null);
+  if (token !== shown) {
+    setShown(token);
+    setValue(token?.facilities ?? null);
+  }
+
+  async function save() {
+    if (!token) return;
+    setPending(true);
+    try {
+      await unwrap(
+        browserApi().v1.me["api-tokens"][":id"].$patch({
+          param: { id: token.id },
+          json: { facilities: value },
+        }),
+      );
+      toast.success(`${token.name} updated`);
+      onOpenChange(false);
+      router.refresh();
+    } catch (err) {
+      toast.error(tokenErrorMessage(err));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog open={token !== null} onOpenChange={onOpenChange}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>
+            {facilityNounLabel(facilityNoun, { plural: true })} for {token?.name}
+          </DialogTitle>
+          <DialogDescription>Changes apply to the token&apos;s next call.</DialogDescription>
+        </DialogHeader>
+        <TokenFacilitiesField idPrefix="edit" value={value} onChange={setValue} />
+        <DialogFooter>
+          <DialogClose asChild>
+            <Button variant="outline">Cancel</Button>
+          </DialogClose>
+          <Button disabled={pending} onClick={save}>
+            {pending && <Spinner />} Save
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 function TokenRow({
   token,
   onRevoke,
   onEdit,
+  onEditFacilities,
 }: {
   token: ApiToken;
   onRevoke: () => void;
   onEdit: () => void;
+  onEditFacilities: () => void;
 }) {
   const timeZone = useWorkspaceTimeZone();
+  const { facilities, facilityNoun } = useWorkspace();
+  const choosable = offeredFacilities(facilities);
+  const listed = facilities.filter((f) => token.facilities?.includes(f.id));
   const expired = isTokenExpired(token);
   return (
     <li className="flex flex-col gap-2 border-b px-4 py-3 last:border-b-0 sm:flex-row sm:items-center sm:gap-4">
@@ -608,6 +762,13 @@ function TokenRow({
           <Badge variant={token.scope === "write" ? "default" : "secondary"}>{token.scope}</Badge>
           {token.modules && (
             <Badge variant="outline">{token.modules.length ? token.modules.join(", ") : "no modules"}</Badge>
+          )}
+          {token.facilities && (
+            <Badge variant="outline">
+              {listed.length
+                ? listed.map((f) => f.code).join(", ")
+                : `no ${facilityNounLabel(facilityNoun, { plural: true, lower: true })} here`}
+            </Badge>
           )}
           {expired && <Badge variant="destructive">Expired</Badge>}
           {token.scope === "write" && (
@@ -639,6 +800,17 @@ function TokenRow({
           onClick={onEdit}
         >
           <Pencil /> Actions
+        </Button>
+      )}
+      {choosable.length > 1 && (
+        <Button
+          variant="ghost"
+          size="sm"
+          className="self-start text-muted-foreground sm:self-center"
+          aria-label={`Edit ${facilityNounLabel(facilityNoun, { plural: true, lower: true })} of ${token.name}`}
+          onClick={onEditFacilities}
+        >
+          <MapPin /> {facilityNounLabel(facilityNoun, { plural: true })}
         </Button>
       )}
       <Button

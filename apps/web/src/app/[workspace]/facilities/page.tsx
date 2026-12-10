@@ -7,7 +7,7 @@ import { notFound } from "next/navigation";
 import { PageHeader } from "@/components/page-header";
 import {
   getFacilities,
-  getFacilityAccess,
+  getMemberFacilityAccess,
   getFacilityAssignments,
   getFacilityProduction,
   getFacilityStock,
@@ -63,7 +63,7 @@ export default async function FacilitiesPage({
       ? await Promise.all([
           site ? null : getFacilityAssignments(slug),
           site ? getMembers(slug) : null,
-          site ? getFacilityAccess(slug, site.id) : null,
+          site ? getMemberFacilityAccess(slug) : null,
         ])
       : null;
   const nextOffset = stockReport?.nextOffset ?? plan?.nextOffset;
@@ -121,7 +121,7 @@ export default async function FacilitiesPage({
               site={site}
               assignments={settings[0]}
               members={settings[1]?.members ?? []}
-              grants={settings[2]?.grants.map(({ userId }) => userId) ?? []}
+              access={settings[2]?.members ?? []}
             />
           )}
           {stockReport && (

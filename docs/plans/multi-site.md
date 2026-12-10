@@ -297,7 +297,7 @@ The Phase 1 columns are the same tier on the same machine, measured on 2026-12-1
 
 ### Phase 1: foundation (L)
 
-**In progress.** Part A (the backend foundation: core, the migration, server context, sync and bootstrap filtering, settings routes, notifications and attachments, token narrowing, route classification and the leak suite) is merged; part B adds the web UI, MCP, team labels and the docs rewrite. See [facilities.md](../facilities.md) for what part A provides.
+**Done.** Part A (the backend foundation: core, the migration, server context, sync and bootstrap filtering, settings routes, notifications and attachments, token narrowing, route classification and the leak suite) and part B (the web switcher, settings, member access and token allowlist editors, chip and picker, MCP's `list_facilities` and `facility` convention, team labels and the docs) are merged. Facility time zones are stored but not read until a phase needs them (question 4). See [facilities.md](../facilities.md).
 
 - Core: `facilityScope` on `ModuleDefinition`, `resolveFacilityAccess`, schemas for facilities, scope, caps and the token allowlist, `facilityTimeZone`, and the effective-level function with tests.
 - DB: the foundation migration (section 7) and the `recordChanges` stamp and assertion.

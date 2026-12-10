@@ -155,6 +155,32 @@ API tokens act with their owner's module access, optionally narrowed to a module
 
 Routes: `GET /v1/workspaces/:slug/modules` (the caller's modules and levels; tokens allowed), `GET …/members/module-access` and `PUT …/members/:userId/module-access/:moduleId` with `{ "level": "none" | "read" | "write" | "manage" | null }` (admins, sessions only; `null` clears the grant).
 
+## Facility scope
+
+Module access says what a member may do in a module; facility scope says **where**. A member is `all` facilities or `selected` ones, each with a cap (`full` or `read`); see [facilities.md](facilities.md#who-sees-which-facility). A module that holds records belonging to a place (a check at a site, stock at a location, a shift at an outlet) declares that, and the platform then keeps records at other facilities away from restricted members on every surface.
+
+**Declare a class for every sync entity** in `facilityScope` on the module's definition in `packages/core/src/modules.ts`:
+
+| Class              | Use it for                                                                                             | Sync stamp                                          |
+| ------------------ | ------------------------------------------------------------------------------------------------------ | --------------------------------------------------- |
+| `required`         | Records that always happen somewhere: a column `facility_id not null`                                  | Always the record's facility                        |
+| `optional`         | Records that may belong to one facility or to the group (null), e.g. a group-wide procedure            | The facility, or none for a group record            |
+| `derived:<anchor>` | Records whose facility is another entity's: a lot's comes from its location, a reading's from its unit | The anchor's; required if the chain ends `required` |
+| `never`            | Master data shared by every facility (items, recipes, customers)                                       | Never                                               |
+| `label`            | A facility for filtering and reporting that never restricts (teams)                                    | Never: a stamp would hide it                        |
+
+A module that declares nothing is `never` throughout, which is where every module starts. Once it declares `facilityScope` it must classify every entity it owns and nothing else, and a `derived` anchor must exist (`facilityScopeManifestProblems`, checked by `modules.test.ts`).
+
+**Then, on the server:**
+
+- **Stamp sync changes.** Pass `facilityId` to `recordChanges` for each change of a scoped entity. Outside production `recordChanges` throws when a stamp doesn't fit the class (`facilityStampProblem`): a missing stamp on a `required` entity would leak it to everyone. `/sync` drops changes stamped with a facility the caller can't see (`filterChangesByFacility`), and the bootstrap filters the same way.
+- **Filter lists.** Add `facilityFilter(c, table.facilityId)` (or `"optional"` to keep group rows) to every list, report, search and export query. All-facilities callers get no predicate at all.
+- **Assert on gets and writes.** Call `assertFacility(c, record.facilityId, "read" | "write")` on every single-record read and every write, and on every facility a write moves a record to. An invisible facility answers 404 (the record doesn't reveal it exists), a `read` cap answers `403 facility_read_only`. Archived facilities refuse new records (`409 facility_archived`).
+- **Classify every route** in `FACILITY_ROUTE_RULES` (`apps/server/src/modules/facility-scope.ts`): `scoped` (it filters and asserts), `unscoped` (nothing it touches has a facility) or `all_facilities` (trace, recall, workspace-wide exports, moving anchors), which `facilityGuard` refuses to restricted members with `403 facility_scope_required`. `route-classification.test.ts` fails for an unclassified route of a module with scoped entities.
+- **Add a fixture to the leak suite** (`apps/server/src/facility-leaks.test.ts`) for every scoped entity. It creates a record at facilities A and B and checks that a member and a token restricted to A never see B's through any surface: list, get, write, bootstrap, `/sync`, and the search, export, BI and MCP surfaces the fixture names.
+
+**In the web app**, filter scoped lists with `useFacilityFilter()` (it follows the switcher and `?facility=`), show `FacilityChip` on rows, offer `FacilityPicker` on create forms (pre-filled from the switcher), and gate actions with `canInFacility(moduleId, level, facilityId)`. **In MCP**, list tools take the `facility` parameter (`facilityParam`) as a filter, and create tools resolve it with `resolveFacility` ([mcp.md](mcp.md#4-tools)). **Dates** at a facility use `facilityTimeZone`, once the module's phase switches to it ([architecture.md](architecture.md#facility-time-zones)).
+
 ## API access for person-only actions
 
 Some workspace routes refuse API tokens (and so the MCP server and integrations) and need a signed-in person. They come in two kinds. Code: `packages/core/src/token-actions.ts`, `apps/server/src/{middleware,services,routes}/token-actions.ts`, `token-actions.test.ts`.
@@ -200,6 +226,7 @@ A module is done when all of this is true. The tests named here fail if a step i
 8. **Web**: pages under `apps/web/src/app/[workspace]/<route>/` with a `requireModule` layout, an entry in `apps/web/src/lib/sidebar-nav.ts` (the sidebar area for the module: its pages and the access each needs; `sidebar-nav.test.ts` checks that every link is a real page and every top-level route belongs to an area), new top-level routes added to `RESERVED_WORKSPACE_SLUGS` and `deploy/Caddyfile`, components shown on `/design`.
 9. **Dates**: decide every business date in the workspace's time zone (`todayIn(c)`, `workspaceToday`, the `@knotworking/core` `time-zone.ts` helpers; see [architecture.md](architecture.md#the-workspace-time-zone)), never with `toISOString().slice(0, 10)` or the browser's zone.
 10. **Docs**: a section here and in `docs/data-model.md`; tools listed in `docs/mcp.md`.
+11. **Facility scope**: declare the class of every table, stamp sync changes, filter lists, assert on gets and writes. `facilityScope` on the definition classifies every sync entity (`required`, `optional`, `derived:<anchor>`, `never` or `label`); `recordChanges` gets each scoped change's `facilityId`; lists use `facilityFilter`; gets and writes use `assertFacility`; every route is in `FACILITY_ROUTE_RULES`, and every scoped entity has a leak-suite fixture. A module with no place-bound records declares nothing and is `never`. See [Facility scope](#facility-scope).
 
 ## Risk register
 

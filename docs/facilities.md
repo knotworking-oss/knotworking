@@ -1,52 +1,119 @@
-# Facilities and outlets
+# Facilities
 
-Facilities provide a register and read-only views of stock on hand and the open production plan by location. A facility can represent a factory, outlet, warehouse or other operating location. **Site programmes** remains the food safety prerequisite programme module.
+A facility is a place the workspace works from: a factory, warehouse, outlet, store, kitchen, office or anything else. Every workspace has at least one. A business with one site never needs to think about them: with one facility the switcher, pickers and chips stay hidden and everything works as before.
 
-## Set up the register
+Facilities do three things:
 
-1. Open **Facilities** from the workspace menu. The menu appears for owners and admins with Stock or Production access, and for members who can see at least one facility and have access to at least one of those modules.
-2. Open **Manage facilities** and add a name and a unique code for each facility. Codes are stored in uppercase.
-3. Assign each stock location and production line to one facility. Assignments require management access to the relevant module. Choose **Unassigned** to clear an assignment.
-4. Set each member's facility access: **All facilities**, or **Selected facilities** with `full` or `read` on each. Owners and admins always have all facilities. A deactivated member keeps their rows, which apply again on reactivation.
+- **Scope access.** An owner or admin can limit a member to some facilities, with `full` or `read` at each. Records that a module marks as facility-scoped are then invisible to that member at the other facilities, everywhere: lists, reads, sync, search, notifications, attachments and MCP.
+- **Filter.** A switcher in the sidebar narrows what a member sees to one or several of the facilities they can see. It's a filter, not a permission.
+- **Report.** The facility reports show stock on hand and the open production plan by facility.
 
-Every workspace has a primary facility. Migration `0163_facility_foundation` creates one coded `MAIN` for each workspace that had none (and new workspaces get one when they're created), and gives every existing member all facilities. A workspace with one facility behaves as it did before. The migration preserves existing operational data. Existing and newly created stock locations and lines start unassigned. An admin can assign all current resources to one facility for a single-site workspace or assign resources individually for a multi-site workspace. Use the assignment lists to find unassigned resources.
+**Site programmes** stays the food safety prerequisite programme module; it isn't the facility register.
+
+Facility scope narrows; it never isolates. Shared master data (items, recipes, customers, suppliers, people) stays workspace-wide, and modules that don't declare scoped records keep their workspace-wide visibility. Use separate workspaces when people need real data isolation. The design and the phase plan are in [plans/multi-site.md](plans/multi-site.md).
+
+## The register
+
+Open **Facilities** from the workspace menu, then **Manage facilities** (owners and admins). Each facility has:
+
+| Field     | Meaning                                                                                                                                                                                                |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Code      | Short and unique, stored in uppercase (`LEEDS`). The switcher's `?facility=` links and MCP's `facility` parameter use it                                                                               |
+| Name      | What people read                                                                                                                                                                                       |
+| Kind      | `factory`, `warehouse`, `outlet`, `store`, `kitchen`, `office` or `other`. Used for icons and defaults only, never for access                                                                          |
+| Region    | Optional. The switcher and the access editor group facilities by it                                                                                                                                    |
+| Address   | Optional, plain text                                                                                                                                                                                   |
+| Phone     | Optional                                                                                                                                                                                               |
+| Time zone | Optional IANA zone. Empty means the workspace's. The field appears once the workspace has two facilities (or the facility already has a zone). See [Time zones](#time-zones)                           |
+| Status    | **Active** or **Archived**. An archived facility accepts no new records, keeps its history readable, and leaves the switcher and pickers. Restore it from the same page. The primary can't be archived |
+
+The same page sets the **primary facility** (where single-site data lives; migration `0163_facility_foundation` created one coded `MAIN` for every workspace, and new workspaces get one) and the **facility noun**: what the workspace calls a facility in the UI, from a fixed list (Facility, Site, Outlet, Store, Branch, Kitchen, Factory). Code, the API and MCP always say `facility`.
+
+**Assignments.** Each stock location and production line can be assigned to one facility (it needs `manage` on Stock or Production). Choose **Unassigned** to clear it. Existing locations and lines start unassigned; the assignment lists show what's left.
+
+## Who sees which facility
+
+Under **Settings → Members → Facility access** (owners and admins; shown once the workspace has two facilities, or anyone is already restricted) each member is either:
+
+- **All facilities**: every facility, including ones added later. Owners and admins are always this; their row can't be edited.
+- **Selected facilities**: only the facilities ticked, each with a cap. `full` keeps the member's module level there. `read` caps it at read: they can see the facility's records but not change them (`403 facility_read_only`).
+
+The editor groups facilities by region with a "Select all in region" shortcut, and sets the member's **default facility**, where their switcher starts. A member without access to their default facility starts at "All".
+
+Module access still decides everything else: facility scope only narrows. The level a member has on a record is the smaller of their module level and their cap at the record's facility (`effectiveFacilityLevel` in core).
+
+**New guests start with no facilities** (`selected`, none ticked), so they see no facility-scoped records until an admin grants some; the invite dialog says so once the workspace has two facilities. Members and admins start with all facilities. Migration `0163` gave every existing member all facilities, so nobody lost access; an admin narrows afterwards.
+
+A deactivated member keeps their facility rows, which apply again on reactivation.
+
+**API tokens** can carry a facility allowlist (Settings → API tokens, on create or with **Facilities** on a token). It can only narrow: at each request the token sees the facilities that are both on its list and visible to its owner now, so a token never reaches further than its owner, even if the owner loses a facility later. The settings page offers only the facilities the creator can see.
+
+## The switcher
+
+The switcher sits in the sidebar under the area switcher. It's hidden unless the member can see two or more active facilities. It offers **All facilities**, each visible facility grouped by region, and **Several…** (a checklist). The choice is remembered per member, workspace and device (local storage), and starts from the member's default facility.
+
+It filters the member's snapshot in the browser: nothing is fetched, so switching is instant and works offline, and it can never show more than the server sent. List pages read and write `?facility=` (one code, several comma-separated, or `all`) so links can be shared; a link naming a facility the reader can't see is ignored.
+
+- **Scoped records** at a facility outside the selection are hidden. Records at a facility the member can't see are never in the snapshot in the first place.
+- **Labels** (teams, see below) filter but never restrict: a team labelled with another facility is hidden by the switcher but stays reachable, and the team you're in always shows.
+- **Group records** (an `optional` class with no facility) always show.
+
+Records show their facility as a chip, coloured from the facility, while the switcher is on **All** or several. Create forms show a facility picker only when the member can see more than one active facility; optional classes offer "Group (all facilities)". Both components (`FacilityChip`, `FacilityPicker` in `apps/web/src/components/facilities.tsx`) are on `/design`.
+
+`useWorkspace()` exposes `facilities`, `facilityAccess`, `defaultFacilityId`, `facilityNoun` and `canInFacility(moduleId, level, facilityId)`, the client-side mirror of the server's check. A member's own access change (or an archived facility) redraws open pages without a reload.
+
+## Team labels
+
+A team can carry an optional facility label (team settings, or the new-team dialog). It's a `label` class: it filters the team list and the sidebar by the switcher, shows as a chip, and restricts nothing. A member restricted to Leeds still sees a team labelled York and its tasks. Choosing an archived facility for a team is refused (`409 facility_archived`); a team already labelled with one keeps it.
+
+## Time zones
+
+A facility's `timeZone` overrides the workspace zone for that facility's business dates; null follows the workspace. `facilityTimeZone(facility, workspaceZone)` in core resolves it (an invalid stored value falls back too).
+
+Phase 1 stores the zone but nothing reads it yet: every module still decides "today" in the workspace zone, so setting a zone changes nothing today. Each later phase switches its own "today" and daily-record logic to the facility's zone, with two-zone tests for its surfaces (decision 4 in the plan).
 
 ## Read the reports
 
 - **Stock on hand** sums live ledger balances by facility and item in the item's base unit. All lot statuses contribute. Unassigned locations are excluded, and a reassignment changes which facility shows the existing balance. This is a current balance report.
 - **Production plan** lists planned and in-progress batches over an inclusive date range of up to 90 days. The default range is today through the next 13 days in the workspace's time zone. A plan must have an assigned line. If an output location is set, it must resolve to the same facility. The view summarizes planned output and does not calculate material availability, capacity, readiness or reservation coverage.
-- **All facilities** lets owners and admins review the assigned rows together, with the facility shown on every row. The corresponding module's read permission still applies. This view excludes unresolved assignments, so totals can differ from workspace-wide Stock or Production.
+- **All facilities** puts the facilities the caller can see together, with the facility on every row. The module's read permission still applies. Unresolved assignments are left out, so totals can differ from workspace-wide Stock or Production.
 
-## Access boundary
+## For module authors
 
-Facility access narrows what a member sees on facility-scoped surfaces: the facility register and reports, and records that a module marks as facility-scoped (none yet). Anyone who can read a workspace module retains that module's workspace-wide visibility and any existing write privileges, including transfers across locations and production transactions that use stock in another facility. Use separate workspaces where users need actual data isolation.
+Every module declares the facility scope of each sync entity in `facilityScope` on its definition. See [Facility scope](modules.md#facility-scope) in the module guide (contract item 11). In short:
 
-Workspace-wide operational endpoints and linked lookups retain their existing module rules. These include Stock and Production, purchasing and goods-in, demand and material planning, job cards, costing, despatch, trace and recall, and QA. Search, exports, dashboards, automation, and the sync payloads of unscoped modules continue to use workspace and module permissions where they expose operational data. Existing API token, assistant and MCP permissions apply to those surfaces.
+| Class              | Meaning                                                                              |
+| ------------------ | ------------------------------------------------------------------------------------ |
+| `required`         | Every row belongs to one facility                                                    |
+| `optional`         | A row belongs to one facility or to the group (null)                                 |
+| `derived:<anchor>` | The row's facility is its anchor's (a lot's location, a check's area)                |
+| `never`            | Workspace-wide master data                                                           |
+| `label`            | A facility for filtering only; never restricts and never stamps sync changes (teams) |
 
-The facility register and members' facility access are in bootstrap (`facilities`) and sync (`facility`, `facility_access`, `facility_scope`); assignments and reports are session-only and not registered in search, exports, dashboards, automation or the agent catalogue. Facility reports are fetched on request. There is no facility-scoped transfer, production write, historical assignment, export or offline workflow.
+No module declares scoped entities yet; each phase of the plan scopes its modules. Until then, a module's records keep workspace-wide visibility for anyone who can read the module, including transfers between locations and production that uses stock elsewhere.
 
-## API and module integration
+## API
 
-All routes are under `/v1/workspaces/:slug`. Facility routes are under `/facilities`.
+All routes are under `/v1/workspaces/:slug`.
 
-| Method and path                                                     | Purpose                                                                                                                                                                                                    |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /facilities`                                                   | List the facilities the caller can see, with `primaryFacilityId`, `facilityNoun`, `allFacilities`, `canManage` and report capabilities. Each facility carries the caller's `cap` (`full` or `read`)        |
-| `GET /facilities/:id`                                               | Read one visible facility. An invisible or unknown ID returns 404                                                                                                                                          |
-| `POST /facilities`, `PATCH /facilities/:id`                         | Create or update a facility, for admins. Fields: `name`, `code`, `kind`, `region`, `address`, `phone`, `timeZone`, and `status` (`active` or `archived`) on update. The primary facility can't be archived |
-| `PATCH /facilities/settings`                                        | Set `primaryFacilityId` or `facilityNoun`, for admins                                                                                                                                                      |
-| `GET /facilities/assignments`                                       | List live stock locations and production lines with their assignment, for admins                                                                                                                           |
-| `PUT /facilities/assignments/stock/:id`, `PUT …/production/:id`     | Set or clear `facilityId`                                                                                                                                                                                  |
-| `GET /facilities/:scope/stock`, `GET /facilities/:scope/production` | Read a report for one visible facility ID, or `all` for the facilities the caller can see. Each accepts `offset` and returns `nextOffset`. Production also accepts `from` and `to`                         |
-| `GET /members/facility-access`                                      | Every member's scope, default facility and facility rows, for admins                                                                                                                                       |
-| `GET /members/:userId/facility-access`, `PUT …`                     | Read or replace one member's access: `{ scope: "all" \| "selected", facilities: [{ facilityId, cap }], defaultFacilityId? }`, for admins. Owners and admins return 409 `always_all_facilities`             |
+| Method and path                                                     | Purpose                                                                                                                                                                                                                        |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /facilities`                                                   | The facilities the caller can see, each with their `cap` (`full` or `read`), plus `primaryFacilityId`, `facilityNoun`, `defaultFacilityId` (the caller's, while visible), `allFacilities`, `canManage` and report capabilities |
+| `GET /facilities/:id`                                               | One visible facility. An invisible or unknown id is 404                                                                                                                                                                        |
+| `POST /facilities`, `PATCH /facilities/:id`                         | Create or update a facility (admins): `name`, `code`, `kind`, `region`, `address`, `phone`, `timeZone`, and `status` on update. The primary can't be archived                                                                  |
+| `PATCH /facilities/settings`                                        | Set `primaryFacilityId` or `facilityNoun` (admins)                                                                                                                                                                             |
+| `GET /facilities/assignments`                                       | Live stock locations and production lines with their assignment (admins)                                                                                                                                                       |
+| `PUT /facilities/assignments/stock/:id`, `PUT …/production/:id`     | Set or clear `facilityId`                                                                                                                                                                                                      |
+| `GET /facilities/:scope/stock`, `GET /facilities/:scope/production` | A report for one visible facility id, or `all`. Each takes `offset` and returns `nextOffset`; production also takes `from` and `to`                                                                                            |
+| `GET /members/facility-access`                                      | Every member's scope, default facility and facility rows (admins)                                                                                                                                                              |
+| `GET /members/:userId/facility-access`, `PUT …`                     | Read or replace one member's access: `{ scope: "all" \| "selected", facilities: [{ facilityId, cap }], defaultFacilityId? }` (admins). Owners and admins answer 409 `always_all_facilities`                                    |
+| `POST /v1/me/api-tokens`, `PATCH /v1/me/api-tokens/:id`             | `facilities`: an array of facility ids, or null for no limit                                                                                                                                                                   |
+| `POST /teams`, `PATCH /teams/:id`                                   | `facilityId`: the team's facility label, or null to clear it                                                                                                                                                                   |
 
-A facility's `timeZone` overrides the workspace time zone for that facility's business dates; null inherits it.
+The bootstrap carries `facilities` (the visible ones, archived included, each with `cap`) and `viewerFacilities: { all, defaultFacilityId }`. Sync carries `facility`, `facility_access` (to the member it's about and to admins) and `facility_scope` changes; see [Sync](architecture.md#facility-scope-in-sync).
 
-API tokens may carry a `facilities` allowlist (an array of facility IDs, or null for no limit). It can only narrow what the token's owner can see.
+MCP offers `list_facilities` and `get_facility`, lists the visible facilities in `get_workspace_overview`, and resolves the `facility` parameter by code; see [mcp.md](mcp.md#4-tools).
 
-Modules declare facility scope per entity in `facilityScope` on their definition (`required`, `optional`, `derived:<anchor>`, `never` or `label`). Scoped changes carry their facility in `sync_changes.facility_id`, and `/sync` drops the rows the caller can't see. A `required` entity, and a `derived` one whose anchor chain ends at a `required` class, must carry one; `never` and `label` entities never do. A `facility_scope` change (a facility archived or restored, or an anchor moved: one change per side) is stamped with the facility it is about, so only that facility's viewers re-bootstrap. A `facility_access` change goes only to the member it is about and to admins, as `module_access` does. Routes are classified by `facilityScopeOfRoute` in `apps/server/src/modules/facility-scope.ts`.
+## Migrations
 
-Stock locations and production lines keep their existing identifiers and APIs. The facility assignment tables link to those identifiers. Material conversion and food or retail features can continue using the existing ledger and production services. A material conversion appears in the stock report once it posts ledger movements to assigned locations. Any future facility-level permissions on operational writes must validate every source and destination, and extend to derived reads, sync, exports and agent capabilities.
-
-Migration `0143_facilities` creates the register and assignments. Migration `0163_facility_foundation` adds the facility details, the primary facility, members' facility access and the sync stamp, and replaces the report grants with members' facility scope. Every existing member is `all`, so nobody who held a grant loses access; an admin narrows members afterwards.
+`0143_facilities` created the register and assignments. `0163_facility_foundation` added the facility details, the primary facility, members' facility scope and the sync stamp (`sync_changes.facility_id`), and replaced the old report grants with members' facility scope. Phase 1 part B adds no migration: the team label column came with `0163`.

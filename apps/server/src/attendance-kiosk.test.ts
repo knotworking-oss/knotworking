@@ -714,38 +714,44 @@ describe("attendance kiosk extras", () => {
 
     it("records the site rules the tablet showed an offline visitor, not the rules in force on replay", async () => {
       await settings({ visitorSiteRules: "New rules: hard hats." });
-      // Queued while the kiosk showed the old rules, replayed after a manager changed them.
-      const shown = await queued(
-        "visitor_in",
-        { firstName: "Emmy", lastName: "Noether", acceptedRules: true, siteRules: "Old rules: hairnets." },
-        0.5,
-      );
-      // Queued when the kiosk had no rules to show: no acceptance needed.
-      const none = await queued(
-        "visitor_in",
-        { firstName: "Hedy", lastName: "Lamarr", acceptedRules: false, siteRules: null },
-        0.5,
-      );
-      // An older tablet's event without the rules it showed is recorded too (the person is on
-      // site), with no rules accepted.
-      const legacy = await queued("visitor_in", { firstName: "Rosalind", lastName: "Franklin" }, 0.5);
-      const results = await replay([shown, none, legacy]);
-      expect(results.map((r) => r.status)).toEqual(["accepted", "accepted", "accepted"]);
-      const today = todayInZone(DEFAULT_TIME_ZONE);
-      const { visits } = await ok(await as(ada).get(`/attendance/visits?from=${today}&to=${today}`));
-      expect(visits.find((v: any) => v.lastName === "Noether")).toMatchObject({
-        siteRules: "Old rules: hairnets.",
-        siteRulesAcceptedAt: expect.any(String),
-      });
-      expect(visits.find((v: any) => v.lastName === "Lamarr")).toMatchObject({
-        siteRules: null,
-        siteRulesAcceptedAt: null,
-      });
-      expect(visits.find((v: any) => v.lastName === "Franklin")).toMatchObject({
-        siteRules: null,
-        siteRulesAcceptedAt: null,
-      });
-      await settings({ visitorSiteRules: null });
+      try {
+        // Queued while the kiosk showed the old rules, replayed after a manager changed them.
+        const shown = await queued(
+          "visitor_in",
+          { firstName: "Emmy", lastName: "Noether", acceptedRules: true, siteRules: "Old rules: hairnets." },
+          0.5,
+        );
+        // Queued when the kiosk had no rules to show: no acceptance needed.
+        const none = await queued(
+          "visitor_in",
+          { firstName: "Hedy", lastName: "Lamarr", acceptedRules: false, siteRules: null },
+          0.5,
+        );
+        // An older tablet's event without the rules it showed is recorded too (the person is on
+        // site), with no rules accepted.
+        const legacy = await queued("visitor_in", { firstName: "Rosalind", lastName: "Franklin" }, 0.5);
+        const results = await replay([shown, none, legacy]);
+        expect(results.map((r) => r.status)).toEqual(["accepted", "accepted", "accepted"]);
+        // Queued half an hour ago, which is yesterday just after midnight.
+        const today = todayInZone(DEFAULT_TIME_ZONE);
+        const { visits } = await ok(
+          await as(ada).get(`/attendance/visits?from=${addDays(today, -1)}&to=${today}`),
+        );
+        expect(visits.find((v: any) => v.lastName === "Noether")).toMatchObject({
+          siteRules: "Old rules: hairnets.",
+          siteRulesAcceptedAt: expect.any(String),
+        });
+        expect(visits.find((v: any) => v.lastName === "Lamarr")).toMatchObject({
+          siteRules: null,
+          siteRulesAcceptedAt: null,
+        });
+        expect(visits.find((v: any) => v.lastName === "Franklin")).toMatchObject({
+          siteRules: null,
+          siteRulesAcceptedAt: null,
+        });
+      } finally {
+        await settings({ visitorSiteRules: null });
+      }
     });
 
     it("purges refused visitor entries (which name the visitor) with old visits", async () => {

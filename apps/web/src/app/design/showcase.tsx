@@ -1126,7 +1126,7 @@ export function Showcase() {
           <Section
             id="facilities"
             title="Facilities"
-            description="FacilityChip shows a record's facility as its code, coloured from the facility, while the switcher is on all facilities; a group record shows nothing or Group, and a facility the viewer can't see shows nothing. FacilityPicker chooses a record's facility on a form: Required classes pick one, Optional ones also offer Group (all facilities). It appears only when the member can see more than one active facility. The switcher in the sidebar is a filter over the member's snapshot and is hidden with one facility."
+            description="FacilityChip shows a record's facility as its code, coloured from the facility, while the switcher shows all or several facilities; a group record shows nothing or Group, and a facility the viewer can't see shows nothing. FacilityPicker chooses a record's facility on a form: Required classes pick one, Optional ones also offer Group (all facilities). It appears only when the member can see more than one active facility. The switcher in the sidebar is a filter over the member's snapshot and is hidden with one facility."
           >
             <FacilitiesDemo />
           </Section>

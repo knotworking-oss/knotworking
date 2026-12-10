@@ -62,6 +62,8 @@ export function TeamsManager({ slug, canManage, teams: allTeams, archived }: Pro
   const { filter, selection } = useFacilityFilter();
   const teams = filter(allTeams, (t) => t.facilityId, "label");
   const hidden = allTeams.length - teams.length;
+  // Chips tell the facilities apart while the switcher shows more than one (all or several).
+  const showChips = selection === "all" || selection.length > 1;
 
   async function restore(id: string, name: string) {
     try {
@@ -107,7 +109,7 @@ export function TeamsManager({ slug, canManage, teams: allTeams, archived }: Pro
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium">
                 {t.name} <span className="font-mono text-xs font-normal text-muted-foreground">{t.key}</span>
-                {selection === "all" && (
+                {showChips && (
                   <FacilityChip
                     facilityId={t.facilityId}
                     facilities={facilities}

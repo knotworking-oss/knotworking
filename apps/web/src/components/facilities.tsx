@@ -15,8 +15,8 @@ export interface FacilityOption {
 }
 
 /**
- * A record's facility, as a chip coloured from the facility. Lists show it while the switcher is
- * on "All facilities". `facilityId` null is a group record (shown only with `showGroup`); an id the
+ * A record's facility, as a chip coloured from the facility. Lists show it while the switcher shows
+ * all or several facilities. `facilityId` null is a group record (shown only with `showGroup`); an id the
  * viewer can't see (not in `facilities`) shows nothing, so another site's name never leaks.
  */
 export function FacilityChip({

@@ -37,7 +37,10 @@ export function TwoFactorSettings({
   const router = useRouter();
   const [step, setStep] = useState<Step>({ kind: "idle" });
   const [dialog, setDialog] = useState<"enable" | "regenerate" | "disable" | null>(null);
-  const [justEnabled, setJustEnabled] = useState(false);
+  // Where "Continue" goes once the first code is verified. Kept here because the refresh that follows
+  // turns `continueTo` off (two-factor is on now, so nothing requires setting it up), and the
+  // backup codes are still on screen.
+  const [continueTarget, setContinueTarget] = useState<{ href: string; name: string }>();
 
   return (
     <Card>
@@ -68,7 +71,7 @@ export function TwoFactorSettings({
               const { error } = await authClient.twoFactor.verifyTotp({ code });
               if (error) return twoFactorErrorMessage(error);
               setStep({ kind: "codes", codes: step.backupCodes });
-              setJustEnabled(true);
+              setContinueTarget(continueTo);
               toast.success("Two-factor authentication is on");
               router.refresh();
               return null;
@@ -78,9 +81,9 @@ export function TwoFactorSettings({
           <div className="flex flex-col gap-4">
             <BackupCodesList codes={step.codes} />
             <div className="flex gap-2">
-              {justEnabled && continueTo ? (
+              {continueTarget ? (
                 <Button asChild>
-                  <Link href={continueTo.href}>Continue to {continueTo.name}</Link>
+                  <Link href={continueTarget.href}>Continue to {continueTarget.name}</Link>
                 </Button>
               ) : (
                 <Button onClick={() => setStep({ kind: "idle" })}>I&apos;ve saved them</Button>
@@ -128,7 +131,7 @@ export function TwoFactorSettings({
           const { data, error } = await authClient.twoFactor.generateBackupCodes({ password });
           if (error) return twoFactorErrorMessage(error);
           setStep({ kind: "codes", codes: data?.backupCodes ?? [] });
-          setJustEnabled(false);
+          setContinueTarget(undefined);
           setDialog(null);
           return null;
         }}

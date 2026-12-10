@@ -45,6 +45,7 @@ export default async function GeneralSettingsPage({ params }: { params: Promise<
           required={boot.workspace.requireTwoFactor}
           canManage={canManage}
           viewerHasTwoFactor={me.security.twoFactorEnabled}
+          viewerHasPassword={me.security.hasPassword}
         />
         {moduleSettings && (
           <ModuleSettingsForm key={JSON.stringify(moduleSettings)} slug={slug} {...moduleSettings} />

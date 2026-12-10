@@ -100,24 +100,27 @@ export function ClosedTaskWindowForm({
 
 /**
  * "Require two-factor authentication for members". Owners and admins switch it; switching it on needs
- * the viewer's own two-factor sign-in to be on, so nobody locks themselves out (the API refuses it
- * otherwise). Members who sign in with Google, Microsoft or GitHub only are not asked.
+ * the viewer's own two-factor sign-in to be on if they have a password, so nobody locks themselves out
+ * (the API refuses it otherwise). People who sign in with Google, Microsoft or GitHub only are not
+ * asked, so they may switch it on without it.
  */
 export function TwoFactorRequirementForm({
   slug,
   required,
   canManage,
   viewerHasTwoFactor,
+  viewerHasPassword,
 }: {
   slug: string;
   required: boolean;
   canManage: boolean;
   viewerHasTwoFactor: boolean;
+  viewerHasPassword: boolean;
 }) {
   const router = useRouter();
   const [value, setValue] = useState(required);
   const [saving, setSaving] = useState(false);
-  const blocked = !value && !viewerHasTwoFactor;
+  const blocked = !value && viewerHasPassword && !viewerHasTwoFactor;
 
   async function toggle(next: boolean) {
     setSaving(true);

@@ -376,7 +376,7 @@ describe("recordChanges facility stamps", () => {
       ctx.handle.db.transaction((tx) => recordChanges(tx, workspace!.id, null, [change]));
     await expect(
       write({ entity: "task", entityId: newId(), action: "upsert", data: {}, facilityId: newId() }),
-    ).rejects.toThrow(/never facility-scoped/);
+    ).rejects.toThrow(/never for facility scope, so its sync change must not carry/);
     await expect(
       write({ entity: "facility", entityId: newId(), action: "upsert", data: {} }),
     ).rejects.toThrow(/needs a facilityId/);

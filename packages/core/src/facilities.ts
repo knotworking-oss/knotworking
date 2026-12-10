@@ -246,11 +246,16 @@ export const facilityScopeClasses = ["required", "optional", "never", "label", "
 
 /**
  * Platform entities that carry a facility. A facility change is stamped with the facility itself,
- * so a member who can't see a facility never receives it through `/sync`; an attachment change
- * carries the facility of the record the file hangs on, if any.
+ * so a member who can't see a facility never receives it through `/sync`; so is a `facility_scope`
+ * change about one; an attachment change carries the facility of the record the file hangs on, if any.
  */
 export const platformFacilityScope: Readonly<Partial<Record<SyncEntityType, FacilityScopeClass>>> = {
   facility: "required",
+  // A change in scope goes to the viewers of the facility it is about: an archived or restored
+  // facility is stamped with that facility; an anchor moved from F to G records one change stamped
+  // F and one stamped G (null for a group-level side, which every viewer sees), so both sides
+  // re-bootstrap and members who see neither never learn of it.
+  facility_scope: "optional",
   // A file follows the record it hangs on: stamped with that record's facility when it has one.
   attachment: "optional",
 };
@@ -281,12 +286,41 @@ export const isScopedClass = (cls: FacilityScopeClass) =>
 export const derivedAnchor = (cls: FacilityScopeClass): SyncEntityType | null =>
   cls.startsWith("derived:") ? (cls.slice("derived:".length) as SyncEntityType) : null;
 
-/** Entities whose sync changes must carry a facility (`required` and `derived`). */
-export const mustStampFacility = (cls: FacilityScopeClass) =>
-  cls === "required" || cls.startsWith("derived:");
+/**
+ * The class at the root of a `derived` chain: follows each `derived:<anchor>` to its anchor's class
+ * until it reaches one that isn't derived. A chain that loops (a broken manifest, which
+ * `facilityScopeManifestProblems` reports) resolves to `required`, so the stamp check fails loudly
+ * rather than letting an unstamped change through.
+ */
+export function rootFacilityScopeClass(
+  cls: FacilityScopeClass,
+  classOf: (entity: SyncEntityType) => FacilityScopeClass = facilityScopeOf,
+): Exclude<FacilityScopeClass, `derived:${string}`> {
+  const seen = new Set<SyncEntityType>();
+  let current = cls;
+  for (let anchor = derivedAnchor(current); anchor; anchor = derivedAnchor(current)) {
+    if (seen.has(anchor)) return "required";
+    seen.add(anchor);
+    current = classOf(anchor);
+  }
+  return current as Exclude<FacilityScopeClass, `derived:${string}`>;
+}
 
-/** Entities whose sync changes must never carry one (`never`). `optional` and `label` may. */
-export const mustNotStampFacility = (cls: FacilityScopeClass) => cls === "never";
+/**
+ * Entities whose sync changes must carry a facility: `required`, and `derived` whose anchor chain
+ * ends at a `required` class. A chain ending at an `optional` anchor may be unstamped: a group-level
+ * anchor (null facility) is visible to everyone, and so are the changes that hang on it.
+ */
+export const mustStampFacility = (
+  cls: FacilityScopeClass,
+  classOf: (entity: SyncEntityType) => FacilityScopeClass = facilityScopeOf,
+) => rootFacilityScopeClass(cls, classOf) === "required";
+
+/**
+ * Entities whose sync changes must never carry one: `never`, and `label`, which never restricts
+ * access (a stamp would hide the change from members who can't see that facility). `optional` may.
+ */
+export const mustNotStampFacility = (cls: FacilityScopeClass) => cls === "never" || cls === "label";
 
 /** Every module entity declared as scoped (`required`, `optional`, `derived`), by module. */
 export function facilityScopedEntities(): {
@@ -302,15 +336,20 @@ export function facilityScopedEntities(): {
 }
 
 /**
- * Checks a stamp against an entity's class: `required`/`derived` need one, `never` must have none.
- * Returns the problem in words, or null. `recordChanges` throws with it outside production.
+ * Checks a stamp against an entity's class: `required` (and `derived` from a required root) need
+ * one, `never` and `label` must have none. Returns the problem in words, or null. `recordChanges`
+ * throws with it outside production. `classOf` is for tests.
  */
-export function facilityStampProblem(entity: SyncEntityType, facilityId: string | null | undefined) {
-  const cls = facilityScopeOf(entity);
-  if (mustStampFacility(cls) && !facilityId)
+export function facilityStampProblem(
+  entity: SyncEntityType,
+  facilityId: string | null | undefined,
+  classOf: (entity: SyncEntityType) => FacilityScopeClass = facilityScopeOf,
+) {
+  const cls = classOf(entity);
+  if (mustStampFacility(cls, classOf) && !facilityId)
     return `${entity} is ${cls} for facility scope, so its sync change needs a facilityId`;
   if (mustNotStampFacility(cls) && facilityId)
-    return `${entity} is never facility-scoped, so its sync change must not carry a facilityId`;
+    return `${entity} is ${cls} for facility scope, so its sync change must not carry a facilityId`;
   return null;
 }
 

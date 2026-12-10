@@ -117,8 +117,8 @@ export async function createFacility(
 
 /**
  * Changes a facility's attributes, or archives or restores it (admins). The primary facility can't
- * be archived. Archiving or restoring also records `facility_scope`, so open clients fetch a new
- * snapshot (the switcher and pickers change).
+ * be archived. Archiving or restoring also records `facility_scope`, stamped with the facility, so
+ * the open clients that see it fetch a new snapshot (the switcher and pickers change).
  */
 export async function updateFacility(
   db: Database,
@@ -157,6 +157,8 @@ export async function updateFacility(
           entityId: id,
           action: "upsert",
           data: { facilityId: id, reason: input.status === "archived" ? "archived" : "restored" },
+          // Only the facility's viewers re-bootstrap; the rest never learn it exists.
+          facilityId: id,
         });
       }
       await recordChanges(tx, workspaceId, actorId, changes);

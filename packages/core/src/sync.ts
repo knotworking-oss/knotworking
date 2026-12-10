@@ -72,7 +72,9 @@ export const syncEntityTypes = [
   "facility_access",
   /**
    * Facility scope moved under the viewers (a facility archived or restored, an anchor reassigned):
-   * `{ facilityId, reason }`. Every client refetches the bootstrap; the sync log isn't rewritten.
+   * `{ facilityId, reason }`. Stamped with the facility it is about, so only that facility's viewers
+   * receive it (an anchor move records one per side); they refetch the bootstrap. The sync log
+   * isn't rewritten.
    */
   "facility_scope",
   /**

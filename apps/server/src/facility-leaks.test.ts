@@ -68,12 +68,16 @@ const FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
 };
 
 /**
- * Entities that need a fixture: every scoped module entity, and every scoped platform entity but
- * attachments, which take their facility from the record they hang on (the attachments surface).
+ * Platform entities with a test of their own instead of a fixture: attachments take their facility
+ * from the record they hang on (the attachments surface), and `facility_scope` changes are about a
+ * facility rather than a record (the archive and restore check).
  */
+const OWN_CHECK = new Set<SyncEntityType>(["attachment", "facility_scope"]);
+
+/** Entities that need a fixture: every scoped module entity, and every other scoped platform one. */
 function entitiesNeedingFixtures(scoped = facilityScopedEntities()): SyncEntityType[] {
   const platform = (Object.entries(platformFacilityScope) as [SyncEntityType, string][])
-    .filter(([entity]) => entity !== "attachment" && isScopedClass(facilityScopeOf(entity)))
+    .filter(([entity]) => !OWN_CHECK.has(entity) && isScopedClass(facilityScopeOf(entity)))
     .map(([entity]) => entity);
   return [...platform, ...scoped.map((e) => e.entity)];
 }
@@ -216,6 +220,47 @@ describe("facility leak suite", () => {
       }
     });
   }
+
+  it("sends a facility's archive and restore only to its viewers", async () => {
+    const scopeChanges = async (viewer: Viewer | "owner", facilityId: string) =>
+      (
+        (await okJson(h.req(viewer, "GET", "/sync?after=0&limit=1000"))).changes as {
+          entity: string;
+          entityId: string;
+          data: { facilityId?: string; reason?: string } | null;
+        }[]
+      ).filter((c) => c.entity === "facility_scope" && c.entityId === facilityId);
+    for (const id of [a, b]) {
+      await okJson(h.req("owner", "PATCH", `/facilities/${id}`, { status: "archived" }));
+      await okJson(h.req("owner", "PATCH", `/facilities/${id}`, { status: "active" }));
+    }
+    for (const viewer of ["restricted", "token", "everyone"] as const) {
+      const atA = await scopeChanges(viewer, a);
+      expect(atA.map((c) => c.data?.reason), viewer).toEqual(["archived", "restored"]);
+      const atB = await scopeChanges(viewer, b);
+      expect(atB.map((c) => c.data?.reason), viewer).toEqual(
+        viewer === "everyone" ? ["archived", "restored"] : [],
+      );
+    }
+  });
+
+  it("sends a member's facility access only to that member and admins", async () => {
+    const { users } = await okJson(h.req("owner", "GET", "/bootstrap"));
+    const everyoneId = users.find((u: { email: string }) => u.email === "priya@knotworking.dev").id;
+    await okJson(h.req("owner", "PUT", `/members/${everyoneId}/facility-access`, { scope: "all" }));
+    const accessChanges = async (viewer: Viewer | "owner") =>
+      (
+        (await okJson(h.req(viewer, "GET", "/sync?after=0&limit=1000"))).changes as {
+          entity: string;
+          data: { userId?: string } | null;
+        }[]
+      )
+        .filter((c) => c.entity === "facility_access")
+        .map((c) => c.data?.userId);
+    expect(new Set(await accessChanges("owner"))).toEqual(new Set([restrictedId, everyoneId]));
+    expect(new Set(await accessChanges("restricted"))).toEqual(new Set([restrictedId]));
+    expect(new Set(await accessChanges("everyone"))).toEqual(new Set([everyoneId]));
+  });
 
   it("hides notifications about B from the A-only member", async () => {
     const { workspace } = await okJson(h.req("owner", "GET", "/bootstrap"));

@@ -13,13 +13,17 @@ import {
   facilityTimeZone,
   facilityUpdateSchema,
   memberFacilityAccessUpdateSchema,
+  mustNotStampFacility,
+  mustStampFacility,
   resolveFacilityAccess,
+  rootFacilityScopeClass,
   visibleFacilityIds,
   type FacilityCap,
   type FacilityScope,
+  type FacilityScopeClass,
 } from "./facilities";
 import { moduleAccessLevels, moduleList, type ModuleAccessLevel } from "./modules";
-import { syncEntityTypes } from "./sync";
+import { syncEntityTypes, type SyncEntityType } from "./sync";
 import { startOfDayInZone, todayInZone } from "./time-zone";
 import { workspaceRoles, type WorkspaceRole } from "./enums";
 
@@ -202,6 +206,39 @@ describe("scoping classes", () => {
     expect(facilityStampProblem("facility", null)).toMatch(/needs a facilityId/);
     expect(facilityStampProblem("task", null)).toBeNull();
     expect(facilityStampProblem("task", A)).toMatch(/must not carry/);
+  });
+
+  it("refuses a stamp on label entities, which never restrict access", () => {
+    expect(mustNotStampFacility("label")).toBe(true);
+    const classOf = (entity: SyncEntityType): FacilityScopeClass => (entity === "team" ? "label" : "never");
+    expect(facilityStampProblem("team", A, classOf)).toMatch(/team is label .* must not carry/);
+    expect(facilityStampProblem("team", null, classOf)).toBeNull();
+  });
+
+  it("asks for a derived stamp only when the anchor chain ends at a required class", () => {
+    const classes: Partial<Record<SyncEntityType, FacilityScopeClass>> = {
+      stock_location: "required",
+      stock_movement: "derived:stock_location",
+      stock_lot: "derived:stock_movement",
+      // An optional anchor (a group-level one has no facility), and changes derived from it.
+      haccp_plan: "optional",
+      haccp_ccp: "derived:haccp_plan",
+      haccp_ccp_log: "derived:haccp_ccp",
+      // A loop (a broken manifest): treated as required, so a missing stamp fails loudly.
+      task: "derived:document",
+      document: "derived:task",
+    };
+    const classOf = (entity: SyncEntityType) => classes[entity] ?? "never";
+    expect(rootFacilityScopeClass("derived:stock_location", classOf)).toBe("required");
+    expect(rootFacilityScopeClass("derived:stock_movement", classOf)).toBe("required");
+    expect(rootFacilityScopeClass("derived:haccp_ccp", classOf)).toBe("optional");
+    expect(rootFacilityScopeClass("derived:task", classOf)).toBe("required");
+    expect(facilityStampProblem("stock_lot", null, classOf)).toMatch(/needs a facilityId/);
+    expect(facilityStampProblem("stock_lot", A, classOf)).toBeNull();
+    expect(facilityStampProblem("haccp_ccp_log", null, classOf)).toBeNull();
+    expect(facilityStampProblem("haccp_ccp_log", A, classOf)).toBeNull();
+    expect(mustStampFacility("derived:haccp_plan", classOf)).toBe(false);
+    expect(facilityStampProblem("task", null, classOf)).toMatch(/needs a facilityId/);
   });
 
   it("checks declarations: complete, owned, and derived from a scoped anchor", () => {

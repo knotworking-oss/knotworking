@@ -26,7 +26,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
-import { attachmentTargetRegistry } from "./attachment-targets";
+import { attachmentFacility, attachmentTargetRegistry } from "./attachment-targets";
 import type { Storage } from "../storage";
 import type { ParsedUpload } from "../upload";
 import { isAdmin } from "./members";
@@ -230,6 +230,7 @@ export async function insertAttachment(
     })
     .returning();
   const attachment = serializeAttachment(row!);
+  const facilityId = await attachmentFacility(tx, workspaceId, fields);
   await recordChanges(tx, workspaceId, actorId, [
     parentChange ??
       // A candidate's files advance the candidate instead (its sync entry reaches managers only).
@@ -238,6 +239,7 @@ export async function insertAttachment(
         entityId: row!.id,
         action: "upsert",
         data: { ...attachment },
+        facilityId,
       },
   ]);
   return attachment;
@@ -341,6 +343,7 @@ export async function deleteAttachment(
             entity: "attachment",
             entityId: id,
             action: "delete",
+            facilityId: await attachmentFacility(tx, workspaceId, row),
           }),
     ]);
     return row.storageKey;
@@ -399,6 +402,7 @@ export async function replaceAttachment(
         .returning();
       const attachment = serializeAttachment(row!);
       const privateFile = candidateFileChange(old.entityType, old.entityId);
+      const facilityId = await attachmentFacility(tx, workspaceId, old);
       const changes: Parameters<typeof recordChanges>[3] = [
         claim
           ? expenseClaimChange(claim)
@@ -407,12 +411,13 @@ export async function replaceAttachment(
               entityId: row!.id,
               action: "upsert",
               data: { ...attachment },
+              facilityId,
             }),
       ];
       if (!block) {
         await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, old.id));
         if (!claim && !privateFile)
-          changes.push({ entity: "attachment", entityId: old.id, action: "delete" });
+          changes.push({ entity: "attachment", entityId: old.id, action: "delete", facilityId });
       }
       await recordChanges(tx, workspaceId, actor.id, changes);
       return {

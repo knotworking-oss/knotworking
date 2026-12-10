@@ -1,4 +1,9 @@
-import { attachmentTargets, type AttachmentTargetType, type ModuleId } from "@knotworking/core";
+import {
+  attachmentTargets,
+  isAttachmentTargetType,
+  type AttachmentTargetType,
+  type ModuleId,
+} from "@knotworking/core";
 import {
   riskRegisterRisks,
   bookingResources,
@@ -52,6 +57,24 @@ import { findExpenseReceiptClaim } from "./expenses";
 export interface AttachmentTarget {
   module: ModuleId;
   load(db: Executor, workspaceId: string, id: string): Promise<{ locked: boolean } | null>;
+  /**
+   * The record's facility when its entity is facility-scoped (docs/plans/multi-site.md, section 5):
+   * its own column or its anchor's. Absent for targets that aren't scoped (every target today);
+   * a module that scopes a target adds it. Listing, downloading, attaching and deleting check it,
+   * and the attachment's sync changes carry it.
+   */
+  facility?(db: Executor, workspaceId: string, id: string): Promise<string | null>;
+}
+
+/** The facility of the record a file hangs on, or null (tasks, documents and unscoped targets). */
+export async function attachmentFacility(
+  db: Executor,
+  workspaceId: string,
+  parent: { entityType?: string | null; entityId?: string | null },
+): Promise<string | null> {
+  if (!parent.entityType || !parent.entityId || !isAttachmentTargetType(parent.entityType)) return null;
+  const resolve = attachmentTargetRegistry[parent.entityType].facility;
+  return resolve ? resolve(db, workspaceId, parent.entityId) : null;
 }
 
 interface TargetTable {

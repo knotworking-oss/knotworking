@@ -15,6 +15,8 @@ import { assertCandidateVisible, recruitmentViewer } from "../services/recruitme
 import { assertModule } from "../middleware/modules";
 import { requireWriter } from "../middleware/roles";
 import { makeAttachmentLink } from "../services/attachment-links";
+import { attachmentFacility } from "../services/attachment-targets";
+import { assertFacility } from "../middleware/facilities";
 import {
   createAttachment,
   deleteAttachment,
@@ -95,6 +97,18 @@ async function assertCandidateFiles(
     throw new ApiError(409, "candidate_anonymised", "This candidate was anonymised");
 }
 
+/**
+ * A file on a facility-scoped record follows the record's facility: invisible facility → 404,
+ * a `read` cap → no attaching, replacing or deleting (`facility_read_only`).
+ */
+async function assertTargetFacility(
+  c: Context<WorkspaceEnv>,
+  parent: { entityType?: string | null; entityId?: string | null },
+  needed: "read" | "write",
+) {
+  assertFacility(c, await attachmentFacility(c.var.db, c.var.workspace.id, parent), needed, "Attachment");
+}
+
 function assertReceiptWrite(c: Context<WorkspaceEnv>, parent: { entityType?: string | null }) {
   if (parent.entityType === "expense_line" && c.var.credential.kind === "token")
     throw new ApiError(403, "token_not_allowed", "Sign in to change expense receipts.");
@@ -163,6 +177,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     assertParentModule(c, { entityType }, "read");
     await assertReceiptRead(c, { entityType, entityId });
     await assertCandidateFiles(c, { entityType, entityId }, "read");
+    await assertTargetFacility(c, { entityType, entityId }, "read");
     return c.json(await listRecordAttachments(c.var.db, c.var.workspace.id, entityType, entityId));
   })
   /**
@@ -179,6 +194,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       assertParentModule(c, upload.fields, "write");
       assertReceiptWrite(c, upload.fields);
       await assertCandidateFiles(c, upload.fields, "write");
+      await assertTargetFacility(c, upload.fields, "write");
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;
@@ -193,6 +209,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     assertParentModule(c, row, "read");
     await assertReceiptRead(c, row);
     await assertCandidateFiles(c, row, "read");
+    await assertTargetFacility(c, row, "read");
     return c.json(serializeAttachment(row));
   })
   /**
@@ -207,6 +224,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     assertParentModule(c, row, "read");
     await assertReceiptRead(c, row);
     await assertCandidateFiles(c, row, "read");
+    await assertTargetFacility(c, row, "read");
     return serveAttachment(c, row, { download: c.req.valid("query").download === "1", revalidate: true });
   })
   /**
@@ -222,6 +240,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     await assertReceiptRead(c, row);
     if (row.entityType === "service_desk_message") throw notFound("Attachment link");
     await assertCandidateFiles(c, row, "read");
+    await assertTargetFacility(c, row, "read");
     return c.json(
       makeAttachmentLink(
         c.var.attachmentLinkKey,
@@ -250,6 +269,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       assertReceiptWrite(c, row);
       if (row.entityType === "service_desk_message") throw notFound("Replaceable attachment");
       await assertCandidateFiles(c, row, "write");
+      await assertTargetFacility(c, row, "write");
     } catch (err) {
       await c.var.storage.delete(upload.file.storageKey).catch(() => {});
       throw err;
@@ -272,6 +292,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
     assertParentModule(c, row, "write");
     assertReceiptWrite(c, row);
     await assertCandidateFiles(c, row, "write");
+    await assertTargetFacility(c, row, "write");
     await deleteAttachment(
       c.var.db,
       c.var.storage,

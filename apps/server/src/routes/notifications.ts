@@ -21,12 +21,16 @@ import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
 
-/** Notifications about modules the caller can no longer read (or that are inactive) are hidden, not deleted. */
+/**
+ * Notifications about modules the caller can no longer read (or that are inactive), or about a
+ * subject at a facility they can no longer see, are hidden, not deleted.
+ */
 const see = (c: Context<WorkspaceEnv>) => ({
   tasks: canRead(c, "tasks"),
   documents: canRead(c, "docs"),
   expenseReview: hasModuleLevel(c.var.workspace.modules.expenses, "manage"),
   modules: c.var.activeModules.filter((id) => canRead(c, id)),
+  facilities: c.var.facilities,
 });
 
 /**

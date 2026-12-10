@@ -1,0 +1,206 @@
+import type { ModuleAccessLevel, ModuleId } from "@knotworking/core";
+import { facilityViewGrants, workspaceMembers } from "@knotworking/db";
+import { and, eq, inArray } from "drizzle-orm";
+import type { TestCtx } from "../../src/test-utils";
+
+/**
+ * The multi-site scenario's people and places, as pure data, so the multi-site plan's Phase 1 rerun
+ * (docs/plans/multi-site.md, section 8) builds exactly the same workspace and only changes the hooks
+ * at the bottom of this file. `multi-site.sim.ts` seeds and measures it.
+ */
+
+export interface FacilitySpec {
+  index: number;
+  code: string;
+  name: string;
+  /** The plan's optional grouping label. Not stored today: Phase 1 adds `facilities.region`. */
+  region: string;
+  /** The plan's `kind`. Not stored today either. */
+  kind: "factory" | "outlet" | "warehouse";
+}
+
+export interface MemberSpec {
+  index: number;
+  email: string;
+  name: string;
+  title: string;
+  /**
+   * `all`: an area manager, technical or supply chain member who works across every facility.
+   * `selected`: a site member who will be restricted to `facilityIndexes` once facility scope
+   * exists (Phase 1). Today both kinds see the same data; that's the point of the baseline.
+   */
+  scope: "all" | "selected";
+  facilityIndexes: number[];
+}
+
+const PLACES = [
+  "Leeds",
+  "York",
+  "Hull",
+  "Sheffield",
+  "Bradford",
+  "Wakefield",
+  "Harrogate",
+  "Doncaster",
+  "Lincoln",
+  "Durham",
+  "Newcastle",
+  "Sunderland",
+  "Carlisle",
+  "Lancaster",
+  "Preston",
+  "Bolton",
+  "Chester",
+  "Derby",
+  "Nottingham",
+  "Leicester",
+  "Coventry",
+  "Norwich",
+  "Ipswich",
+  "Oxford",
+];
+const REGIONS = ["North", "North East", "North West", "Midlands"];
+
+/** Facility `i` (0-based). Every fifth is a factory, one in ten a warehouse, the rest outlets. */
+export function facilitySpecs(count: number): FacilitySpec[] {
+  return Array.from({ length: count }, (_, index) => {
+    const place = PLACES[index % PLACES.length]! + (index >= PLACES.length ? ` ${index + 1}` : "");
+    const kind = index % 5 === 0 ? "factory" : index % 10 === 3 ? "warehouse" : "outlet";
+    return {
+      index,
+      code: `F${String(index + 1).padStart(2, "0")}`,
+      name: `${place} ${kind === "factory" ? "kitchen" : kind === "warehouse" ? "depot" : "outlet"}`,
+      region: REGIONS[Math.floor((index * REGIONS.length) / count)]!,
+      kind,
+    };
+  });
+}
+
+/**
+ * Member `i` (0-based). The first half are all-facilities members, the second half site members,
+ * each at one facility (`i % facilities`), so every facility has the same number of site members.
+ */
+export function memberSpecs(count: number, facilities: number): MemberSpec[] {
+  const half = Math.floor(count / 2);
+  return Array.from({ length: count }, (_, index) => {
+    const restricted = index >= half;
+    const n = String(index + 1).padStart(3, "0");
+    return {
+      index,
+      email: `member${n}@multisite.example.test`,
+      name: `${restricted ? "Site" : "Group"} member ${n}`,
+      title: restricted ? "Site supervisor" : "Area manager",
+      scope: restricted ? "selected" : "all",
+      facilityIndexes: restricted ? [index % facilities] : Array.from({ length: facilities }, (_, f) => f),
+    };
+  });
+}
+
+/**
+ * The same module levels for every scenario member, so an all-facilities member and a site member
+ * differ only in facility scope.
+ */
+export const MEMBER_ACCESS: Partial<Record<ModuleId, ModuleAccessLevel>> = {
+  items: "read",
+  recipes: "read",
+  stock: "write",
+  waste: "write",
+  production: "write",
+  routings: "read",
+  demand: "read",
+  despatch: "read",
+  purchasing: "read",
+  haccp: "write",
+  site: "write",
+  checklists: "write",
+  food_diary: "write",
+  assets: "read",
+  maintenance: "read",
+  quality: "read",
+  people: "read",
+  attendance: "write",
+  workforce: "read",
+};
+
+/**
+ * Share of the generated sync log per owning module (`moduleOfEntity`). Attendance isn't here: clock
+ * times are personal data and write nothing to the sync log (its `syncEntities` is empty), so its
+ * cost is in its own routes, not in `/sync` or the bootstrap.
+ */
+export const SYNC_MIX: Record<string, number> = {
+  /** Lots and movements, bulk-loaded into the real ledger tables too (see `multi-site.sim.ts`). */
+  stock: 0.4,
+  production: 0.12,
+  haccp: 0.12,
+  site: 0.1,
+  checklists: 0.06,
+  tasks: 0.06,
+  purchasing: 0.04,
+  despatch: 0.03,
+  sales: 0.02,
+  quality: 0.02,
+  /** Every other entity the activity wrote (people, training, items, recipes and so on). */
+  other: 0.03,
+};
+
+/**
+ * Modules whose generated rows belong to one facility in the plan (Required or Derived in
+ * section 4). Each generated row of these gets an intended facility, and its `locationId`,
+ * `outputLocationId` and `lineId` point at that facility's anchors. Rows of other modules are
+ * unscoped (null).
+ */
+export const SCOPED_MIX = new Set(["stock", "production", "haccp", "site", "checklists", "despatch"]);
+
+// ─── Phase 1 hooks ──────────────────────────────────────────────────────────────
+
+/**
+ * Column of `sync_changes` that receives each generated row's intended facility. Null today
+ * (there's no such column). Phase 1 sets it to `"facility_id"`, so the restricted member's `/sync`
+ * pages are filtered the way the plan's stamp works.
+ */
+export const SYNC_FACILITY_COLUMN: string | null = null;
+
+/**
+ * Gives each member its facility scope. Today the only facility access is the report grant
+ * (`facility_view_grants`): all-facilities members get every facility, site members their own.
+ * Phase 1 replaces this with `workspace_members.facility_scope` and `member_facility_access`.
+ */
+export async function applyFacilityScope(
+  ctx: TestCtx,
+  workspaceId: string,
+  members: (MemberSpec & { userId: string })[],
+  facilityIds: string[],
+) {
+  const db = ctx.handle.db;
+  const rows = await db
+    .select({ id: workspaceMembers.id, userId: workspaceMembers.userId })
+    .from(workspaceMembers)
+    .where(
+      and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        inArray(
+          workspaceMembers.userId,
+          members.map((m) => m.userId),
+        ),
+      ),
+    );
+  const memberIds = new Map(rows.map((row) => [row.userId, row.id]));
+  const grants = members.flatMap((m) =>
+    m.facilityIndexes.map((f) => ({ facilityId: facilityIds[f]!, memberId: memberIds.get(m.userId)! })),
+  );
+  for (let at = 0; at < grants.length; at += 1_000) {
+    await db
+      .insert(facilityViewGrants)
+      .values(grants.slice(at, at + 1_000))
+      .onConflictDoNothing();
+  }
+}
+
+/**
+ * Extra query string a viewer sends to choose facilities (the plan's switcher, `?facility=`).
+ * Empty today: `/bootstrap` and `/sync` take no facility. Phase 1 can return
+ * `facility=<code>` for a selection to time the filtered snapshot.
+ */
+export function facilitySelection(_viewer: MemberSpec, _facilities: FacilitySpec[]): string {
+  return "";
+}

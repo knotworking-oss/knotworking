@@ -267,9 +267,9 @@ describe("facility leak suite", () => {
           body: form,
           headers: { cookie: owner, origin: "http://localhost:3000" },
         });
-        const body = await res.json();
+        const body = (await res.json()) as { id: string };
         expect(res.status, JSON.stringify(body)).toBe(201);
-        return body.id as string;
+        return body.id;
       };
       const [fileA, fileB] = [await upload(itemA), await upload(itemB)];
       const list = (entityId: string, viewer: Viewer) =>

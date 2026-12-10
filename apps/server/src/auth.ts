@@ -4,6 +4,7 @@ import {
   accounts,
   hasActiveMembership,
   sessions,
+  twoFactors,
   users,
   verifications,
   type Database,
@@ -11,11 +12,12 @@ import {
 import { betterAuth } from "better-auth";
 import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
-import { bearer } from "better-auth/plugins";
+import { bearer, twoFactor } from "better-auth/plugins";
 import { detachAccount, ensureConnections } from "./calendar/connections";
 import type { Mailer } from "./mailer";
 import { revokeAllApiTokens } from "./services/api-tokens";
 import { acceptPendingInvitations, hasPendingInvitation } from "./services/invitations";
+import { forgetTrustedDevices } from "./services/two-factor";
 
 export interface AuthConfig {
   db: Database;
@@ -35,6 +37,9 @@ export interface AuthConfig {
     verify: (data: { hash: string; password: string }) => Promise<boolean>;
   };
 }
+
+/** The product name Better Auth uses, e.g. as the issuer authenticator apps show for the account. */
+export const APP_NAME = "Knotworking";
 
 const resetLinkCapture = new AsyncLocalStorage<{ url?: string }>();
 
@@ -60,14 +65,20 @@ export function createAuth(config: AuthConfig) {
   const { db, mailer } = config;
 
   return betterAuth({
-    appName: "Knotworking",
+    appName: APP_NAME,
     baseURL: config.appUrl,
     basePath: "/api/auth",
     secret: config.secret,
     trustedOrigins: [config.appUrl, ...(config.trustedOrigins ?? [])],
     database: drizzleAdapter(db, {
       provider: "pg",
-      schema: { user: users, session: sessions, account: accounts, verification: verifications },
+      schema: {
+        user: users,
+        session: sessions,
+        account: accounts,
+        verification: verifications,
+        twoFactor: twoFactors,
+      },
     }),
     user: { fields: { image: "avatarUrl" } },
     session: {
@@ -80,9 +91,11 @@ export function createAuth(config: AuthConfig) {
       minPasswordLength: 10,
       revokeSessionsOnPasswordReset: true,
       ...(config.password ? { password: config.password } : {}),
-      // Personal API tokens are credentials too: a completed reset invalidates them.
+      // Personal API tokens are credentials too: a completed reset invalidates them, and every
+      // browser trusted to skip the second step has to pass it again.
       async onPasswordReset({ user }) {
         await revokeAllApiTokens(db, user.id);
+        await forgetTrustedDevices(db, user.id);
       },
       async sendResetPassword({ user, url }) {
         const capture = resetLinkCapture.getStore();
@@ -120,7 +133,28 @@ export function createAuth(config: AuthConfig) {
       // trusted hops (it strips anything the browser sent). See apps/web/src/app/api.
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
     },
-    plugins: [bearer()],
+    // Unused plugin endpoints that would hand out secrets. `/two-factor/get-totp-uri` returns the
+    // enrolled authenticator secret to anyone holding a session and the password; enrolment shows
+    // it once, from `/two-factor/enable`. Better Auth answers 404, matching paths the way its router does.
+    disabledPaths: ["/two-factor/get-totp-uri"],
+    // Order matters: after-hooks run in plugin order. `twoFactor` must replace a challenged sign-in's
+    // session (expiring its cookie) before `bearer` copies the session cookie into `set-auth-token`.
+    plugins: [
+      // Two-factor sign-in (docs/architecture.md#two-factor-sign-in): an authenticator app (TOTP)
+      // plus ten single-use backup codes. The secret and the codes are encrypted with
+      // BETTER_AUTH_SECRET. Only password sign-in is challenged; OAuth providers bring their own MFA.
+      // Enabling, regenerating codes and turning it off all need the account password.
+      twoFactor({
+        issuer: APP_NAME,
+        backupCodeOptions: { storeBackupCodes: "encrypted" },
+        // "Trust this device" skips the challenge on this browser for 30 days (refreshed on each sign-in).
+        trustDeviceMaxAge: 30 * 24 * 60 * 60,
+        // Each sign-in challenge allows 5 tries; 10 failures in a row lock the account's second step
+        // for 15 minutes, across challenges and methods.
+        accountLockout: { enabled: true, maxFailedAttempts: 10, durationSeconds: 15 * 60 },
+      }),
+      bearer(),
+    ],
     databaseHooks: {
       user: {
         create: {
@@ -142,6 +176,15 @@ export function createAuth(config: AuthConfig) {
             await acceptPendingInvitations(db, user.id, user.email);
           },
         },
+        update: {
+          // Turning two-factor off (`/two-factor/disable`) forgets only the current browser's trust.
+          // Forget every trusted browser, so none skips the challenge once it is turned on again.
+          async after(user) {
+            if ((user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled === false) {
+              await forgetTrustedDevices(db, user.id);
+            }
+          },
+        },
       },
       account: {
         // Linking Google/Microsoft with calendar scopes creates a calendar connection.
@@ -156,6 +199,7 @@ export function createAuth(config: AuthConfig) {
             if (typeof account?.userId !== "string") return;
             if (account.providerId === "credential") {
               await revokeAllApiTokens(db, account.userId);
+              await forgetTrustedDevices(db, account.userId);
             }
             await ensureConnections(db, account.userId);
           },

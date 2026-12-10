@@ -106,6 +106,7 @@ import { DEFAULT_STREAM_REVALIDATE_MS, workspaceRoutes } from "./routes/workspac
 import { isApiToken } from "./services/api-tokens";
 import { deriveAttachmentLinkKey } from "./services/attachment-links";
 import { deriveStaffPinKey } from "./services/people";
+import { accountSecurity } from "./services/two-factor";
 import { listMyWorkspaces } from "./services/workspace";
 import type { Storage } from "./storage";
 import { SyncHub } from "./sync-hub";
@@ -127,6 +128,11 @@ export interface AppOptions {
   log?: boolean;
   /** Per-client limit on the unauthenticated `/v1/public/*` endpoints (default 30 per minute). */
   publicRateLimit?: { max: number; windowMs: number };
+  /**
+   * Per-client limit on Better Auth's two-factor endpoints (`/api/auth/two-factor/*`: codes,
+   * enabling, disabling, backup codes), default 10 per minute. On top of Better Auth's own limits.
+   */
+  twoFactorRateLimit?: { max: number; windowMs: number };
   /**
    * Per-token request budgets for personal API tokens (sessions are not limited). Defaults to 600
    * reads and 120 writes per minute; `0` turns a budget off. Counted per API process.
@@ -248,6 +254,7 @@ export function createApp({
   providers = [],
   log = false,
   publicRateLimit = { max: 30, windowMs: 60_000 },
+  twoFactorRateLimit = { max: 10, windowMs: 60_000 },
   apiTokenRateLimit: tokenLimits = {
     reads: DEFAULT_TOKEN_READS_PER_MINUTE,
     writes: DEFAULT_TOKEN_WRITES_PER_MINUTE,
@@ -359,7 +366,14 @@ export function createApp({
     await next();
   });
 
-  // Better Auth: sign-in/out, sessions, OAuth callbacks, password reset.
+  // Second-factor codes are six digits: brake guessing per client, whatever Better Auth's own limits
+  // (3 per 10 s in production) and its per-challenge and per-account lockouts already do.
+  app.use(
+    "/api/auth/two-factor/*",
+    rateLimit({ ...twoFactorRateLimit, skip: (method) => method !== "POST" }),
+  );
+
+  // Better Auth: sign-in/out, sessions, OAuth callbacks, password reset, two-factor sign-in.
   app.on(["GET", "POST"], "/api/auth/*", (c) => auth.handler(c.req.raw));
 
   // CSRF: cookie-authenticated writes must come from Knotworking's own origin.
@@ -441,7 +455,11 @@ export function createApp({
   app.route("/v1/public", publicServiceDeskRoutes(secret));
   app.route("/v1/kiosk", kioskRoutes);
   app.get("/v1/me", async (c) =>
-    c.json({ user: c.var.user, workspaces: await listMyWorkspaces(c.var.db, c.var.user.id) }),
+    c.json({
+      user: c.var.user,
+      workspaces: await listMyWorkspaces(c.var.db, c.var.user.id),
+      security: await accountSecurity(c.var.db, c.var.user.id),
+    }),
   );
   for (const group of meRouteGroups) app.route("/v1/me", group);
   for (const group of workspaceRouteGroups) app.route("/v1/workspaces/:slug", group);
@@ -474,6 +492,7 @@ type InlineRoutesSchema =
           output: {
             user: AppEnv["Variables"]["user"];
             workspaces: Awaited<ReturnType<typeof listMyWorkspaces>>;
+            security: Awaited<ReturnType<typeof accountSecurity>>;
           };
           outputFormat: "json";
           status: 200;

@@ -41,7 +41,7 @@ export const requireSession = createMiddleware<AppEnv>(async (c, next) => {
   const result = await c.var.auth.api.getSession({ headers: c.req.raw.headers });
   if (!result) throw new ApiError(401, "unauthenticated", "Sign in to continue");
   c.set("user", { id: result.user.id, email: result.user.email, name: result.user.name });
-  c.set("credential", { kind: "session" });
+  c.set("credential", { kind: "session", twoFactorEnabled: result.user.twoFactorEnabled === true });
   c.set("sessionId", result.session.id);
   await next();
 });

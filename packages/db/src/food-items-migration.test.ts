@@ -2,7 +2,7 @@ import { newId } from "@knotworking/core";
 import { eq, sql } from "drizzle-orm";
 import { expect, it } from "vitest";
 import { applyMigration, createDbBeforeMigration } from "./migration-test-utils";
-import { foodItems, items, memberModuleAccess, recipeVersions, users, workspaces } from "./schema";
+import { foodItems, items, memberModuleAccess, recipeVersions, workspaces } from "./schema";
 
 const TAG = "0105_food_items";
 
@@ -16,16 +16,15 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       insert into workspaces (id, slug, name, enabled_modules)
       values (${workspaceId}, 'synthetic-food', 'Synthetic food', ARRAY['items', 'recipes', 'stock', 'production'])
     `);
-    const [member] = await db
-      .insert(users)
-      .values({
-        name: "Catalogue writer",
-        email: "catalogue-writer@example.test",
-      })
-      .returning();
+    // Raw SQL: the current schema has columns that later migrations add.
+    const member = { id: newId() };
+    await db.execute(sql`
+      insert into users (id, name, email)
+      values (${member.id}, 'Catalogue writer', 'catalogue-writer@example.test')
+    `);
     await db.insert(memberModuleAccess).values({
       workspaceId,
-      userId: member!.id,
+      userId: member.id,
       moduleId: "items",
       level: "write",
     });
@@ -104,7 +103,7 @@ it("moves legacy food declarations in place and preserves their recipe versions 
       (await db.select().from(memberModuleAccess).where(eq(memberModuleAccess.moduleId, "food_items")))[0],
     ).toMatchObject({
       workspaceId,
-      userId: member!.id,
+      userId: member.id,
       level: "write",
     });
   } finally {

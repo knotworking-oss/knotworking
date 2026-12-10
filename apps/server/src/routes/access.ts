@@ -24,6 +24,7 @@ import {
   deactivateMember,
   listMembers,
   reactivateMember,
+  resetMemberTwoFactor,
   setMemberProfile,
 } from "../services/members";
 import { listModuleAccess, setModuleAccess } from "../services/module-access";
@@ -57,7 +58,11 @@ export const accessRoutes = new Hono<WorkspaceEnv>()
     // Everyone can see who's in the workspace; only admins see deactivated people.
     const role = c.var.workspace.role;
     const admin = role === "owner" || role === "admin";
-    const visible = admin ? members : members.filter((m) => !m.deactivatedAt);
+    // Who has two-factor sign-in on is for admins (they enforce it and reset it), not everyone.
+    const visible = (admin ? members : members.filter((m) => !m.deactivatedAt)).map((m) => ({
+      ...m,
+      twoFactorEnabled: admin ? m.twoFactorEnabled : null,
+    }));
     // Guests (outside collaborators) don't get the team's email addresses.
     // Nor their org chart: titles, departments and reporting lines are internal too.
     const shaped =
@@ -123,6 +128,19 @@ export const accessRoutes = new Hono<WorkspaceEnv>()
         c.var.appUrl,
         { ...c.var.workspace, userId: c.var.user.id },
         c.req.valid("param").userId,
+      ),
+    ),
+  )
+  // Turns off a member's two-factor sign-in (lost authenticator and backup codes) and emails them.
+  .post("/members/:userId/two-factor/reset", requireAdmin, validate("param", userParam), async (c) =>
+    c.json(
+      await resetMemberTwoFactor(
+        c.var.db,
+        c.var.mailer,
+        c.var.appUrl,
+        { ...c.var.workspace, userId: c.var.user.id },
+        c.req.valid("param").userId,
+        c.var.user.name,
       ),
     ),
   )

@@ -25,7 +25,14 @@ export interface AuthUser {
 
 /** How the request authenticated: a Better Auth session (cookie or session bearer) or a personal API token. */
 export type Credential =
-  | { kind: "session" }
+  | {
+      kind: "session";
+      /**
+       * The account has two-factor sign-in on. Workspaces that require it refuse sessions of
+       * password accounts without it (`two_factor_required`); see middleware/workspace.ts.
+       */
+      twoFactorEnabled?: boolean;
+    }
   | {
       kind: "token";
       scope: ApiTokenScope;

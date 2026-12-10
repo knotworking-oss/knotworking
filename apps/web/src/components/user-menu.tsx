@@ -22,6 +22,7 @@ import {
   ChevronsUpDown,
   Globe,
   KeyRound,
+  LockKeyhole,
   LogOut,
   MonitorCog,
   RefreshCw,
@@ -121,6 +122,11 @@ export function UserMenu({
             </Link>
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem asChild>
+          <Link href={`/settings/security?from=${encodeURIComponent(slug)}`}>
+            <LockKeyhole /> Security
+          </Link>
+        </DropdownMenuItem>
         <DropdownMenuItem asChild>
           <Link href={`/${slug}/settings/api-tokens`}>
             <KeyRound /> API tokens

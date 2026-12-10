@@ -3,7 +3,7 @@ import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
 import { getBootstrap, getMe, getWorkspaceModuleSettings } from "@/lib/api";
 import { canManageStructure } from "@/lib/workflow";
-import { ClosedTaskWindowForm, GeneralSettingsForm } from "./general-settings-form";
+import { ClosedTaskWindowForm, GeneralSettingsForm, TwoFactorRequirementForm } from "./general-settings-form";
 import { ModuleSettingsForm } from "./module-settings-form";
 import { WorkspaceAvatarForm } from "./workspace-avatar-form";
 
@@ -39,6 +39,14 @@ export default async function GeneralSettingsPage({ params }: { params: Promise<
             canManage={canManage}
           />
         )}
+        <TwoFactorRequirementForm
+          key={String(boot.workspace.requireTwoFactor)}
+          slug={slug}
+          required={boot.workspace.requireTwoFactor}
+          canManage={canManage}
+          viewerHasTwoFactor={me.security.twoFactorEnabled}
+          viewerHasPassword={me.security.hasPassword}
+        />
         {moduleSettings && (
           <ModuleSettingsForm key={JSON.stringify(moduleSettings)} slug={slug} {...moduleSettings} />
         )}

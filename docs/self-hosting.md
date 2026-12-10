@@ -53,16 +53,26 @@ Go to **Members → Invite people**. Knotworking is invite-only: there is no pub
 
 ### Roles
 
-| Role   | Can                                                                                                                               |
-| ------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| Owner  | Everything, including managing other owners. There is always at least one.                                                        |
-| Admin  | Invite people, change roles (except owner), deactivate and reactivate members, create password-reset links for members and guests |
-| Member | Create and edit tasks, projects, docs and meetings                                                                                |
-| Guest  | Read-only access for outside collaborators. Guests can't see teammates' email addresses.                                          |
+| Role   | Can                                                                                                                                                                        |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Owner  | Everything, including managing other owners. There is always at least one.                                                                                                 |
+| Admin  | Invite people, change roles (except owner), deactivate and reactivate members, create password-reset links and reset two-factor for members and guests, require two-factor |
+| Member | Create and edit tasks, projects, docs and meetings                                                                                                                         |
+| Guest  | Read-only access for outside collaborators. Guests can't see teammates' email addresses.                                                                                   |
 
 ### Removing access
 
 **Deactivate** signs the person out of every device immediately, blocks sign-in, and stops syncing their connected calendar. Their work stays attributed to them, and you can reactivate them later.
+
+### Two-factor authentication
+
+Everyone can turn on two-factor sign-in under **Security** in the user menu (`/settings/security`): scan a QR code with an authenticator app, enter its code, and keep the ten backup codes somewhere safe. After that, signing in with a password also asks for a code (or a backup code), with an option to trust the browser for 30 days. Google, Microsoft and GitHub sign-ins are not asked: turn on two-step verification at the provider.
+
+To make it compulsory, an owner or admin who has it on themselves (or who only signs in through Google, Microsoft or GitHub) turns on **Workspace settings → Security → Require two-factor authentication for members**. Anyone who signs in with a password and hasn't set it up is sent to set it up before they can use the workspace. People who only sign in through Google, Microsoft or GitHub are not affected, and existing API tokens keep working (new ones can't be made, nor existing ones given more permissions, until two-factor is on; revoking still works).
+
+The secrets and backup codes are encrypted with `BETTER_AUTH_SECRET`, so keep that secret with your backups: if you restore a database without it, codes can't be checked, so nobody with two-factor on can finish signing in until an admin resets it for them. Codes are rate limited per client and an account's second step locks for 15 minutes after 10 wrong codes in a row.
+
+**Lost phone and backup codes:** an owner or admin chooses **Reset two-factor** on the member's row in **Members** (admins can do this for members and guests, owners for anyone). It turns two-factor off for that account and emails the person to say so. If the account also belongs to another workspace, the reset is refused: the person has to use a backup code, or someone with access to the database removes the `two_factors` row.
 
 ### Forgotten passwords
 

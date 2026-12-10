@@ -166,6 +166,12 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useState, type ReactNode } from "react";
+import {
+  BackupCodesList,
+  PasswordConfirmDialog,
+  TotpEnrollment,
+  TwoFactorChallengeForm,
+} from "@/components/two-factor";
 import { toast } from "sonner";
 import { DocEditor } from "@/components/doc-editor/doc-editor";
 import { SaveStatusText } from "@/components/doc-editor/save-status";
@@ -404,6 +410,7 @@ const sections = [
   ["analysis-view", "Agent analyses"],
   ["time-report", "Time reports"],
   ["api-access", "API access"],
+  ["two-factor", "Two-factor sign-in"],
   ["cards", "Cards & tables"],
   ["navigation", "Tabs & toggles"],
   ["overlays", "Overlays"],
@@ -1112,6 +1119,14 @@ export function Showcase() {
             description="Settings → API access. TokenActionRow shows an action a token may be allowed to do: label, the access level it needs, a switch (disabled for non-admins) and who allowed it and when. ResultBadge marks audit-log rows: ok for 2xx, otherwise the HTTP status."
           >
             <ApiAccessDemo />
+          </Section>
+
+          <Section
+            id="two-factor"
+            title="Two-factor sign-in"
+            description="Account security (/settings/security) and the sign-in challenge (/login/two-factor). TotpEnrollment shows the authenticator QR code, the same setup key for typing in, and asks for the first code. BackupCodesList shows new backup codes once, to copy or download. TwoFactorChallengeForm is the second sign-in step: an app code or a backup code, and “Trust this device”. PasswordConfirmDialog asks for the password before any change."
+          >
+            <TwoFactorDemo />
           </Section>
 
           <Section id="cards" title="Cards & tables">
@@ -2525,6 +2540,74 @@ function Section({
       </div>
       {children}
     </section>
+  );
+}
+
+const DEMO_TOTP_URI =
+  "otpauth://totp/Knotworking:ada%40knotworking.dev?secret=KNOTWORKINGDEMOSETUPKEYEXAMPLEAA&issuer=Knotworking&digits=6&period=30";
+const DEMO_BACKUP_CODES = [
+  "k3P9a-Qx7Lm",
+  "Zr2Tb-8vNwe",
+  "m4Hc1-YpQ0s",
+  "aB7xD-3kLqT",
+  "Wn5eR-2gHuJ",
+  "p0Vy6-CzSa9",
+  "Lq8Ns-dE4fR",
+  "t1Gh2-MkB7x",
+  "Ue9Fz-5rQpW",
+  "c6Jd3-XsTn0",
+];
+
+function TwoFactorDemo() {
+  const [password, setPassword] = useState(false);
+  const wrong = async (code: string) =>
+    code === "123456" ? null : "That code didn't work. Check the time on your phone and try the newest code.";
+  return (
+    <div className="grid gap-6 md:grid-cols-2">
+      <Card>
+        <CardHeader>
+          <CardTitle>Set up an authenticator app</CardTitle>
+          <CardDescription>Enter 123456 to see success; anything else shows the error.</CardDescription>
+        </CardHeader>
+        <CardContent>
+          <TotpEnrollment totpUri={DEMO_TOTP_URI} onVerify={wrong} onCancel={() => {}} />
+        </CardContent>
+      </Card>
+      <div className="flex flex-col gap-6">
+        <Card>
+          <CardHeader>
+            <CardTitle>Two-factor verification</CardTitle>
+            <CardDescription>The second sign-in step.</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <TwoFactorChallengeForm onSubmit={({ code }) => wrong(code)} onCancel={() => {}} />
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader>
+            <CardTitle>Backup codes</CardTitle>
+          </CardHeader>
+          <CardContent className="flex flex-col gap-4">
+            <BackupCodesList codes={DEMO_BACKUP_CODES} />
+            <Button variant="outline" className="self-start" onClick={() => setPassword(true)}>
+              Open the password prompt
+            </Button>
+            <PasswordConfirmDialog
+              open={password}
+              onOpenChange={setPassword}
+              title="Turn off two-factor authentication"
+              description="Your password alone will sign you in."
+              confirmLabel="Turn off"
+              destructive
+              onConfirm={async () => {
+                setPassword(false);
+                return null;
+              }}
+            />
+          </CardContent>
+        </Card>
+      </div>
+    </div>
   );
 }
 

@@ -34,6 +34,7 @@ import {
 } from "@knotworking/core";
 import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import { ApiError } from "../errors";
 import { cycleBootstrap } from "./cycles";
 import { listDocuments } from "./documents";
 import { listInitiatives } from "./roadmap";
@@ -44,6 +45,7 @@ import { listTaskSummaryRows, serializeTask } from "./tasks";
 import { listTaskViews } from "./task-views";
 import { taskWindowSummary, uuidArrayParam } from "./task-window";
 import { forgetWorkspaceTimeZone } from "./time-zone";
+import { hasPassword } from "./two-factor";
 import { listWorkspaceTimeEntries } from "./time-entries";
 
 export async function listMyWorkspaces(db: Database, userId: string) {
@@ -54,6 +56,7 @@ export async function listMyWorkspaces(db: Database, userId: string) {
       name: workspaces.name,
       icon: workspaces.icon,
       role: workspaceMembers.role,
+      requireTwoFactor: workspaces.requireTwoFactor,
     })
     .from(workspaceMembers)
     .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
@@ -288,6 +291,7 @@ export async function getWorkspaceSettings(
       currency: workspaces.currency,
       financialYearStartMonth: workspaces.financialYearStartMonth,
       closedTaskWindowDays: workspaces.closedTaskWindowDays,
+      requireTwoFactor: workspaces.requireTwoFactor,
     })
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId));
@@ -298,10 +302,16 @@ export async function getWorkspaceSettings(
     currency: effectiveCurrency(row?.currency),
     financialYearStartMonth: effectiveFinancialYearStartMonth(row?.financialYearStartMonth),
     closedTaskWindowDays: row?.closedTaskWindowDays ?? DEFAULT_CLOSED_TASK_WINDOW_DAYS,
+    requireTwoFactor: row?.requireTwoFactor ?? false,
   };
 }
 
-/** Owners and admins change the workspace's general settings. Synced as a `workspace` change. */
+/**
+ * Owners and admins change the workspace's general settings. Synced as a `workspace` change.
+ * Requiring two-factor sign-in needs the person turning it on to have it on themselves if they sign
+ * in with a password, so nobody locks themselves out of the workspace they are configuring. An
+ * account with no password (OAuth only) is exempt from the requirement, so it may turn it on.
+ */
 export async function updateWorkspaceSettings(
   db: Database,
   workspaceId: string,
@@ -309,6 +319,19 @@ export async function updateWorkspaceSettings(
   patch: WorkspaceSettingsUpdateInput,
 ): Promise<WorkspaceSettings & { timeZoneInvalid: boolean }> {
   return db.transaction(async (tx) => {
+    if (patch.requireTwoFactor) {
+      const [actor] = await tx
+        .select({ twoFactorEnabled: users.twoFactorEnabled })
+        .from(users)
+        .where(eq(users.id, actorId));
+      if (!actor?.twoFactorEnabled && (await hasPassword(tx, actorId))) {
+        throw new ApiError(
+          409,
+          "two_factor_not_enabled",
+          "Turn on two-factor authentication for your own account before requiring it for members",
+        );
+      }
+    }
     const [row] = await tx
       .update(workspaces)
       .set({ ...patch, updatedAt: new Date() })
@@ -325,6 +348,7 @@ export async function updateWorkspaceSettings(
       currency: effectiveCurrency(row!.currency),
       financialYearStartMonth: effectiveFinancialYearStartMonth(row!.financialYearStartMonth),
       closedTaskWindowDays: row!.closedTaskWindowDays,
+      requireTwoFactor: row!.requireTwoFactor,
     };
   });
 }

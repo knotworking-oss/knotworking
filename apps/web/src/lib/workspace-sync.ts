@@ -193,8 +193,10 @@ export class WorkspaceSync {
   }
 
   private failed(err: unknown) {
-    // Signed out or removed from the workspace: let the server-rendered page redirect.
-    if (err instanceof ApiError && [401, 404].includes(err.status)) this.onLostAccess();
+    // Signed out, removed from the workspace, or the workspace now requires two-factor sign-in:
+    // let the server-rendered page redirect.
+    if (err instanceof ApiError && ([401, 404].includes(err.status) || err.code === "two_factor_required"))
+      this.onLostAccess();
     // Anything else (offline, API restarting) is retried by the next nudge or poll.
   }
 

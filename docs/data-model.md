@@ -94,6 +94,15 @@ workspace ─┬─ workspace_members ── users
 
 `workspaces.closed_task_window_days` defaults to 30 and is constrained to 1–3650 days. `teams.features` stores the enabled planner preferences as a JSON array and defaults to an empty list. Both fields flow through the ordinary workspace and team sync rows. The recent bootstrap derives its cutoff and aggregates on read.
 
+### Sign-in security (personal, never synced)
+
+See [architecture.md](architecture.md#two-factor-sign-in).
+
+- `users.two_factor_enabled`: the account has two-factor sign-in on (set when the first authenticator code is verified).
+- `two_factors`: one row per account (`user_id` unique): `secret` and `backup_codes`, both encrypted with `BETTER_AUTH_SECRET`; `verified` (false between enabling and the first code); `failed_verification_count` and `locked_until` for the lockout after repeated wrong codes. Deleted with the user.
+- `workspaces.require_two_factor`: password accounts without two-factor can't use the workspace. It travels with the ordinary `workspace` sync row.
+- Trusted devices and sign-in challenges are short-lived rows in `verifications` (`trust-device-…`, `2fa-…`).
+
 ### Assistant (personal, never synced)
 
 See [assistant.md](assistant.md).

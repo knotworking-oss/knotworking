@@ -1303,6 +1303,7 @@ const ROUTES: Record<string, Classification> = {
   "POST /v1/workspaces/:slug/members/:userId/deactivate": "token-forbidden",
   "POST /v1/workspaces/:slug/members/:userId/reactivate": "token-forbidden",
   "POST /v1/workspaces/:slug/members/:userId/password-reset": "token-forbidden",
+  "POST /v1/workspaces/:slug/members/:userId/two-factor/reset": "token-forbidden",
   // API access toggles: anyone may read which actions are on (the MCP server picks its tools by
   // it); switching one and reading the audit are owner/admin acts from a real session.
   "GET /v1/workspaces/:slug/token-actions": "token-ok",

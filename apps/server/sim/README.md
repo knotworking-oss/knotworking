@@ -101,8 +101,8 @@ Compare runs of the same tier on the same machine.
 (every module in the sync mix is readable, hard dependencies included), the sync mix and which entities carry a facility.
 It also has the hooks a later phase changes:
 
-- `applyFacilityScope` gives the site members their facility. Today that's a report grant. Phase 1 writes the facility scope.
-- `SYNC_FACILITY_COLUMN` names the `sync_changes` column that receives each generated row's facility. It's null today.
+- `applyFacilityScope` gives the site members their facility: it makes them `selected` and grants their one facility with `full`.
+- `SYNC_FACILITY_COLUMN` names the `sync_changes` column that receives each generated row's facility (`facility_id`), so `/sync` can drop the rows a restricted member can't see.
   Once it's set, the sim expects the restricted member's `/sync` page to hold fewer changes than the all-facilities
   member's; while it's null, the same number.
 

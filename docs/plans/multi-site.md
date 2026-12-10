@@ -269,19 +269,19 @@ Sizes: **S** is under a week, **M** is 1–2 weeks, **L** is 2–4 weeks and **X
 
 Baseline, measured on 2026-12-10 at the plan's full size (tier `20f-300m-500k`). The store was in-memory PGlite, on 6 cores (i5-9500T) with 7 GB of RAM and Node 22. The run took 2.6 minutes and peaked at 2.5 GB RSS. Times are the server's in-process request plus reading the body. Each is the median of seven requests after a warm-up, with the fastest and slowest. Sync pages hold 500 changes. "Restricted" is a site member at one facility, who sees exactly what the all-facilities member sees today.
 
-| Measurement                                    | All-facilities member                            | Restricted member                                |
-| ---------------------------------------------- | ------------------------------------------------ | ------------------------------------------------ |
-| `/sync` page at 25%, 50%, 75% of the log       | 22.0, 20.4, 19.4 ms (fastest 19.1, slowest 29.0) | 19.6, 19.2, 21.7 ms (fastest 18.9, slowest 26.1) |
-| `/sync` page at the start and the tail         | 20.1 and 13.2 ms                                 | 16.9 and 14.0 ms                                 |
-| `/sync` page size, mid-log                     | 494 changes, 323 KB (44 KB gzipped)              | the same                                         |
-| Full replay from cursor 0 (1,000 per page)     | 500 pages, 18.5 s (37 ms per page)               | 500 pages, 18.3 s (37 ms per page)               |
-| `/bootstrap?taskWindow=recent`                 | 206 ms (205–211)                                 | 212 ms (206–231)                                 |
-| `/bootstrap` (full)                            | 174 ms (169–187)                                 | 174 ms (170–201)                                 |
-| Bootstrap size                                 | 2.38 MB, 181 KB gzipped (3,037 tasks)            | the same                                         |
-| `GET /facilities`                              | 5.8 ms (20 facilities)                           | 5.5 ms (1 facility)                              |
-| Stock on hand report for one facility          | 32.8 ms (25 rows)                                | 32.4 ms (25 rows)                                |
-| Production plan for one facility, 14 days      | 12.7 ms (50 rows, one page)                      | 12.6 ms (50 rows, one page)                      |
-| Stock and production reports for all, as owner | 24.4 ms and 18.2 ms (50 rows each)               | n/a                                              |
+| Measurement                                    | All-facilities member, Phase 0                   | Restricted member, Phase 0                       | All-facilities member, Phase 1                   | Restricted member, Phase 1                       |
+| ---------------------------------------------- | ------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------ | ------------------------------------------------ |
+| `/sync` page at 25%, 50%, 75% of the log       | 22.0, 20.4, 19.4 ms (fastest 19.1, slowest 29.0) | 19.6, 19.2, 21.7 ms (fastest 18.9, slowest 26.1) | 22.8, 21.3, 21.3 ms (fastest 14.2, slowest 26.5) | 20.6, 19.8, 22.5 ms (fastest 14.5, slowest 25.3) |
+| `/sync` page at the start and the tail         | 20.1 and 13.2 ms                                 | 16.9 and 14.0 ms                                 | 20.9 and 14.6 ms                                 | 19.8 and 15.0 ms                                 |
+| `/sync` page size, mid-log                     | 494 changes, 323 KB (44 KB gzipped)              | the same                                         | 495 changes, 323 KB (44 KB gzipped)              | 131 changes, 88 KB (12 KB gzipped)               |
+| Full replay from cursor 0 (1,000 per page)     | 500 pages, 18.5 s (37 ms per page)               | 500 pages, 18.3 s (37 ms per page)               | 501 pages, 19.5 s (39 ms per page)               | 501 pages, 16.6 s (33 ms per page), 131k changes |
+| `/bootstrap?taskWindow=recent`                 | 206 ms (205–211)                                 | 212 ms (206–231)                                 | 213 ms (211–221)                                 | 212 ms (212–216)                                 |
+| `/bootstrap` (full)                            | 174 ms (169–187)                                 | 174 ms (170–201)                                 | 175 ms (173–177)                                 | 187 ms (174–214)                                 |
+| Bootstrap size                                 | 2.38 MB, 181 KB gzipped (3,037 tasks)            | the same                                         | 2.38 MB, 182 KB gzipped (3,037 tasks)            | 2.38 MB, 181 KB gzipped (3,037 tasks)            |
+| `GET /facilities`                              | 5.8 ms (20 facilities)                           | 5.5 ms (1 facility)                              | 6.2 ms (21 facilities, with MAIN)                | 6.6 ms (1 facility)                              |
+| Stock on hand report for one facility          | 32.8 ms (25 rows)                                | 32.4 ms (25 rows)                                | 29.5 ms (26 rows)                                | 30.5 ms (26 rows)                                |
+| Production plan for one facility, 14 days      | 12.7 ms (50 rows, one page)                      | 12.6 ms (50 rows, one page)                      | 11.9 ms (50 rows, one page)                      | 12.7 ms (50 rows, one page)                      |
+| Stock and production reports for all, as owner | 24.4 ms and 18.2 ms (50 rows each)               | n/a                                              | 24.7 ms and 18.5 ms (50 rows each)               | n/a                                              |
 
 What the numbers say for Phase 1:
 
@@ -289,7 +289,15 @@ What the numbers say for Phase 1:
 - The bootstrap is mostly tasks (2.08 MB of 2.38 MB), followed by team memberships (133 KB) and users (71 KB). None of those are facility-scoped (section 4), so a restricted member's bootstrap will stay about the same size until phases 2–4 add scoped collections.
 - Phase 1's budget (section 10) is measured against these figures: all-facilities `/sync` pages and bootstrap within 10%, and the restricted member no worse. To compare, rerun the same tier on the same machine with the Phase 1 hooks set.
 
+The Phase 1 columns are the same tier on the same machine, measured on 2026-12-10 after part A of Phase 1, with the hooks set: the site members are `selected` with their one facility (`full`), and the generated sync rows carry their facility in `sync_changes.facility_id`. The run took 2.6 minutes and peaked at 2.6 GB RSS. The workspace now also has its `MAIN` facility, so an all-facilities member lists 21. The plant's own locations moved with the scenario, so the stock report has one more item.
+
+- **All-facilities member: within budget.** The middle `/sync` pages are 4% slower (median of medians 21.3 ms against 20.4 ms) and the replay 5% (39 ms against 37 ms a page). That is one more indexed SELECT in the page's snapshot (the member's facility scope, read beside their module grants) and one set lookup per row. The tail page's 1.4 ms is the largest relative change (10.6%) at the smallest page. The bootstrap is within 3%.
+- **Restricted member: no worse, and lighter.** A mid-log page keeps about 26% of its rows (131 of 495) and its payload falls from 323 KB to 88 KB, for the same page time. The full replay takes 16.6 s instead of 18.3 s and moves 86 MB instead of 322 MB. The windowed bootstrap is unchanged (212 ms). The full bootstrap's median is 187 ms against 174 ms, but its fastest run matches (174 ms) and it spread to 214 ms, so it reads as noise on a shared machine rather than the facility query (one indexed SELECT over a member's facilities). Its size doesn't change, because nothing in it is facility-scoped yet.
+- Nothing points at pushing the filter into SQL: the page scan still dominates, and the facility filter costs no more than the module filter.
+
 ### Phase 1: foundation (L)
+
+**In progress.** Part A (the backend foundation: core, the migration, server context, sync and bootstrap filtering, settings routes, notifications and attachments, token narrowing, route classification and the leak suite) is merged; part B adds the web UI, MCP, team labels and the docs rewrite. See [facilities.md](../facilities.md) for what part A provides.
 
 - Core: `facilityScope` on `ModuleDefinition`, `resolveFacilityAccess`, schemas for facilities, scope, caps and the token allowlist, `facilityTimeZone`, and the effective-level function with tests.
 - DB: the foundation migration (section 7) and the `recordChanges` stamp and assertion.

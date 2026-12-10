@@ -315,8 +315,9 @@ export type FacilitySelection = "all" | readonly string[];
  * Whether a record at `facilityId` passes the switcher. Group records and unscoped ones (null)
  * always do. A scoped record (`required`, `optional`, `derived`) at a facility the viewer can't see
  * never does, whatever the selection: the snapshot should not hold one, and if it ever does the
- * UI still doesn't show it. A `label` only filters: with "all" selected, a team labelled with a
- * facility the viewer can't see is still listed, because a label never restricts access.
+ * UI still doesn't show it. A `label` only filters, and one naming a facility the viewer can't see
+ * reads as unlabelled (always listed), because a label never restricts access and the switcher
+ * mustn't hint that the facility exists (the server sends such a label as null anyway).
  */
 export function matchesFacilitySelection(
   facilityId: string | null | undefined,
@@ -325,7 +326,7 @@ export function matchesFacilitySelection(
   kind: "scoped" | "label" = "scoped",
 ): boolean {
   if (facilityId == null) return true;
-  if (kind === "scoped" && !canSeeFacility(access, facilityId)) return false;
+  if (!canSeeFacility(access, facilityId)) return kind === "label";
   return selection === "all" || selection.includes(facilityId);
 }
 

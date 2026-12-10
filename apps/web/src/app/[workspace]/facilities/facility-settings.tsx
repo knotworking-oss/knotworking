@@ -42,7 +42,8 @@ export function FacilitySettings({
   assignments: Assignments | null;
   members: Member[];
   access: Access[];
-  primaryFacilityId: string;
+  /** Null only for a viewer who can't see it (never an admin, who manages this page). */
+  primaryFacilityId: string | null;
   facilityNoun: FacilityNoun | null;
   timeZones: string[];
 }) {
@@ -387,7 +388,8 @@ function WorkspaceFacilitySettings({
   onSave,
 }: {
   facilities: Facility[];
-  primaryFacilityId: string;
+  /** Null only for a viewer who can't see it (never an admin, who manages this page). */
+  primaryFacilityId: string | null;
   facilityNoun: FacilityNoun | null;
   pending: boolean;
   onSave: (json: { primaryFacilityId?: string; facilityNoun?: FacilityNoun | null }) => void;
@@ -402,7 +404,7 @@ function WorkspaceFacilitySettings({
           Primary facility
           <select
             className={`${selectClass} h-9`}
-            value={primaryFacilityId}
+            value={primaryFacilityId ?? ""}
             disabled={pending}
             onChange={(event) => onSave({ primaryFacilityId: event.target.value })}
           >

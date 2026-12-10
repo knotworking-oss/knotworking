@@ -311,7 +311,9 @@ describe("the switcher and facility references", () => {
 
   it("filters labels by the selection without hiding what the viewer can't see", () => {
     expect(matchesFacilitySelection(B, "all", onlyA, "label")).toBe(true);
-    expect(matchesFacilitySelection(B, [A], onlyA, "label")).toBe(false);
+    // A label the viewer can't see reads as unlabelled: listed whatever the selection.
+    expect(matchesFacilitySelection(B, [A], onlyA, "label")).toBe(true);
+    expect(matchesFacilitySelection(B, [A], ALL_FACILITIES, "label")).toBe(false);
     expect(matchesFacilitySelection(A, [A], onlyA, "label")).toBe(true);
   });
 

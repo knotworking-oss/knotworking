@@ -266,6 +266,46 @@ describe("facility leak suite", () => {
     expect(new Set(await accessChanges("everyone"))).toEqual(new Set([everyoneId]));
   });
 
+  it("never sends B's id as a reference: the primary facility and a team's label", async () => {
+    const boot = await okJson(h.req("owner", "GET", "/bootstrap"));
+    const primary = boot.workspace.primaryFacilityId as string;
+    const team = boot.teams[0] as { id: string; facilityId: string | null };
+    await okJson(h.req("owner", "PATCH", "/facilities/settings", { primaryFacilityId: b }));
+    await okJson(h.req("owner", "PATCH", `/teams/${team.id}`, { facilityId: b }));
+    try {
+      for (const viewer of ["restricted", "token"] as const) {
+        const register = await okJson(h.req(viewer, "GET", "/facilities"));
+        expect(register.primaryFacilityId, viewer).toBeNull();
+        expect(JSON.stringify(register), viewer).not.toContain(b);
+        const snapshot = await okJson(h.req(viewer, "GET", "/bootstrap"));
+        expect(snapshot.workspace.primaryFacilityId, viewer).toBeNull();
+        expect(snapshot.teams.find((t: { id: string }) => t.id === team.id).facilityId, viewer).toBeNull();
+        expect(JSON.stringify(snapshot), viewer).not.toContain(b);
+        const changes = (await okJson(h.req(viewer, "GET", "/sync?after=0&limit=1000"))).changes as {
+          entity: string;
+          data: Record<string, unknown> | null;
+        }[];
+        expect(
+          changes.some((c) => c.entity === "team"),
+          viewer,
+        ).toBe(true);
+        expect(
+          changes.some((c) => c.entity === "workspace"),
+          viewer,
+        ).toBe(true);
+        expect(JSON.stringify(changes), viewer).not.toContain(b);
+      }
+      // The everyone viewer sees B, so the references arrive intact.
+      expect((await okJson(h.req("everyone", "GET", "/facilities"))).primaryFacilityId).toBe(b);
+      const snapshot = await okJson(h.req("everyone", "GET", "/bootstrap"));
+      expect(snapshot.workspace.primaryFacilityId).toBe(b);
+      expect(snapshot.teams.find((t: { id: string }) => t.id === team.id).facilityId).toBe(b);
+    } finally {
+      await okJson(h.req("owner", "PATCH", "/facilities/settings", { primaryFacilityId: primary }));
+      await okJson(h.req("owner", "PATCH", `/teams/${team.id}`, { facilityId: team.facilityId }));
+    }
+  });
+
   it("hides notifications about B from the A-only member", async () => {
     const { workspace } = await okJson(h.req("owner", "GET", "/bootstrap"));
     await ctx.handle.db.insert(notifications).values(

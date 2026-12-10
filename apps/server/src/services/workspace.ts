@@ -20,6 +20,7 @@ import {
 } from "@knotworking/db";
 import {
   ALL_FACILITIES,
+  canSeeFacility,
   hasModuleLevel,
   type FacilityAccess,
   type ModuleAccessMap,
@@ -230,15 +231,23 @@ export async function bootstrap(
     serializeTask(row, labelMap.get(row.id) ?? [], false, can("cycles")),
   );
 
+  // A facility id the viewer can't see never leaves the server, even as a label: the primary
+  // facility and a team's label read as unset instead (docs/facilities.md).
+  const access = options.facilities ?? ALL_FACILITIES;
+  const visibleRef = (id: string | null) => (canSeeFacility(access, id) ? id : null);
+
   return {
     cursor,
-    workspace: withEffectiveZone(publicWorkspace),
+    workspace: withEffectiveZone({
+      ...publicWorkspace,
+      primaryFacilityId: visibleRef(publicWorkspace.primaryFacilityId),
+    }),
     // Guests (outside collaborators) don't get the team's email addresses.
     // Guests get neither the team's email addresses nor its org chart.
     users: options.hideEmails
       ? members.map((m) => ({ ...m, email: "", title: null, department: null, reportsToUserId: null }))
       : members,
-    teams: teamRows,
+    teams: access.all ? teamRows : teamRows.map((t) => ({ ...t, facilityId: visibleRef(t.facilityId) })),
     teamMembers: teamMemberRows,
     workflowStates: stateRows,
     labels: labelRows,

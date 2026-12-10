@@ -96,13 +96,15 @@ describe("facility labels, the viewer's scope and token allowlists", () => {
       await restrictToLeeds();
       const boot = await ok(req("GET", "/bootstrap", undefined, member));
       expect(boot.facilities.map((f: { id: string }) => f.id)).toEqual([leeds]);
-      expect(boot.teams.find((t: { id: string }) => t.id === team.id)?.facilityId).toBe(york);
+      // Listed, but without York's id: a label they can't see reads as unlabelled.
+      expect(boot.teams.find((t: { id: string }) => t.id === team.id)?.facilityId).toBeNull();
       expect(boot.tasks.some((t: { title: string }) => t.title === "Count the flour")).toBe(true);
       // And its later changes reach them through /sync.
       const cursor = boot.cursor;
       await ok(req("PATCH", `/teams/${team.id}`, { description: "Front of house" }));
       const page = await ok(req("GET", `/sync?after=${cursor}`, undefined, member));
-      expect(page.changes.some((c: { entityId: string }) => c.entityId === team.id)).toBe(true);
+      const change = page.changes.find((c: { entityId: string }) => c.entityId === team.id);
+      expect(change?.data.facilityId).toBeNull();
     });
   });
 

@@ -27,7 +27,7 @@ import { search } from "../services/search";
 import { isApiTokenValid } from "../services/api-tokens";
 import { memberModuleLevels } from "../services/module-access";
 import { loadFacilityAccess } from "../services/facility-access";
-import { filterChangesByFacility } from "../middleware/facilities";
+import { filterChangesByFacility, hideInvisibleFacilityRefs } from "../middleware/facilities";
 import {
   bootstrap,
   getWorkspaceSettings,
@@ -139,6 +139,7 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
         viewer,
         filterChangesByModule(modules, filterChangesByFacility(facilities, stamped)),
       );
+      changes = hideInvisibleFacilityRefs(facilities, changes);
       if (viewer.role === "guest") changes = changes.map(hideEmails);
       return { changes, ...page };
     }, replicaRead);

@@ -88,13 +88,15 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
         ),
     ]);
     const defaultFacilityId = membership?.defaultFacilityId ?? null;
+    const isVisible = (id: string | null) => visible.some((f) => f.id === id);
     c.header("Cache-Control", "private, no-store");
     return c.json({
       facilities: visible,
-      primaryFacilityId: settings!.primaryFacilityId,
+      // Null when the caller can't see it: an invisible facility's id never leaves the server.
+      primaryFacilityId: isVisible(settings!.primaryFacilityId) ? settings!.primaryFacilityId : null,
       facilityNoun: settings!.facilityNoun,
       // Where the caller's switcher starts (and MCP's `facility` default), while they can see it.
-      defaultFacilityId: visible.some((f) => f.id === defaultFacilityId) ? defaultFacilityId : null,
+      defaultFacilityId: isVisible(defaultFacilityId) ? defaultFacilityId : null,
       allFacilities: c.var.facilities.all,
       canManage: isAdmin(workspace.role),
       stock: canRead(c, "stock"),

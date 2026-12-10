@@ -83,6 +83,8 @@ const READ_TOOLS = [
   "apply_service_desk_canned_reply",
   "list_contracts",
   "get_contract",
+  "list_facilities",
+  "get_facility",
   "list_expense_claims",
   "get_expense_claim",
   "get_expense_settings",

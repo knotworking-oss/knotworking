@@ -19,8 +19,13 @@ describe("facility labels, the viewer's scope and token allowlists", () => {
   let york: string;
   let teamId: string;
 
-  const req = (method: string, path: string, json?: unknown, cookie = owner, headers?: Record<string, string>) =>
-    ctx.req(path.startsWith("/v1/me") ? path : ws + path, { method, cookie, json, headers });
+  const req = (
+    method: string,
+    path: string,
+    json?: unknown,
+    cookie = owner,
+    headers?: Record<string, string>,
+  ) => ctx.req(path.startsWith("/v1/me") ? path : ws + path, { method, cookie, json, headers });
   const ok = async (response: ReturnType<TestCtx["req"]>, status = 200) => {
     const res = await response;
     const body = await res.json();
@@ -112,6 +117,8 @@ describe("facility labels, the viewer's scope and token allowlists", () => {
         all: false,
         defaultFacilityId: leeds,
       });
+      // GET /facilities says the same, for clients without the bootstrap (MCP).
+      expect((await ok(req("GET", "/facilities", undefined, member))).defaultFacilityId).toBe(leeds);
       // A default the member can no longer see isn't offered.
       await ok(req("PUT", `/members/${memberId}/facility-access`, { scope: "all", defaultFacilityId: york }));
       expect((await ok(req("GET", "/bootstrap", undefined, member))).viewerFacilities).toEqual({
@@ -125,9 +132,9 @@ describe("facility labels, the viewer's scope and token allowlists", () => {
     const mint = (cookie: string, facilities: string[] | null) =>
       req("POST", "/v1/me/api-tokens", { name: "Till", scope: "read", facilities }, cookie);
     const seen = async (token: string) =>
-      (await ok(req("GET", "/facilities", undefined, "", { authorization: `Bearer ${token}` }))).facilities.map(
-        (f: { id: string }) => f.id,
-      );
+      (
+        await ok(req("GET", "/facilities", undefined, "", { authorization: `Bearer ${token}` }))
+      ).facilities.map((f: { id: string }) => f.id);
 
     it("never reaches beyond its owner's facilities, whatever it lists", async () => {
       await restrictToLeeds();

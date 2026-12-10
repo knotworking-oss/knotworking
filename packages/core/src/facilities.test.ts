@@ -1,0 +1,242 @@
+import { describe, expect, it } from "vitest";
+import {
+  ALL_FACILITIES,
+  apiTokenFacilitiesSchema,
+  canSeeFacility,
+  effectiveFacilityLevel,
+  facilityCap,
+  facilityCreateSchema,
+  facilityScopeManifestProblems,
+  facilityScopeOf,
+  facilityScopedEntities,
+  facilityStampProblem,
+  facilityTimeZone,
+  facilityUpdateSchema,
+  memberFacilityAccessUpdateSchema,
+  resolveFacilityAccess,
+  visibleFacilityIds,
+  type FacilityCap,
+  type FacilityScope,
+} from "./facilities";
+import { moduleAccessLevels, moduleList, type ModuleAccessLevel } from "./modules";
+import { syncEntityTypes } from "./sync";
+import { startOfDayInZone, todayInZone } from "./time-zone";
+import { workspaceRoles, type WorkspaceRole } from "./enums";
+
+const A = "0190f000-0000-7000-8000-00000000000a";
+const B = "0190f000-0000-7000-8000-00000000000b";
+
+describe("resolveFacilityAccess", () => {
+  it("gives owners and admins every facility whatever is stored", () => {
+    for (const role of ["owner", "admin"] as const) {
+      expect(resolveFacilityAccess({ role, scope: "selected", grants: [] })).toEqual(ALL_FACILITIES);
+      expect(resolveFacilityAccess({ role, scope: "all", grants: [] })).toEqual(ALL_FACILITIES);
+    }
+  });
+
+  it("gives members and guests with `all` every facility, and with `selected` only theirs", () => {
+    for (const role of ["member", "guest"] as const) {
+      expect(resolveFacilityAccess({ role, scope: "all", grants: [{ facilityId: A, cap: "read" }] })).toEqual(
+        ALL_FACILITIES,
+      );
+      const selected = resolveFacilityAccess({
+        role,
+        scope: "selected",
+        grants: [{ facilityId: A, cap: "read" }],
+      });
+      expect(selected.all).toBe(false);
+      expect(canSeeFacility(selected, A)).toBe(true);
+      expect(canSeeFacility(selected, B)).toBe(false);
+      expect(facilityCap(selected, A)).toBe("read");
+      expect(facilityCap(selected, B)).toBeNull();
+      const none = resolveFacilityAccess({ role, scope: "selected", grants: [] });
+      expect(canSeeFacility(none, A)).toBe(false);
+      // Group and unscoped records stay visible to everyone.
+      expect(canSeeFacility(none, null)).toBe(true);
+    }
+  });
+
+  it("narrows by a token's allowlist and never widens", () => {
+    const owner = resolveFacilityAccess({ role: "owner", scope: "all", grants: [], allow: [A] });
+    expect(owner.all).toBe(false);
+    expect(facilityCap(owner, A)).toBe("full");
+    expect(canSeeFacility(owner, B)).toBe(false);
+    const member = resolveFacilityAccess({
+      role: "member",
+      scope: "selected",
+      grants: [{ facilityId: A, cap: "read" }],
+      allow: [A, B],
+    });
+    expect(visibleFacilityIds(member, [A, B])).toEqual([A]);
+    expect(facilityCap(member, A)).toBe("read");
+    expect(
+      visibleFacilityIds(resolveFacilityAccess({ role: "member", scope: "all", grants: [], allow: [] }), [A]),
+    ).toEqual([]);
+    expect(resolveFacilityAccess({ role: "member", scope: "all", grants: [], allow: null })).toEqual(
+      ALL_FACILITIES,
+    );
+  });
+});
+
+describe("effectiveFacilityLevel", () => {
+  const cases: { role: WorkspaceRole; scope: FacilityScope; cap: FacilityCap }[] = workspaceRoles.flatMap(
+    (role) =>
+      (["all", "selected"] as const).flatMap((scope) =>
+        (["full", "read"] as const).map((cap) => ({ role, scope, cap })),
+      ),
+  );
+
+  it.each(cases)("follows min(module level, cap) for $role, $scope, $cap", ({ role, scope, cap }) => {
+    const access = resolveFacilityAccess({ role, scope, grants: [{ facilityId: A, cap }] });
+    const everything = role === "owner" || role === "admin" || scope === "all";
+    for (const level of moduleAccessLevels) {
+      // Guests never hold more than read (resolveModuleAccess caps it); the facility rule is the same.
+      const moduleLevel: ModuleAccessLevel = role === "guest" && level !== "none" ? "read" : level;
+      const atA = effectiveFacilityLevel(moduleLevel, access, A);
+      const expected = everything || cap === "full" ? moduleLevel : moduleLevel === "none" ? "none" : "read";
+      expect(atA, `${role} ${scope} ${cap} ${level} at A`).toBe(expected);
+      expect(effectiveFacilityLevel(moduleLevel, access, B), `${role} ${scope} ${level} at B`).toBe(
+        everything ? moduleLevel : "none",
+      );
+      // Group records and Never entities follow the module level alone.
+      expect(effectiveFacilityLevel(moduleLevel, access, null)).toBe(moduleLevel);
+    }
+  });
+
+  it("treats an undefined module level as none", () => {
+    expect(effectiveFacilityLevel(undefined, ALL_FACILITIES, A)).toBe("none");
+  });
+});
+
+describe("facilityTimeZone", () => {
+  it("falls back to the workspace's zone when a facility has none or an invalid one", () => {
+    expect(facilityTimeZone({ timeZone: "America/New_York" }, "Europe/London")).toBe("America/New_York");
+    expect(facilityTimeZone({ timeZone: null }, "Europe/London")).toBe("Europe/London");
+    expect(facilityTimeZone(null, "Asia/Tokyo")).toBe("Asia/Tokyo");
+    expect(facilityTimeZone({ timeZone: "Not/AZone" }, "Asia/Tokyo")).toBe("Asia/Tokyo");
+    expect(facilityTimeZone({}, "GMT+5")).toBe("Europe/London");
+  });
+
+  it("gives two facilities on either side of midnight different days", () => {
+    const leeds = { timeZone: "Europe/London" };
+    const newYork = { timeZone: "America/New_York" };
+    // 02:30 in London on 10 March 2026 is 22:30 the day before in New York.
+    const instant = Date.UTC(2026, 2, 10, 2, 30);
+    expect(todayInZone(facilityTimeZone(leeds, "UTC"), instant)).toBe("2026-03-10");
+    expect(todayInZone(facilityTimeZone(newYork, "UTC"), instant)).toBe("2026-03-09");
+  });
+
+  it("follows each zone's daylight saving change", () => {
+    // London springs forward on 29 March 2026 (a 23-hour day); New York did on 8 March.
+    const london = facilityTimeZone({ timeZone: "Europe/London" }, "UTC");
+    const newYork = facilityTimeZone({ timeZone: "America/New_York" }, "UTC");
+    const hours = (zone: string, day: string, next: string) =>
+      (startOfDayInZone(next, zone).getTime() - startOfDayInZone(day, zone).getTime()) / 3_600_000;
+    expect(hours(london, "2026-03-29", "2026-03-30")).toBe(23);
+    expect(hours(london, "2026-03-08", "2026-03-09")).toBe(24);
+    expect(hours(newYork, "2026-03-08", "2026-03-09")).toBe(23);
+    expect(hours(newYork, "2026-11-01", "2026-11-02")).toBe(25);
+    // The same instant just after London's change is still the 28th in New York.
+    expect(todayInZone(newYork, Date.UTC(2026, 2, 29, 1, 30))).toBe("2026-03-28");
+    expect(todayInZone(london, Date.UTC(2026, 2, 29, 1, 30))).toBe("2026-03-29");
+  });
+});
+
+describe("facility schemas", () => {
+  it("uppercases codes and clears empty optional text", () => {
+    expect(
+      facilityCreateSchema.parse({ code: " leeds-1 ", name: "Leeds", region: " ", phone: "0113" }),
+    ).toEqual({
+      code: "LEEDS-1",
+      name: "Leeds",
+      region: null,
+      phone: "0113",
+    });
+    expect(facilityCreateSchema.safeParse({ code: "-x", name: "X" }).success).toBe(false);
+    expect(facilityCreateSchema.safeParse({ code: "X", name: "X", kind: "castle" }).success).toBe(false);
+    expect(facilityCreateSchema.safeParse({ code: "X", name: "X", timeZone: "Not/AZone" }).success).toBe(
+      false,
+    );
+    expect(facilityUpdateSchema.parse({ status: "archived" })).toEqual({ status: "archived" });
+  });
+
+  it("only takes a facility list with the selected scope, each facility once", () => {
+    expect(memberFacilityAccessUpdateSchema.parse({ scope: "all" })).toEqual({
+      scope: "all",
+      facilities: [],
+    });
+    expect(
+      memberFacilityAccessUpdateSchema.parse({ scope: "selected", facilities: [{ facilityId: A }] }),
+    ).toEqual({
+      scope: "selected",
+      facilities: [{ facilityId: A, cap: "full" }],
+    });
+    expect(
+      memberFacilityAccessUpdateSchema.safeParse({ scope: "all", facilities: [{ facilityId: A }] }).success,
+    ).toBe(false);
+    expect(
+      memberFacilityAccessUpdateSchema.safeParse({
+        scope: "selected",
+        facilities: [{ facilityId: A }, { facilityId: A, cap: "read" }],
+      }).success,
+    ).toBe(false);
+  });
+
+  it("deduplicates a token's allowlist and accepts null", () => {
+    expect(apiTokenFacilitiesSchema.parse([A, A, B])).toEqual([A, B]);
+    expect(apiTokenFacilitiesSchema.parse(null)).toBeNull();
+    expect(apiTokenFacilitiesSchema.safeParse(["not-a-uuid"]).success).toBe(false);
+  });
+});
+
+describe("scoping classes", () => {
+  it("classifies every sync entity, with facilities scoped by their own stamp", () => {
+    for (const entity of syncEntityTypes) expect(facilityScopeOf(entity), entity).toBeDefined();
+    expect(facilityScopeOf("facility")).toBe("required");
+    expect(facilityScopeOf("task")).toBe("never");
+    expect(facilityScopeOf("facility_access")).toBe("never");
+  });
+
+  it("asks for a stamp on required and derived entities and refuses one on never entities", () => {
+    expect(facilityStampProblem("facility", A)).toBeNull();
+    expect(facilityStampProblem("facility", null)).toMatch(/needs a facilityId/);
+    expect(facilityStampProblem("task", null)).toBeNull();
+    expect(facilityStampProblem("task", A)).toMatch(/must not carry/);
+  });
+
+  it("checks declarations: complete, owned, and derived from a scoped anchor", () => {
+    const declared = [
+      {
+        id: "stockish",
+        syncEntities: ["stock_location", "stock_movement", "stock_lot"] as const,
+        facilityScope: {
+          stock_location: "required",
+          stock_movement: "derived:stock_location",
+          stock_lot: "never",
+        } as const,
+      },
+    ];
+    expect(facilityScopeManifestProblems(declared)).toEqual([]);
+    expect(
+      facilityScopeManifestProblems([
+        {
+          id: "broken",
+          syncEntities: ["stock_location", "stock_movement"],
+          facilityScope: { stock_movement: "derived:stock_lot", task: "never" },
+        },
+      ]),
+    ).toEqual([
+      "broken: stock_location has no facility scope class",
+      "broken: stock_movement derives its facility from stock_lot, which isn't scoped",
+      "broken: classifies task, which it doesn't own",
+    ]);
+    // Modules that haven't adopted facility scope declare nothing and are never scoped.
+    expect(facilityScopeManifestProblems([{ id: "plain", syncEntities: ["task"] }])).toEqual([]);
+  });
+
+  it("finds no scoped entities in today's manifest", () => {
+    // Phase 1 adds the mechanism only; modules adopt it in later phases (docs/plans/multi-site.md).
+    expect(facilityScopedEntities()).toEqual([]);
+    expect(facilityScopeManifestProblems(moduleList)).toEqual([]);
+  });
+});

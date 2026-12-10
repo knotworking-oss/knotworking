@@ -136,7 +136,9 @@ describe("two-factor sign-in", () => {
     expect(me.security.twoFactorEnabled).toBe(true);
 
     // The secret is shown once, at enrolment. Better Auth's endpoint that returns it again is off.
-    const leak = await post("/two-factor/get-totp-uri", mergeCookies(cookie, verified), { password: PASSWORD });
+    const leak = await post("/two-factor/get-totp-uri", mergeCookies(cookie, verified), {
+      password: PASSWORD,
+    });
     expect(leak.status).toBe(404);
   });
 

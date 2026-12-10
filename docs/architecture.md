@@ -293,6 +293,12 @@ Every workspace has one time zone, an IANA name (`workspaces.time_zone`, default
 - **Attendance** has no zone of its own: shifts and pay periods use the workspace's. The attendance settings still return `timeZone` (read-only); a patch that sends one is refused. Migration `0037_workspace_time_zone` moved each workspace's saved attendance zone onto the workspace.
 - **Still in UTC, on purpose**: all-day calendar meetings (stored as UTC midnight, the providers' convention), task due dates and the Gantt timeline (calendar days; "overdue" is checked against today in the workspace's zone), the kiosk's offline replay window and visitor retention (lengths of time, not dates), and the `ST-…` stocktake reference and CSV file names (labels). Exports carry full ISO instants.
 
+### Facility time zones
+
+A facility may have its own zone (`facilities.time_zone`, null by default: it follows the workspace's). `facilityTimeZone(facility, workspaceZone)` in core resolves it, falling back to the workspace's zone for null or a stored value `timeZoneSchema` refuses. Its business dates ("today" for its checks, its kitchen day, its rota and shifts, what's due there) will use it; workspace-wide figures stay in the workspace's zone.
+
+Phase 1 of [the multi-site plan](plans/multi-site.md) stores the zone and shows the field once a workspace has two facilities, but no module reads it yet, so every date is still decided in the workspace's zone. Each later phase switches its own "today" logic and adds two-zone tests for its surfaces. No `todayIn`-style helper for facilities exists until a phase needs one.
+
 ## Sync protocol
 
 Every mutation runs in a transaction that also appends to `sync_changes`:
@@ -308,6 +314,16 @@ client ◀── GET /sync?after=N-1 ── { changes: [...], cursor: "N", hasMo
 - **Client-generated IDs** (UUIDv7) let clients create records offline and send them later. `POST` accepts an `id`.
 - **Guests** get email addresses blanked in `/sync` as in the bootstrap.
 - **Private data stays out.** Personal `calendar_events` are never written to the log, so neither `/sync` nor `/events` can expose them.
+
+### Facility scope in sync
+
+Members restricted to some facilities (see [facilities.md](facilities.md)) get only what they may see, without a join per change:
+
+- **The stamp.** `recordChanges` writes each change's facility into `sync_changes.facility_id`: the record's own for `required` and `optional` entities, its anchor's for `derived` ones, and nothing for `never` and `label` entities. Outside production it throws when a stamp doesn't fit the entity's class (core `facilityStampProblem`), so a forgotten stamp fails tests instead of leaking. The stamp is server-side only and never sent.
+- **The filter.** `/sync` drops changes stamped with a facility the caller can't see (`filterChangesByFacility`, after `filterChangesByModule`); the cursor still advances. All-facilities callers skip the filter. The bootstrap's scoped collections, and `facilities` itself, hold only the visible facilities' rows.
+- **Platform changes.** A `facility` change (created, edited, archived) is stamped with the facility, so only its viewers see it. A `facility_scope` change (a facility archived or restored, or an anchor moved: one change per side) is stamped the same way. A `facility_access` change goes only to the member it is about and to admins, like `module_access`.
+- **The web client** refetches the bootstrap on `facility`, `facility_access` and `facility_scope` (`refetchOn` in `sync-model.ts`), since what the viewer may see can change, and then re-renders the server-rendered page (`rerenderOn` in `workspace-sync.ts`), so a member whose own access changed sees the new scope without reloading.
+- **The switcher is not in sync.** It filters the snapshot in the browser (`apps/web/src/lib/facilities.ts`) and never changes what is fetched.
 
 ### Server push
 
@@ -337,12 +353,12 @@ data: {"cursor":"42"}
 
 The web wrapper (`apps/web/src/lib/`):
 
-| File                  | Role                                                                                                                                                                                                                                                                                                                                                     |
-| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sync-model.ts`       | Maps bootstrap collections to entity types and projects the tables back into a `Bootstrap`-shaped snapshot (task `labelIds` from `task_label` rows, heavy fields dropped, API ordering). Add new collections here.                                                                                                                                       |
-| `workspace-sync.ts`   | One workspace: the store, the base snapshot, `/sync` transport. Adopts newer server-rendered snapshots (navigation, `router.refresh()`), ignores older ones. `workspace`/`user`/`workspace_member` changes refetch the bootstrap (members are users joined with roles). Lost access (401/404) refreshes the page.                                        |
-| `sync-push.ts`        | `EventSource` on `/api/v1/workspaces/:slug/events`. Pulls on `ready` and `sync`, reconnects with exponential backoff and jitter (1 s → 60 s), polls `/sync` every 30 s while the stream is down (every 5 min while it is up), pulls when the tab becomes visible or the network returns, and closes the stream after 30 s hidden to free the connection. |
-| `workspace-store.tsx` | React provider: `useSyncExternalStore` over the snapshot, and the task, project and time-tracking mutations (`logTime`, `updateTimeEntry`, `deleteTimeEntry`, `startTimer`, `stopTimer`; starting a timer stops the running one optimistically too).                                                                                                     |
+| File                  | Role                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sync-model.ts`       | Maps bootstrap collections to entity types and projects the tables back into a `Bootstrap`-shaped snapshot (task `labelIds` from `task_label` rows, heavy fields dropped, API ordering). Add new collections here.                                                                                                                                                                                                                        |
+| `workspace-sync.ts`   | One workspace: the store, the base snapshot, `/sync` transport. Adopts newer server-rendered snapshots (navigation, `router.refresh()`), ignores older ones. `workspace`/`user`/`workspace_member` changes refetch the bootstrap (members are users joined with roles), as do access changes (`module_access`, `facility`, `facility_access`, `facility_scope`), which also re-render the page. Lost access (401/404) refreshes the page. |
+| `sync-push.ts`        | `EventSource` on `/api/v1/workspaces/:slug/events`. Pulls on `ready` and `sync`, reconnects with exponential backoff and jitter (1 s → 60 s), polls `/sync` every 30 s while the stream is down (every 5 min while it is up), pulls when the tab becomes visible or the network returns, and closes the stream after 30 s hidden to free the connection.                                                                                  |
+| `workspace-store.tsx` | React provider: `useSyncExternalStore` over the snapshot, and the task, project and time-tracking mutations (`logTime`, `updateTimeEntry`, `deleteTimeEntry`, `startTimer`, `stopTimer`; starting a timer stops the running one optimistically too).                                                                                                                                                                                      |
 
 To make another entity live in the web app: include it in the bootstrap, add its collection to `sync-model.ts`, and write through `sync.store.mutate({ apply, send })`.
 
@@ -396,6 +412,7 @@ Personal API tokens let non-browser agents (the MCP server, scripts) call the AP
 - **Never reaches Better Auth:** `requireSession` resolves `knw_` values itself, and `/api/auth/*` refuses them (`403 token_not_allowed`). Unknown, revoked and expired tokens get `401 unauthenticated`, and so do tokens whose owner has no active workspace membership (the sign-in rule), so deactivating a member also stops their tokens. Deleting a user deletes their tokens.
 - **Managing tokens needs a real session.** The `/v1/me/api-tokens` routes answer `403 session_required` to a token, so a leaked token can't mint more.
 - **Tokens never get admin routes:** `requireAdmin` answers `403 token_not_allowed` whatever the owner's role. The same code covers personal calendar data: `/v1/calendar/*`, the combined calendar view (`GET /v1/workspaces/:slug/calendar`) and importing a calendar event (`POST …/meetings/import`).
+- **Facility allowlist:** `facilities` (facility ids, or null for no limit) on `POST /v1/me/api-tokens` and `PATCH /v1/me/api-tokens/:id`, sessions only. At each request the token sees the facilities that are on its list **and** visible to its owner now (`resolveFacilityAccess`), so it can never reach past its owner, even after the owner loses a facility. Settings → API tokens offers only the creator's visible facilities and keeps ids from other workspaces on the list.
 - **CSRF** only applies to requests that carry a cookie, so bearer clients are unaffected.
 - Tokens are per-user, not workspace data, so creating or revoking one is **not** written to the sync log.
 

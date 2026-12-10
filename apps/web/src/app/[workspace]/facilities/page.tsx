@@ -1,4 +1,5 @@
 import { ApiError } from "@knotworking/api-client";
+import { supportedTimeZones } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Input } from "@knotworking/ui/components/input";
 import type { Metadata } from "next";
@@ -25,7 +26,8 @@ export default async function FacilitiesPage({
   searchParams: Promise<{ scope?: string; view?: string; offset?: string; from?: string; to?: string }>;
 }) {
   const [{ workspace: slug }, query] = await Promise.all([params, searchParams]);
-  const { facilities, canManage, stock, production } = await getFacilities(slug);
+  const { facilities, canManage, stock, production, primaryFacilityId, facilityNoun } =
+    await getFacilities(slug);
   const scope = query.scope ?? (canManage ? "all" : facilities[0]?.id);
   const site = facilities.find(({ id }) => id === scope);
   if (!scope || (!site && !(scope === "all" && canManage))) notFound();
@@ -87,7 +89,7 @@ export default async function FacilitiesPage({
             {facilities.map((facility) => (
               <Button asChild key={facility.id} variant={scope === facility.id ? "default" : "outline"}>
                 <Link href={href({ scope: facility.id })}>
-                  {facility.name} ({facility.code})
+                  {facility.name} ({facility.code}){facility.status === "archived" ? " · Archived" : ""}
                 </Link>
               </Button>
             ))}
@@ -122,6 +124,9 @@ export default async function FacilitiesPage({
               assignments={settings[0]}
               members={settings[1]?.members ?? []}
               access={settings[2]?.members ?? []}
+              primaryFacilityId={primaryFacilityId}
+              facilityNoun={facilityNoun}
+              timeZones={supportedTimeZones()}
             />
           )}
           {stockReport && (

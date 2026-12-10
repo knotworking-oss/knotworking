@@ -11,6 +11,7 @@ import {
   facilityStockLocations,
   productionLines,
   stockLocations,
+  workspaceMembers,
   workspaces,
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
@@ -73,18 +74,29 @@ async function reportFacility(c: Context<WorkspaceEnv>, scope: string) {
 export const facilityRoutes = new Hono<WorkspaceEnv>()
   .get("/facilities", async (c) => {
     const { db, workspace } = c.var;
-    const [visible, [settings]] = await Promise.all([
+    const [visible, [settings], [membership]] = await Promise.all([
       listVisibleFacilities(db, workspace.id, c.var.facilities),
       db
         .select({ primaryFacilityId: workspaces.primaryFacilityId, facilityNoun: workspaces.facilityNoun })
         .from(workspaces)
         .where(eq(workspaces.id, workspace.id)),
+      db
+        .select({ defaultFacilityId: workspaceMembers.defaultFacilityId })
+        .from(workspaceMembers)
+        .where(
+          and(eq(workspaceMembers.workspaceId, workspace.id), eq(workspaceMembers.userId, c.var.user.id)),
+        ),
     ]);
+    const defaultFacilityId = membership?.defaultFacilityId ?? null;
+    const isVisible = (id: string | null) => visible.some((f) => f.id === id);
     c.header("Cache-Control", "private, no-store");
     return c.json({
       facilities: visible,
-      primaryFacilityId: settings!.primaryFacilityId,
+      // Null when the caller can't see it: an invisible facility's id never leaves the server.
+      primaryFacilityId: isVisible(settings!.primaryFacilityId) ? settings!.primaryFacilityId : null,
       facilityNoun: settings!.facilityNoun,
+      // Where the caller's switcher starts (and MCP's `facility` default), while they can see it.
+      defaultFacilityId: isVisible(defaultFacilityId) ? defaultFacilityId : null,
       allFacilities: c.var.facilities.all,
       canManage: isAdmin(workspace.role),
       stock: canRead(c, "stock"),

@@ -1,4 +1,4 @@
-import { facilityCap, type FacilityAccess, type SyncChange } from "@knotworking/core";
+import { canSeeFacility, facilityCap, type FacilityAccess, type SyncChange } from "@knotworking/core";
 import type { StampedSyncChange } from "@knotworking/db";
 import { isNull, or, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -103,6 +103,27 @@ export function filterChangesByFacility(
     if (facilityId === null || access.all || access.ids.has(facilityId)) out.push(change);
   }
   return out;
+}
+
+/**
+ * Facility ids that unscoped sync changes carry as a reference: the workspace's primary facility
+ * and a team's facility label. Those changes reach every viewer, so the reference is cleared when
+ * the viewer can't see it, as the bootstrap does: an invisible facility's id never leaves the server.
+ */
+const facilityRefFields: Readonly<Partial<Record<string, string>>> = {
+  workspace: "primaryFacilityId",
+  team: "facilityId",
+};
+
+/** Clears facility references (`facilityRefFields`) the viewer can't see in sync changes. */
+export function hideInvisibleFacilityRefs(access: FacilityAccess, changes: SyncChange[]): SyncChange[] {
+  if (access.all) return changes;
+  return changes.map((change) => {
+    const field = facilityRefFields[change.entity];
+    const ref = field && change.data ? change.data[field] : undefined;
+    if (typeof ref !== "string" || canSeeFacility(access, ref)) return change;
+    return { ...change, data: { ...change.data, [field!]: null } };
+  });
 }
 
 /**

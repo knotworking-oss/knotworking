@@ -58,6 +58,8 @@ export const refetchOn: ReadonlySet<string> = new Set<SyncEntityType>([
   // Facility scope changed (someone's facilities, or a facility archived): the same.
   "facility_access",
   "facility_scope",
+  // A facility's details changed or one was added: the snapshot carries each with the viewer's cap.
+  "facility",
 ]);
 
 export function seedTables(boot: Bootstrap): SyncTables {

@@ -77,6 +77,7 @@ import { mountFakeRecruitment } from "./fake-recruitment";
 import { mountFakeChecklists } from "./fake-checklists";
 import { mountFakeCrm } from "./fake-crm";
 import { mountFakeContracts } from "./fake-contracts";
+import { mountFakeFacilities } from "./fake-facilities";
 import { mountFakeFieldService } from "./fake-field-service";
 import { mountFakeSite } from "./fake-site";
 import { mountFakeAssets } from "./fake-assets";
@@ -189,9 +190,19 @@ export function createFakeApi() {
         description: "Builds it",
         icon: null,
         color: "blue",
+        facilityId: null as string | null,
         ...base,
       },
-      { id: ids.des, key: "DES", name: "Design", description: null, icon: null, color: "pink", ...base },
+      {
+        id: ids.des,
+        key: "DES",
+        name: "Design",
+        description: null,
+        icon: null,
+        color: "pink",
+        facilityId: null as string | null,
+        ...base,
+      },
     ],
     workflowStates: [
       state(ids.eng, ids.backlog, "Backlog", "backlog"),
@@ -481,6 +492,7 @@ export function createFakeApi() {
           })),
         }),
   );
+  const facilities = mountFakeFacilities(app, ws);
   app.get(`${ws}/bootstrap`, (c) =>
     c.json({
       cursor: "1",
@@ -502,6 +514,11 @@ export function createFakeApi() {
       documents: store.documents.map(({ content: _c, ...m }) => m),
       meetings: [],
       meetingAttendees: [],
+      facilities: facilities.visible(),
+      viewerFacilities: {
+        all: facilities.state.scope === null,
+        defaultFacilityId: facilities.visibleDefault(),
+      },
     }),
   );
 
@@ -1330,6 +1347,7 @@ export function createFakeApi() {
     risk,
     serviceDesk,
     contracts,
+    facilities,
     expenses,
     bookingsModule,
     fieldService,

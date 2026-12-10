@@ -1,6 +1,7 @@
 "use client";
 
-import type { WorkspaceRole } from "@knotworking/core";
+import { facilityNounLabel, type FacilityNoun, type WorkspaceRole } from "@knotworking/core";
+import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
@@ -57,6 +58,7 @@ import {
   Network,
   ShieldCheck,
   ShieldOff,
+  MapPin,
   UserMinus,
   UserPlus,
   UserRoundCheck,
@@ -89,9 +91,21 @@ interface Props {
   canManage: boolean;
   isOwner: boolean;
   currentUserId: string;
+  /** The workspace's active facilities, for the invite dialog's guest note. */
+  facilityCount?: number;
+  facilityNoun?: FacilityNoun | null;
 }
 
-export function MembersManager({ slug, members, invitations, canManage, isOwner, currentUserId }: Props) {
+export function MembersManager({
+  slug,
+  members,
+  invitations,
+  canManage,
+  isOwner,
+  currentUserId,
+  facilityCount = 1,
+  facilityNoun = null,
+}: Props) {
   const router = useRouter();
   const [inviteOpen, setInviteOpen] = useState(false);
   const [link, setLink] = useState<{
@@ -398,6 +412,8 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
         open={inviteOpen}
         onOpenChange={setInviteOpen}
         roles={roles}
+        facilityCount={facilityCount}
+        facilityNoun={facilityNoun}
         onInvited={(res) => {
           setInviteOpen(false);
           setLink({
@@ -501,20 +517,26 @@ export function MembersManager({ slug, members, invitations, canManage, isOwner,
   );
 }
 
-function InviteDialog({
+export function InviteDialog({
   open,
   onOpenChange,
   roles,
   slug,
+  facilityCount = 1,
+  facilityNoun = null,
+  defaultRole = "member",
   onInvited,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   roles: WorkspaceRole[];
   slug: string;
+  facilityCount?: number;
+  facilityNoun?: FacilityNoun | null;
+  defaultRole?: WorkspaceRole;
   onInvited: (result: { email: string; url: string; emailed: boolean; mailError?: string }) => void;
 }) {
-  const [role, setRole] = useState<WorkspaceRole>("member");
+  const [role, setRole] = useState<WorkspaceRole>(defaultRole);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -577,6 +599,19 @@ function InviteDialog({
               </Select>
               <FieldDescription>{roleHelp[role]}</FieldDescription>
             </Field>
+            {role === "guest" && facilityCount > 1 && (
+              <Alert>
+                <MapPin />
+                <AlertTitle>
+                  A new guest starts with no {facilityNounLabel(facilityNoun, { plural: true, lower: true })}
+                </AlertTitle>
+                <AlertDescription>
+                  They&apos;ll see shared content only, until you give them{" "}
+                  {facilityNounLabel(facilityNoun, { plural: true, lower: true })} under{" "}
+                  {facilityNounLabel(facilityNoun)} access on this page once they&apos;ve joined.
+                </AlertDescription>
+              </Alert>
+            )}
           </FieldGroup>
           <DialogFooter>
             <DialogClose asChild>

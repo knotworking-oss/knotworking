@@ -229,6 +229,162 @@ export function facilityTimeZone(
   return effectiveTimeZone(workspaceTimeZone).timeZone;
 }
 
+// ─── Labels, references and the switcher ────────────────────────────────────────
+
+const NOUN_FORMS: Record<FacilityNoun, readonly [string, string]> = {
+  facility: ["Facility", "Facilities"],
+  site: ["Site", "Sites"],
+  outlet: ["Outlet", "Outlets"],
+  store: ["Store", "Stores"],
+  branch: ["Branch", "Branches"],
+  kitchen: ["Kitchen", "Kitchens"],
+  factory: ["Factory", "Factories"],
+};
+
+/** The workspace's word for a facility, as the UI shows it ("Outlet", "outlets"). Null is "Facility". */
+export function facilityNounLabel(
+  noun: FacilityNoun | null | undefined,
+  options: { plural?: boolean; lower?: boolean } = {},
+): string {
+  const forms = NOUN_FORMS[noun && noun in NOUN_FORMS ? noun : DEFAULT_FACILITY_NOUN];
+  const word = forms[options.plural ? 1 : 0];
+  return options.lower ? word.toLowerCase() : word;
+}
+
+export const facilityKindLabels: Readonly<Record<FacilityKind, string>> = {
+  factory: "Factory",
+  warehouse: "Warehouse",
+  outlet: "Outlet",
+  store: "Store",
+  kitchen: "Kitchen",
+  office: "Office",
+  other: "Other",
+};
+
+/**
+ * A facility named by its id or its code (codes match whatever their case). Used for the `facility`
+ * parameter of MCP tools and the `?facility=` query of list pages, against the caller's visible
+ * facilities only, so an invisible facility reads exactly like an unknown one.
+ */
+export function findFacilityRef<T extends { id: string; code: string }>(
+  ref: string,
+  facilities: readonly T[],
+): T | undefined {
+  const wanted = ref.trim();
+  if (!wanted) return undefined;
+  const upper = wanted.toUpperCase();
+  return facilities.find((f) => f.id === wanted) ?? facilities.find((f) => f.code.toUpperCase() === upper);
+}
+
+/**
+ * The facility a new record defaults to when the caller names none (create forms, and the MCP
+ * `facility` parameter convention): the member's default facility when it is visible and active,
+ * else the only visible active facility, else `null`: ambiguous, so the caller has to choose.
+ */
+export function defaultFacility<T extends { id: string; status: FacilityStatus }>(
+  visible: readonly T[],
+  defaultFacilityId: string | null | undefined,
+): T | null {
+  const active = visible.filter((f) => f.status === "active");
+  const preferred = defaultFacilityId ? active.find((f) => f.id === defaultFacilityId) : undefined;
+  if (preferred) return preferred;
+  return active.length === 1 ? active[0]! : null;
+}
+
+/**
+ * The facility access a client can work out from its snapshot: `all`, or the visible facilities
+ * with the caller's cap at each (the bootstrap's `facilities`). The server stays the authority.
+ */
+export function facilityAccessFromSnapshot(
+  all: boolean,
+  visible: readonly { id: string; cap: FacilityCap }[],
+): FacilityAccess {
+  if (all) return ALL_FACILITIES;
+  const caps = new Map(visible.map((f) => [f.id, f.cap] as const));
+  return { all: false, ids: new Set(caps.keys()), caps };
+}
+
+/**
+ * The facility switcher's selection (docs/plans/multi-site.md, section 6): every visible facility
+ * (`all`), or some of them by id. It is a filter over the member's scoped snapshot, never a server
+ * parameter: the server has already left out what the member can't see.
+ */
+export type FacilitySelection = "all" | readonly string[];
+
+/**
+ * Whether a record at `facilityId` passes the switcher. Group records and unscoped ones (null)
+ * always do. A scoped record (`required`, `optional`, `derived`) at a facility the viewer can't see
+ * never does, whatever the selection: the snapshot should not hold one, and if it ever does the
+ * UI still doesn't show it. A `label` only filters, and one naming a facility the viewer can't see
+ * reads as unlabelled (always listed), because a label never restricts access and the switcher
+ * mustn't hint that the facility exists (the server sends such a label as null anyway).
+ */
+export function matchesFacilitySelection(
+  facilityId: string | null | undefined,
+  selection: FacilitySelection,
+  access: FacilityAccess,
+  kind: "scoped" | "label" = "scoped",
+): boolean {
+  if (facilityId == null) return true;
+  if (!canSeeFacility(access, facilityId)) return kind === "label";
+  return selection === "all" || selection.includes(facilityId);
+}
+
+/** The rows that pass the switcher (`matchesFacilitySelection`), in their order. */
+export function filterByFacilitySelection<T>(
+  rows: readonly T[],
+  facilityOf: (row: T) => string | null | undefined,
+  selection: FacilitySelection,
+  access: FacilityAccess,
+  kind: "scoped" | "label" = "scoped",
+): T[] {
+  return rows.filter((row) => matchesFacilitySelection(facilityOf(row), selection, access, kind));
+}
+
+/**
+ * A selection kept to the facilities the switcher offers (visible and active): ids that are no
+ * longer offered are dropped, and a selection left empty, or naming every offered facility, is "all".
+ */
+export function normalizeFacilitySelection(
+  selection: FacilitySelection | null | undefined,
+  offered: readonly { id: string }[],
+): FacilitySelection {
+  if (!selection || selection === "all") return "all";
+  const known = new Set(offered.map((f) => f.id));
+  const kept = [...new Set(selection)].filter((id) => known.has(id));
+  if (kept.length === 0 || kept.length === known.size) return "all";
+  return kept;
+}
+
+/**
+ * `?facility=` on list pages: one or several codes (or ids), comma-separated. Returns null when the
+ * parameter is absent or names nothing the viewer is offered, so the stored selection applies.
+ */
+export function parseFacilityParam(
+  param: string | null | undefined,
+  offered: readonly { id: string; code: string }[],
+): FacilitySelection | null {
+  if (!param) return null;
+  if (param.trim().toLowerCase() === "all") return "all";
+  const ids = param
+    .split(",")
+    .map((ref) => findFacilityRef(ref, offered)?.id)
+    .filter((id): id is string => !!id);
+  return ids.length ? normalizeFacilitySelection(ids, offered) : null;
+}
+
+/** The `?facility=` value for a selection: codes, comma-separated, in the offered order; "all" is `all`. */
+export function formatFacilityParam(
+  selection: FacilitySelection,
+  offered: readonly { id: string; code: string }[],
+): string {
+  if (selection === "all") return "all";
+  return offered
+    .filter((f) => selection.includes(f.id))
+    .map((f) => f.code)
+    .join(",");
+}
+
 // ─── Scoping classes ───────────────────────────────────────────────────────────
 
 /**
@@ -258,6 +414,9 @@ export const platformFacilityScope: Readonly<Partial<Record<SyncEntityType, Faci
   facility_scope: "optional",
   // A file follows the record it hangs on: stamped with that record's facility when it has one.
   attachment: "optional",
+  // A team's facility is a label: it filters the team list and never restricts who sees the team
+  // or its tasks (docs/plans/multi-site.md, section 12, question 3), so team changes carry no stamp.
+  team: "label",
 };
 
 /**

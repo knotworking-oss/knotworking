@@ -2,6 +2,15 @@ import { describe, expect, it } from "vitest";
 import {
   ALL_FACILITIES,
   apiTokenFacilitiesSchema,
+  defaultFacility,
+  facilityAccessFromSnapshot,
+  facilityNounLabel,
+  filterByFacilitySelection,
+  findFacilityRef,
+  formatFacilityParam,
+  matchesFacilitySelection,
+  normalizeFacilitySelection,
+  parseFacilityParam,
   canSeeFacility,
   effectiveFacilityLevel,
   facilityCap,
@@ -275,5 +284,107 @@ describe("scoping classes", () => {
     // Phase 1 adds the mechanism only; modules adopt it in later phases (docs/plans/multi-site.md).
     expect(facilityScopedEntities()).toEqual([]);
     expect(facilityScopeManifestProblems(moduleList)).toEqual([]);
+  });
+});
+
+describe("the switcher and facility references", () => {
+  const C = "0190f000-0000-7000-8000-00000000000c";
+  const offered = [
+    { id: A, code: "LEEDS", status: "active" as const },
+    { id: B, code: "YORK", status: "active" as const },
+  ];
+  const onlyA = resolveFacilityAccess({
+    role: "member",
+    scope: "selected",
+    grants: [{ facilityId: A, cap: "full" }],
+  });
+
+  it("never passes a scoped record at an invisible facility, whatever the selection", () => {
+    expect(matchesFacilitySelection(B, "all", onlyA)).toBe(false);
+    expect(matchesFacilitySelection(B, [B], onlyA)).toBe(false);
+    expect(matchesFacilitySelection(A, "all", onlyA)).toBe(true);
+    expect(matchesFacilitySelection(A, [A], onlyA)).toBe(true);
+    // Group records and unscoped ones always pass.
+    expect(matchesFacilitySelection(null, [A], onlyA)).toBe(true);
+    expect(matchesFacilitySelection(undefined, "all", onlyA)).toBe(true);
+  });
+
+  it("filters labels by the selection without hiding what the viewer can't see", () => {
+    expect(matchesFacilitySelection(B, "all", onlyA, "label")).toBe(true);
+    // A label the viewer can't see reads as unlabelled: listed whatever the selection.
+    expect(matchesFacilitySelection(B, [A], onlyA, "label")).toBe(true);
+    expect(matchesFacilitySelection(B, [A], ALL_FACILITIES, "label")).toBe(false);
+    expect(matchesFacilitySelection(A, [A], onlyA, "label")).toBe(true);
+  });
+
+  it("filters rows by the selection and keeps their order", () => {
+    const rows = [
+      { id: 1, facilityId: B },
+      { id: 2, facilityId: null },
+      { id: 3, facilityId: A },
+    ];
+    const f = (r: (typeof rows)[number]) => r.facilityId;
+    expect(filterByFacilitySelection(rows, f, "all", onlyA).map((r) => r.id)).toEqual([2, 3]);
+    expect(filterByFacilitySelection(rows, f, "all", ALL_FACILITIES).map((r) => r.id)).toEqual([1, 2, 3]);
+    expect(filterByFacilitySelection(rows, f, [B], ALL_FACILITIES).map((r) => r.id)).toEqual([1, 2]);
+  });
+
+  it("keeps a selection to the offered facilities, and reads empty or complete as all", () => {
+    expect(normalizeFacilitySelection([A, C], offered)).toEqual([A]);
+    expect(normalizeFacilitySelection([C], offered)).toBe("all");
+    expect(normalizeFacilitySelection([A, B], offered)).toBe("all");
+    expect(normalizeFacilitySelection(null, offered)).toBe("all");
+  });
+
+  it("round-trips ?facility= through codes, ignoring case, ids and unknown codes", () => {
+    expect(parseFacilityParam("leeds", offered)).toEqual([A]);
+    expect(parseFacilityParam(`${A}`, offered)).toEqual([A]);
+    expect(parseFacilityParam("LEEDS,nowhere", offered)).toEqual([A]);
+    expect(parseFacilityParam("nowhere", offered)).toBeNull();
+    expect(parseFacilityParam("", offered)).toBeNull();
+    expect(parseFacilityParam("all", offered)).toBe("all");
+    expect(formatFacilityParam([A], offered)).toBe("LEEDS");
+    expect(formatFacilityParam("all", offered)).toBe("all");
+    for (const selection of [[A], [B], "all"] as const)
+      expect(parseFacilityParam(formatFacilityParam(selection, offered), offered)).toEqual(selection);
+  });
+
+  it("finds a facility by id or code", () => {
+    expect(findFacilityRef("york", offered)?.id).toBe(B);
+    expect(findFacilityRef(A, offered)?.code).toBe("LEEDS");
+    expect(findFacilityRef(C, offered)).toBeUndefined();
+    expect(findFacilityRef("  ", offered)).toBeUndefined();
+  });
+
+  it("defaults to the member's default, else the only facility, else asks", () => {
+    // One visible facility.
+    expect(defaultFacility([offered[0]!], null)?.id).toBe(A);
+    // A visible default.
+    expect(defaultFacility(offered, B)?.id).toBe(B);
+    // Ambiguous: two facilities and no (or an invisible) default.
+    expect(defaultFacility(offered, null)).toBeNull();
+    expect(defaultFacility(offered, C)).toBeNull();
+    // An archived default doesn't count; the only active one does.
+    expect(defaultFacility([offered[0]!, { ...offered[1]!, status: "archived" }], B)?.id).toBe(A);
+  });
+
+  it("works out access from a snapshot", () => {
+    expect(facilityAccessFromSnapshot(true, [])).toEqual(ALL_FACILITIES);
+    const access = facilityAccessFromSnapshot(false, [{ id: A, cap: "read" }]);
+    expect(effectiveFacilityLevel("manage", access, A)).toBe("read");
+    expect(effectiveFacilityLevel("manage", access, B)).toBe("none");
+  });
+
+  it("labels the facility noun", () => {
+    expect(facilityNounLabel(null)).toBe("Facility");
+    expect(facilityNounLabel("outlet", { plural: true })).toBe("Outlets");
+    expect(facilityNounLabel("factory", { plural: true, lower: true })).toBe("factories");
+    expect(facilityNounLabel("branch", { plural: true })).toBe("Branches");
+  });
+
+  it("classes a team's facility as a label, which never carries a sync stamp", () => {
+    expect(facilityScopeOf("team")).toBe("label");
+    expect(facilityStampProblem("team", A)).toMatch(/must not carry/);
+    expect(facilityStampProblem("team", null)).toBeNull();
   });
 });

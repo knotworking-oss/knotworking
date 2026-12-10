@@ -1,6 +1,6 @@
 "use client";
 
-import type { TagColorName } from "@knotworking/core";
+import { facilityNounLabel, type TagColorName } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
 import { ColorPicker } from "@knotworking/ui/components/color-picker";
@@ -23,6 +23,9 @@ import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { FacilityChip, FacilityPicker } from "@/components/facilities";
+import { useFacilityFilter } from "@/lib/facilities";
+import { useWorkspace } from "@/lib/workspace-store";
 
 interface TeamRow {
   id: string;
@@ -31,6 +34,8 @@ interface TeamRow {
   icon: string | null;
   color: TagColorName;
   description: string | null;
+  /** A facility label: it filters this list (the switcher), it never restricts access. */
+  facilityId?: string | null;
   memberCount: number;
   stateCount: number;
 }
@@ -50,9 +55,15 @@ const suggestKey = (name: string) =>
     .replace(/^[0-9]+/, "")
     .slice(0, 3);
 
-export function TeamsManager({ slug, canManage, teams, archived }: Props) {
+export function TeamsManager({ slug, canManage, teams: allTeams, archived }: Props) {
   const router = useRouter();
   const [creating, setCreating] = useState(false);
+  const { facilities, facilityNoun } = useWorkspace();
+  const { filter, selection } = useFacilityFilter();
+  const teams = filter(allTeams, (t) => t.facilityId, "label");
+  const hidden = allTeams.length - teams.length;
+  // Chips tell the facilities apart while the switcher shows more than one (all or several).
+  const showChips = selection === "all" || selection.length > 1;
 
   async function restore(id: string, name: string) {
     try {
@@ -98,6 +109,13 @@ export function TeamsManager({ slug, canManage, teams, archived }: Props) {
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate font-medium">
                 {t.name} <span className="font-mono text-xs font-normal text-muted-foreground">{t.key}</span>
+                {showChips && (
+                  <FacilityChip
+                    facilityId={t.facilityId}
+                    facilities={facilities}
+                    className="ml-2 align-middle"
+                  />
+                )}
               </span>
               <span className="truncate text-xs text-muted-foreground">
                 {t.memberCount} {t.memberCount === 1 ? "member" : "members"} · {t.stateCount} workflow states
@@ -109,6 +127,14 @@ export function TeamsManager({ slug, canManage, teams, archived }: Props) {
         ))}
         {teams.length === 0 && <p className="p-6 text-center text-sm text-muted-foreground">No teams yet.</p>}
       </Card>
+      {hidden > 0 && (
+        <p className="-mt-6 text-sm text-muted-foreground">
+          {hidden} {hidden === 1 ? "team is" : "teams are"} labelled with another{" "}
+          {facilityNounLabel(facilityNoun, { lower: true })}. Switch to all{" "}
+          {facilityNounLabel(facilityNoun, { plural: true, lower: true })} to see{" "}
+          {hidden === 1 ? "it" : "them"}.
+        </p>
+      )}
 
       {archived.length > 0 && (
         <section className="flex flex-col gap-3">
@@ -149,6 +175,8 @@ function NewTeamDialog({
   const [keyEdited, setKeyEdited] = useState(false);
   const [icon, setIcon] = useState("");
   const [color, setColor] = useState<TagColorName>("gray");
+  const { facilities, facilityNoun } = useWorkspace();
+  const [facilityId, setFacilityId] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -160,7 +188,7 @@ function NewTeamDialog({
       const team = await unwrap(
         browserApi().v1.workspaces[":slug"].teams.$post({
           param: { slug },
-          json: { name, key, color, icon: icon.trim() || null },
+          json: { name, key, color, icon: icon.trim() || null, ...(facilityId ? { facilityId } : {}) },
         }),
       );
       toast.success(`${team.name} created`);
@@ -236,6 +264,14 @@ function NewTeamDialog({
               <FieldLabel>Color</FieldLabel>
               <ColorPicker value={color} onValueChange={setColor} />
             </Field>
+            <FacilityPicker
+              id="new-team-facility"
+              mode="optional"
+              facilities={facilities}
+              noun={facilityNoun}
+              value={facilityId}
+              onChange={setFacilityId}
+            />
           </FieldGroup>
           <DialogFooter>
             <DialogClose asChild>

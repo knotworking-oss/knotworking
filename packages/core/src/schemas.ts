@@ -312,6 +312,11 @@ export const teamCreateSchema = z.object({
   color: color.optional(),
   /** Workspace members to add to the team. */
   memberIds: z.array(id).max(500).optional(),
+  /**
+   * A facility label (docs/facilities.md): it filters the team list and the switcher's views, and
+   * never restricts who sees the team or its tasks. Null clears it.
+   */
+  facilityId: id.nullable().optional(),
 });
 export type TeamCreateInput = z.infer<typeof teamCreateSchema>;
 

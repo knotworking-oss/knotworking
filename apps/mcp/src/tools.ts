@@ -1,4 +1,10 @@
-import { moduleIds, todayInZone, type ModuleId, type TokenActionId } from "@knotworking/core";
+import {
+  defaultFacility,
+  moduleIds,
+  todayInZone,
+  type ModuleId,
+  type TokenActionId,
+} from "@knotworking/core";
 import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { ToolError, type Api } from "./api";
@@ -41,6 +47,7 @@ import { registerPurchaseRequestTools } from "./tools/purchase-requests";
 import { registerClientServiceTools } from "./tools/client-services";
 import { registerCrmTools } from "./tools/crm";
 import { registerContractTools } from "./tools/contracts";
+import { registerFacilityTools } from "./tools/facilities";
 import { registerFieldServiceTools } from "./tools/field-service";
 import { registerAssetTools } from "./tools/assets";
 import { registerRoutingTools } from "./tools/routings";
@@ -367,7 +374,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
       pinned: true,
       title: "Get workspace overview",
       description:
-        "Orientation for a workspace: its time zone and today's date there (every date the tools take or return is a calendar day in that zone), teams (key, name) each with their workflow states (name and type) and team labels, workspace-wide labels, members (name, email, role, and job title, department and manager from the org chart), projects, and counts. Call this first; the names it lists are what you pass to other tools for team, state, label, assignee and project.",
+        "Orientation for a workspace: its time zone and today's date there (every date the tools take or return is a calendar day in that zone), the facilities you can see (code, name, kind, status, region; a facility parameter takes the code) and your default one, teams (key, name, and the facility code a team is labelled with) each with their workflow states (name and type) and team labels, workspace-wide labels, members (name, email, role, and job title, department and manager from the org chart), projects, and counts. Call this first; the names it lists are what you pass to other tools for team, state, label, assignee and project.",
       annotations: READ,
       input: { workspace: workspaceParam },
     },
@@ -382,10 +389,21 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
           timeZone: d.workspace.timeZone,
           today: todayInZone(d.workspace.timeZone),
         },
+        // Only the facilities the caller can see: the API never sends the others.
+        facilities: d.facilities.map((f) => ({
+          code: f.code,
+          name: f.name,
+          kind: f.kind,
+          status: f.status,
+          region: f.region ?? null,
+        })),
+        defaultFacility: defaultFacility(d.facilities, d.viewerFacilities.defaultFacilityId)?.code ?? null,
         teams: d.teams.map((t) => ({
           key: t.key,
           name: t.name,
           description: t.description ?? null,
+          // A label for filtering, never a restriction; absent when unlabelled or not visible to you.
+          facility: d.facilities.find((f) => f.id === t.facilityId)?.code,
           states: d.workflowStates
             .filter((s) => s.teamId === t.id)
             .map((s) => ({ name: s.name, type: s.type })),
@@ -427,6 +445,7 @@ export function createKnotworkingServer(options: ToolsOptions): McpServer {
   registerRoadmapTools(workspaceTools);
   registerDocTools(workspaceTools);
   registerTimeTools(workspaceTools);
+  registerFacilityTools({ define, slugOf, workspaceParam });
   registerAssetTools({ define, slugOf, workspaceParam });
   registerItemTools({ define, slugOf, workspaceParam });
   registerRecipeTools({ define, slugOf, workspaceParam });

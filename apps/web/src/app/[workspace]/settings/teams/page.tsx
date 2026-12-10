@@ -28,6 +28,7 @@ export default async function TeamsSettingsPage({ params }: { params: Promise<{ 
             icon: t.icon,
             color: t.color,
             description: t.description,
+            facilityId: t.facilityId,
             memberCount: boot.teamMembers.filter((m) => m.teamId === t.id).length,
             stateCount: boot.workflowStates.filter((s) => s.teamId === t.id).length,
           }))}

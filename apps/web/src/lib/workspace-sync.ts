@@ -10,6 +10,16 @@ import { ApiError, browserApi, unwrap } from "./auth-client";
 import { projectBootstrap, refetchOn, seedTables } from "./sync-model";
 import { connectSyncPush, type PushStatus } from "./sync-push";
 
+/** Changes that also re-render the server-rendered page, after the snapshot is fetched again. */
+const rerenderOn: ReadonlySet<string> = new Set([
+  "module_access",
+  "workspace_modules",
+  "token_action",
+  "facility_access",
+  "facility_scope",
+  "facility",
+]);
+
 /**
  * One workspace's live data in the browser: a `SyncStore` seeded from the
  * server-rendered bootstrap, caught up through `/sync` and kept current by
@@ -41,12 +51,10 @@ export class WorkspaceSync {
       pull: (after) => this.fetchPage(after),
       onChanges: (changes) => {
         for (const listener of this.changeListeners) listener(changes);
-        // Module access also shapes server-rendered pages (navigation, guards), and an API access toggle
-        // is in no snapshot at all (only Settings → API access shows it): both re-render those pages.
-        const rerender = changes.some(
-          (c) =>
-            c.entity === "module_access" || c.entity === "workspace_modules" || c.entity === "token_action",
-        );
+        // Module and facility access also shape server-rendered pages (navigation, guards, the
+        // facility reports), and an API access toggle is in no snapshot at all (only Settings → API
+        // access shows it): all of them re-render those pages.
+        const rerender = changes.some((c) => rerenderOn.has(c.entity));
         const cutoff = this.base.closedWindow?.cutoff;
         // An older task can return to the working set with its next edit. Fetch
         // unchanged label links and time entries that had been left out of the seed.

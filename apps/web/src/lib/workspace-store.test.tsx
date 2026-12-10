@@ -226,6 +226,56 @@ describe("useWorkspace", () => {
     expect(m.result.current.tasks).toEqual([a, b]);
   });
 
+  it("caps a module level at the viewer's facility cap, and hides facilities they can't see", () => {
+    const boot = makeBootstrap([], {
+      facilities: [
+        { id: "fa", code: "LEEDS", name: "Leeds", status: "active", cap: "full" },
+        { id: "fb", code: "YORK", name: "York", status: "active", cap: "read" },
+      ],
+      viewerFacilities: { all: false, defaultFacilityId: "fb" },
+    } as unknown as Partial<Bootstrap>);
+    const store = mount(boot).result.current;
+    expect(store.facilities.map((f) => f.code)).toEqual(["LEEDS", "YORK"]);
+    expect(store.defaultFacilityId).toBe("fb");
+    expect(store.canInFacility("tasks", "write", "fa")).toBe(true);
+    expect(store.canInFacility("tasks", "write", "fb")).toBe(false);
+    expect(store.canInFacility("tasks", "read", "fb")).toBe(true);
+    expect(store.canInFacility("tasks", "read", "elsewhere")).toBe(false);
+    // A group record follows the module level alone.
+    expect(store.canInFacility("tasks", "write", null)).toBe(true);
+    expect(store.canInFacility("items", "read", "fa")).toBe(false);
+  });
+
+  it("redraws with the new snapshot and page when the viewer's own facility access changes", async () => {
+    const initial = makeBootstrap([a], {
+      facilities: [
+        { id: "fa", code: "LEEDS", name: "Leeds", status: "active", cap: "full" },
+        { id: "fb", code: "YORK", name: "York", status: "active", cap: "full" },
+      ],
+      viewerFacilities: { all: true, defaultFacilityId: null },
+    } as unknown as Partial<Bootstrap>);
+    const m = mount(initial);
+    expect(m.result.current.facilityAccess.all).toBe(true);
+    mocks.bootstrapGet.mockResolvedValueOnce(
+      json({
+        ...initial,
+        cursor: "1",
+        facilities: [{ id: "fa", code: "LEEDS", name: "Leeds", status: "active", cap: "read" }],
+        viewerFacilities: { all: false, defaultFacilityId: "fa" },
+      }),
+    );
+    commit("facility_access", "member-row", { id: "member-row", userId: "u1", scope: "selected" });
+    await act(async () => m.result.current.sync.store.pull());
+    await waitFor(() => expect(mocks.refresh).toHaveBeenCalled());
+    expect(mocks.bootstrapGet).toHaveBeenCalledTimes(1);
+    const store = m.result.current;
+    expect(store.facilities.map((f) => f.code)).toEqual(["LEEDS"]);
+    expect(store.facilityAccess.all).toBe(false);
+    expect(store.defaultFacilityId).toBe("fa");
+    expect(store.canInFacility("tasks", "write", "fa")).toBe(false);
+    expect(store.canInFacility("tasks", "read", "fb")).toBe(false);
+  });
+
   it("is read-only for guests only", () => {
     expect(mount(server(), { role: "guest" }).result.current.canEdit).toBe(false);
     for (const role of ["owner", "admin", "member"] as const) {

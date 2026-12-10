@@ -5,6 +5,8 @@ import { shouldRefreshModulePage } from "./module-invalidation";
 import {
   deleteRow,
   deleteWhere,
+  effectiveFacilityLevel,
+  facilityAccessFromSnapshot,
   hasModuleLevel,
   effectiveTimeZone,
   todayInZone,
@@ -27,6 +29,8 @@ import {
   type TimeEntryUpdateInput,
   type WorkspaceRole,
   type DocumentUpdateInput,
+  type FacilityAccess,
+  type FacilityNoun,
 } from "@knotworking/core";
 import { useRouter } from "next/navigation";
 import {
@@ -71,6 +75,24 @@ interface WorkspaceStore {
    * switched off in this environment. Use it to hide navigation and actions; the API enforces it.
    */
   can: (moduleId: ModuleId, level?: ModuleAccessLevel) => boolean;
+  /** The facilities the viewer can see (archived ones included), each with the viewer's `cap`. */
+  facilities: Bootstrap["facilities"];
+  /** The viewer's facility scope as the snapshot shows it (`all`, or the visible facilities' caps). */
+  facilityAccess: FacilityAccess;
+  /** Where the viewer's facility switcher starts, while it is a facility they can see. */
+  defaultFacilityId: string | null;
+  /** The workspace's word for a facility (`facilityNounLabel`); null is "Facility". */
+  facilityNoun: FacilityNoun | null;
+  /**
+   * `can` for a record at a facility: the module level capped by the viewer's cap there
+   * (`effectiveFacilityLevel`), `none` at a facility they can't see. A null facility (a group or
+   * unscoped record) follows the module level alone. Hides buttons; the API enforces it.
+   */
+  canInFacility: (
+    moduleId: ModuleId,
+    level: ModuleAccessLevel,
+    facilityId: string | null | undefined,
+  ) => boolean;
   /** The live workspace: server state from the sync log plus this tab's pending edits. */
   idx: WorkspaceIndex;
   tasks: TaskSummary[];
@@ -198,6 +220,22 @@ export function WorkspaceProvider({
     (moduleId: ModuleId, level: ModuleAccessLevel = "read") =>
       hasModuleLevel(modules.find((m) => m.id === moduleId)?.access, level),
     [modules],
+  );
+  const facilities = useMemo(() => live.facilities ?? [], [live.facilities]);
+  const viewerFacilities = live.viewerFacilities;
+  const facilityAccess = useMemo(
+    () => facilityAccessFromSnapshot(viewerFacilities?.all ?? false, facilities),
+    [viewerFacilities?.all, facilities],
+  );
+  const defaultFacilityId = viewerFacilities?.defaultFacilityId ?? null;
+  const facilityNoun = live.workspace.facilityNoun ?? null;
+  const canInFacility = useCallback(
+    (moduleId: ModuleId, level: ModuleAccessLevel, facilityId: string | null | undefined) =>
+      hasModuleLevel(
+        effectiveFacilityLevel(modules.find((m) => m.id === moduleId)?.access, facilityAccess, facilityId),
+        level,
+      ),
+    [modules, facilityAccess],
   );
   const idx = useMemo(() => indexWorkspace(live), [live]);
   /** Dates for new time entries are the workspace's calendar day, not the browser's. */
@@ -548,6 +586,11 @@ export function WorkspaceProvider({
       canEditTime: viewer.role !== "guest" && can("time", "write"),
       modules,
       can,
+      facilities,
+      facilityAccess,
+      defaultFacilityId,
+      facilityNoun,
+      canInFacility,
       idx,
       tasks,
       updateTask,
@@ -573,6 +616,11 @@ export function WorkspaceProvider({
       viewer,
       can,
       modules,
+      facilities,
+      facilityAccess,
+      defaultFacilityId,
+      facilityNoun,
+      canInFacility,
       idx,
       tasks,
       updateTask,

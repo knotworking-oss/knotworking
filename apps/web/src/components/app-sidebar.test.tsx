@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({ push: vi.fn(), pathname: "/acme/my-tasks" }));
 
 vi.mock("next/navigation", () => {
   const router = { push: mocks.push, refresh: vi.fn() };
-  return { useRouter: () => router, usePathname: () => mocks.pathname };
+  return {
+    useRouter: () => router,
+    usePathname: () => mocks.pathname,
+    useSearchParams: () => new URLSearchParams(),
+  };
 });
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (

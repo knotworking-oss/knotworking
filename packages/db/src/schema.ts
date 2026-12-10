@@ -15,6 +15,8 @@
  */
 import type {
   ApiTokenScope,
+  FacilityNoun,
+  FacilityScope,
   ModuleAccessLevel,
   ModuleId,
   NotificationData,
@@ -23,10 +25,11 @@ import type {
   TeamFeature,
   WorkspaceRole,
 } from "@knotworking/core";
-import { DEFAULT_CLOSED_TASK_WINDOW_DAYS, MAX_CLOSED_TASK_WINDOW_DAYS } from "@knotworking/core";
+import { DEFAULT_CLOSED_TASK_WINDOW_DAYS, MAX_CLOSED_TASK_WINDOW_DAYS, newId } from "@knotworking/core";
 import { pk, timestamps, ts, workspaceRef } from "./schema/helpers";
 import { documents } from "./schema/docs";
 import { tasks } from "./schema/tasks";
+import { facilities } from "./schema/facilities";
 import { sql } from "drizzle-orm";
 import {
   bigint,
@@ -97,6 +100,16 @@ export const workspaces = pgTable(
      * workspace (API tokens and OAuth-only accounts are exempt). Owners and admins set it.
      */
     requireTwoFactor: boolean("require_two_factor").notNull().default(false),
+    /**
+     * The facility new records default to when none is given (docs/facilities.md). Never null: a
+     * new workspace's row gets an id here (or from a trigger, for raw SQL inserts), and an insert
+     * trigger creates the `MAIN` facility with that id. The foreign key to
+     * `facilities` is DEFERRABLE INITIALLY DEFERRED (migration 0163), which Drizzle can't declare, so
+     * it lives in the migration only.
+     */
+    primaryFacilityId: uuid("primary_facility_id").notNull().$defaultFn(newId),
+    /** The UI's word for a facility (`facilityNouns` in core); null is "Facility". Code says `facility`. */
+    facilityNoun: text("facility_noun").$type<FacilityNoun>(),
     ...timestamps(),
   },
   (t) => [
@@ -127,6 +140,14 @@ export const workspaceMembers = pgTable(
     title: text("title"),
     department: text("department"),
     reportsToUserId: uuid("reports_to_user_id").references(() => users.id, { onDelete: "set null" }),
+    /**
+     * Which facilities the member sees: `all` (every facility, including new ones) or `selected`
+     * (those in `member_facility_access`). Owners and admins always see all, whatever is stored.
+     * New guests start `selected` with none (docs/facilities.md).
+     */
+    facilityScope: text("facility_scope").$type<FacilityScope>().notNull().default("all"),
+    /** Where the member's facility switcher starts. Set by an admin or the member. */
+    defaultFacilityId: uuid("default_facility_id").references(() => facilities.id, { onDelete: "set null" }),
     ...timestamps(),
   },
   (t) => [
@@ -283,6 +304,8 @@ export const teams = pgTable(
     icon: text("icon"),
     color: text("color").$type<TagColorName>().notNull().default("gray"),
     features: jsonb("features").$type<TeamFeature[]>().notNull().default([]),
+    /** A facility label for filtering (the team list, the service desk). Never restricts access. */
+    facilityId: uuid("facility_id").references(() => facilities.id, { onDelete: "set null" }),
     ...timestamps(),
   },
   (t) => [uniqueIndex("teams_workspace_key_key").on(t.workspaceId, t.key)],
@@ -383,6 +406,11 @@ export const notifications = pgTable(
      */
     module: text("module").$type<ModuleId>(),
     /**
+     * The facility of the subject when it is facility-scoped (null otherwise). Hidden from anyone
+     * who can no longer see that facility, as for a module.
+     */
+    facilityId: uuid("facility_id"),
+    /**
      * Due-date notifications: one per subject per due occurrence, e.g.
      * `cleaning:<assetId>:<dueOn>`. The unique index makes the sweep idempotent, also across API
      * instances racing each other (`on conflict do nothing`). Null for event notifications.
@@ -474,6 +502,11 @@ export const apiTokens = pgTable(
     /** Module allowlist (`ModuleId`s); null = every module the owner can use. */
     modules: jsonb("modules").$type<string[]>(),
     /**
+     * Facility allowlist; null = every facility the owner can see. It can only take facilities away
+     * (a till integration's token that may only post to its outlet). Facilities of any workspace.
+     */
+    facilities: uuid("facilities").array(),
+    /**
      * Person-only actions (`TokenActionId`s) this token may use once the workspace has switched
      * them on. Null = every action the workspace has switched on (how tokens made before this
      * column behave); a list (empty by default for a new token) restricts it to those.
@@ -559,6 +592,13 @@ export const syncChanges = pgTable(
     action: text("action").$type<"upsert" | "delete">().notNull(),
     data: jsonb("data").$type<Record<string, unknown>>(),
     actorId: uuid("actor_id"),
+    /**
+     * The facility the change belongs to, written once by the service that records it (a derived
+     * entity carries its anchor's). Null: unscoped, visible to everyone who can read the entity.
+     * `/sync` drops rows of facilities the viewer can't see. Not indexed: the filter runs per row
+     * on the page the cursor index already found (docs/plans/multi-site.md, section 5).
+     */
+    facilityId: uuid("facility_id"),
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [index("sync_changes_workspace_cursor_idx").on(t.workspaceId, t.id)],

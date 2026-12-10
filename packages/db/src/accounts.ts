@@ -55,7 +55,12 @@ export async function addWorkspaceMember(
       .returning();
     return row!;
   }
-  const [row] = await db.insert(workspaceMembers).values({ workspaceId, userId, role }).returning();
+  // Least privilege for outside collaborators: a new guest sees no facility until an admin grants
+  // one (docs/plans/multi-site.md, decision 12.9). Everyone else starts with every facility.
+  const [row] = await db
+    .insert(workspaceMembers)
+    .values({ workspaceId, userId, role, facilityScope: role === "guest" ? "selected" : "all" })
+    .returning();
   return row!;
 }
 

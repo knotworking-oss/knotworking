@@ -88,7 +88,11 @@ async function assertTeamFacility(
     .select({ status: facilities.status })
     .from(facilities)
     .where(
-      and(eq(facilities.id, facilityId), eq(facilities.workspaceId, workspaceId), isNull(facilities.deletedAt)),
+      and(
+        eq(facilities.id, facilityId),
+        eq(facilities.workspaceId, workspaceId),
+        isNull(facilities.deletedAt),
+      ),
     );
   if (!facility) throw notFound("Facility");
   if (facility.status !== "active")

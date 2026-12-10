@@ -214,7 +214,9 @@ export async function bootstrap(
       ? db
           .select({ defaultFacilityId: workspaceMembers.defaultFacilityId })
           .from(workspaceMembers)
-          .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, options.userId)))
+          .where(
+            and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, options.userId)),
+          )
       : [],
   ]);
 

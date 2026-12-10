@@ -26,7 +26,7 @@ export function mountFakeFacilities(app: Hono, ws: string) {
     id: newId(),
     code,
     name,
-    kind: "site",
+    kind: "factory",
     status: "active",
     region: null,
     address: null,

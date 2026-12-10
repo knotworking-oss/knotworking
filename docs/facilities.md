@@ -46,7 +46,7 @@ Module access still decides everything else: facility scope only narrows. The le
 
 A deactivated member keeps their facility rows, which apply again on reactivation.
 
-**API tokens** can carry a facility allowlist (Settings → API tokens, on create or with **Facilities** on a token). It can only narrow: at each request the token sees the facilities that are both on its list and visible to its owner now, so a token never reaches further than its owner, even if the owner loses a facility later. The settings page offers only the facilities the creator can see.
+**API tokens** can carry a facility allowlist (Settings → API tokens, on create or with **Facilities** on a token). It can only narrow: at each request the token sees the facilities that are both on its list and visible to its owner now, so a token never reaches further than its owner, even if the owner loses a facility later. The settings page offers only the facilities the creator can see. A limited token can always be reset to every facility, even once only one is left, and an archived facility still on its list shows ticked so it can be taken off (it can't be newly added).
 
 ## The switcher
 

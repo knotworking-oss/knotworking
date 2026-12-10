@@ -608,10 +608,19 @@ function EditActionsDialog({
 }
 
 /**
+ * Whether a token's facilities can be edited here: when there is a choice, or when the token is
+ * already limited (so it can be reset to every facility you can see).
+ */
+const editsTokenFacilities = (choosable: readonly unknown[], value: readonly string[] | null) =>
+  choosable.length > 1 || value !== null;
+
+/**
  * Which of this workspace's facilities a token may see: every one you can see (the default, which
  * follows your own access as it changes) or only those ticked. It can only take facilities away:
- * the API still intersects it with your own facilities on every call. Shown only when there is a
- * choice (two or more active facilities you can see).
+ * the API still intersects it with your own facilities on every call. Shown when there is a choice
+ * (two or more active facilities you can see) or the token is already limited, so it can always be
+ * reset to every facility. An archived facility already on the token is listed, ticked, so it can be
+ * taken off; it can't be newly ticked.
  */
 export function TokenFacilitiesField({
   idPrefix,
@@ -624,7 +633,9 @@ export function TokenFacilitiesField({
 }) {
   const { facilities, facilityNoun } = useWorkspace();
   const choosable = offeredFacilities(facilities);
-  if (choosable.length <= 1) return null;
+  if (!editsTokenFacilities(choosable, value)) return null;
+  // The active facilities, and any archived one still on the token (to untick).
+  const listed = facilities.filter((f) => f.status === "active" || value?.includes(f.id));
   const plural = facilityNounLabel(facilityNoun, { plural: true, lower: true });
   const here = new Set(facilities.map((f) => f.id));
   const isAllowed = (id: string) => value === null || value.includes(id);
@@ -657,7 +668,7 @@ export function TokenFacilitiesField({
           aria-labelledby={`${idPrefix}-facilities-label`}
           className="flex flex-wrap gap-x-5 gap-y-2"
         >
-          {choosable.map((f) => (
+          {listed.map((f) => (
             <div key={f.id} className="flex items-center gap-2">
               <Checkbox
                 id={`${idPrefix}-facility-${f.id}`}
@@ -666,6 +677,7 @@ export function TokenFacilitiesField({
               />
               <Label htmlFor={`${idPrefix}-facility-${f.id}`}>
                 {f.name} <span className="text-muted-foreground">({f.code})</span>
+                {f.status === "archived" && <span className="text-muted-foreground"> (archived)</span>}
               </Label>
             </div>
           ))}
@@ -802,7 +814,7 @@ function TokenRow({
           <Pencil /> Actions
         </Button>
       )}
-      {choosable.length > 1 && (
+      {editsTokenFacilities(choosable, token.facilities) && (
         <Button
           variant="ghost"
           size="sm"

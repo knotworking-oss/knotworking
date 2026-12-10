@@ -236,11 +236,15 @@ describe("facility leak suite", () => {
     }
     for (const viewer of ["restricted", "token", "everyone"] as const) {
       const atA = await scopeChanges(viewer, a);
-      expect(atA.map((c) => c.data?.reason), viewer).toEqual(["archived", "restored"]);
+      expect(
+        atA.map((c) => c.data?.reason),
+        viewer,
+      ).toEqual(["archived", "restored"]);
       const atB = await scopeChanges(viewer, b);
-      expect(atB.map((c) => c.data?.reason), viewer).toEqual(
-        viewer === "everyone" ? ["archived", "restored"] : [],
-      );
+      expect(
+        atB.map((c) => c.data?.reason),
+        viewer,
+      ).toEqual(viewer === "everyone" ? ["archived", "restored"] : []);
     }
   });
 

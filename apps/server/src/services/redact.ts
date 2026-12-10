@@ -76,8 +76,7 @@ export function redactChanges(viewer: Viewer, changes: SyncChange[]): SyncChange
   const visible = isAdmin(viewer.role)
     ? changes
     : changes.filter(
-        (change) =>
-          !personalAccessEntities.has(change.entity) || change.data?.userId === viewer.userId,
+        (change) => !personalAccessEntities.has(change.entity) || change.data?.userId === viewer.userId,
       );
   const dashboardViewer = { userId: viewer.userId, role: viewer.role, modules: viewer.modules ?? {} };
   return visible.flatMap((change): SyncChange[] => {

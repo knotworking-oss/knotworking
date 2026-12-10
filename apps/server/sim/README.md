@@ -73,6 +73,40 @@ SIM_PG_URL=postgres://user:pass@localhost:5432/simplanner SIM_PLANNER_CLOSED=250
 Postgres runs. PGlite runs in one thread beside the app, so treat its times as relative: compare the steps of one run,
 not runs on different machines.
 
+## Multi-site baseline
+
+`sim/scale/multi-site.sim.ts` is the [multi-site plan](../../../docs/plans/multi-site.md)'s Phase 0 scenario. It builds 20
+facilities with assigned stock locations and production lines, and 300 members. Half are all-facilities members and half are
+site members at one facility each. It adds a ledger spread over the facilities, planned batches and open tasks, and fills the
+sync log to 500k rows cloned from a week of real plant and compliance activity. It then times `/sync` pages at five points in
+the log, a full replay from cursor 0, both bootstraps (size raw and gzipped) and the facility reports, for an all-facilities
+member and a site member. The results go to `sim/out/multi-site-baseline.json`, and the baseline table is in the plan under Phase 0.
+
+```bash
+# The plan's size, on in-memory PGlite: about 2.5 minutes and 2.7 GB of memory. On a shared machine, take the heavy-command lock.
+flock /mnt/wdblack/server-migration/src/.knotworking-heavy.lock \
+  npx vitest run -c sim/vitest.sim.config.ts sim/scale/multi-site.sim.ts
+
+# A smaller tier for a quick check: under a minute and about 1.4 GB.
+SIM_MULTISITE_SYNC_ROWS=60000 SIM_MULTISITE_TASKS=600 SIM_MULTISITE_REPLAY=0 \
+  npx vitest run -c sim/vitest.sim.config.ts sim/scale/multi-site.sim.ts
+```
+
+`SIM_MULTISITE_FACILITIES`, `SIM_MULTISITE_MEMBERS`, `SIM_MULTISITE_SYNC_ROWS`, `SIM_MULTISITE_TASKS`, `SIM_MULTISITE_DAYS`
+and `SIM_MULTISITE_RUNS` set the sizes and repetitions. `SIM_MULTISITE_REPLAY=0` skips the full replay, and
+`SIM_MULTISITE_TIER` labels the results. `SIM_PG_URL` runs it on an empty Postgres database, as with the other sims.
+Compare runs of the same tier on the same machine.
+
+`multi-site-scenario.ts` holds the scenario as data: which members are restricted and to which facility, the module levels
+and the sync mix. It also has the hooks a later phase changes:
+
+- `applyFacilityScope` gives the site members their facility. Today that's a report grant. Phase 1 writes the facility scope.
+- `SYNC_FACILITY_COLUMN` names the `sync_changes` column that receives each generated row's facility. It's null today.
+- `facilitySelection` returns the query string a viewer adds to `/bootstrap` and `/sync` to choose facilities. It's empty today.
+
+Generated rows of facility-scoped modules already point their `locationId`, `outputLocationId` and `lineId` at one
+facility's anchors, so a stamped rerun is consistent with the data.
+
 ## What it checks
 
 - **Ledger**: the server's stock levels against an independent model kept by the simulation, every

@@ -265,6 +265,30 @@ Sizes: **S** is under a week, **M** is 1–2 weeks, **L** is 2–4 weeks and **X
 - Add a multi-facility scenario to the scale harness (`apps/server/sim`): 20 facilities, 300 members (half restricted to one facility), 500k sync rows, and the existing module mix. Record the `/sync` page time, bootstrap time and size for an all-facilities and a restricted member before any change.
 - Agree on the open questions in section 12.
 
+**Done.** The section 12 questions are answered, and nothing is open. The scenario is `apps/server/sim/scale/multi-site.sim.ts`, with its people and places in `multi-site-scenario.ts` (see [the sim README](../../apps/server/sim/README.md#multi-site-baseline)). It runs a week of the real plant and compliance simulation through the API, then creates 20 facilities through the API, each with three stock locations and two production lines assigned through `facility_stock_locations` and `facility_production_lines`. It inserts with SQL 300 members with the same module levels: 150 all-facilities members and 150 site members, who are 15 per facility. It also inserts a ledger of 40k lots and 160k movements across the facilities' locations, 1,120 planned batches on the lines, and 3,000 open tasks in 20 facility teams. It fills the sync log to 500k rows by cloning the activity's real rows by module: stock 40%, production and HACCP 12% each, site programmes 10%, checklists and tasks 6% each, purchasing 4%, despatch 3%, sales and quality 2% each, and other 3%. Rows average 468 bytes of data. Attendance writes nothing to the sync log, so it isn't in the mix. Today the site members' only facility access is a report grant for their own facility.
+
+Baseline, measured on 2026-12-10 at the plan's full size (tier `20f-300m-500k`). The store was in-memory PGlite, on 6 cores (i5-9500T) with 7 GB of RAM and Node 22. The run took 2.5 minutes and peaked at 2.6 GB RSS. Times are the server's in-process request plus reading the body. Each is the median of seven requests after a warm-up, with the fastest and slowest. Sync pages hold 500 changes. "Restricted" is a site member at one facility, who sees exactly what the all-facilities member sees today.
+
+| Measurement                                    | All-facilities member                            | Restricted member                                |
+| ---------------------------------------------- | ------------------------------------------------ | ------------------------------------------------ |
+| `/sync` page at 25%, 50%, 75% of the log       | 22.1, 23.9, 20.1 ms (fastest 19.3, slowest 31.0) | 19.4, 21.0, 20.5 ms (fastest 19.1, slowest 23.0) |
+| `/sync` page at the start and the tail         | 19.8 and 13.1 ms                                 | 16.7 and 14.1 ms                                 |
+| `/sync` page size, mid-log                     | 458 changes, 301 KB (42 KB gzipped)              | the same                                         |
+| Full replay from cursor 0 (1,000 per page)     | 500 pages, 18.5 s (37 ms per page)               | 500 pages, 18.1 s (36 ms per page)               |
+| `/bootstrap?taskWindow=recent`                 | 208 ms (205–214)                                 | 209 ms (206–219)                                 |
+| `/bootstrap` (full)                            | 171 ms (169–174)                                 | 172 ms (171–201)                                 |
+| Bootstrap size                                 | 2.38 MB, 181 KB gzipped (3,037 tasks)            | the same                                         |
+| `GET /facilities`                              | 5.7 ms (20 facilities)                           | 5.4 ms (1 facility)                              |
+| Stock on hand report for one facility          | 34.3 ms (30 rows)                                | 33.2 ms (30 rows)                                |
+| Production plan for one facility, 14 days      | 12.9 ms (50 rows, one page)                      | 13.2 ms (50 rows, one page)                      |
+| Stock and production reports for all, as owner | 25.1 ms and 18.7 ms (50 rows each)               | n/a                                              |
+
+What the numbers say for Phase 1:
+
+- A `/sync` page costs about 20 ms wherever it is in a 500k-row log, because the cursor index keeps the page scan flat. Module filtering drops about 8% of each page for these members. The plan's in-memory facility filter adds one set lookup per row, so there's no reason to push it into SQL at this size.
+- The bootstrap is mostly tasks (2.08 MB of 2.38 MB), followed by team memberships (133 KB) and users (71 KB). None of those are facility-scoped (section 4), so a restricted member's bootstrap will stay about the same size until phases 2–4 add scoped collections.
+- Phase 1's budget (section 10) is measured against these figures: all-facilities `/sync` pages and bootstrap within 10%, and the restricted member no worse. To compare, rerun the same tier on the same machine with the Phase 1 hooks set.
+
 ### Phase 1: foundation (L)
 
 - Core: `facilityScope` on `ModuleDefinition`, `resolveFacilityAccess`, schemas for facilities, scope, caps and the token allowlist, `facilityTimeZone`, and the effective-level function with tests.

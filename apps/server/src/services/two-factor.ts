@@ -1,5 +1,5 @@
-import { accounts, users, workspaceMembers, workspaces, type Executor } from "@knotworking/db";
-import { and, asc, eq, isNull } from "drizzle-orm";
+import { accounts, users, verifications, workspaceMembers, workspaces, type Executor } from "@knotworking/db";
+import { and, asc, eq, isNull, like } from "drizzle-orm";
 import type { Credential } from "../env";
 import { ApiError } from "../errors";
 
@@ -68,10 +68,23 @@ export async function sessionNeedsTwoFactor(db: Executor, credential: Credential
 }
 
 /**
- * New API tokens would outlive the requirement (tokens are exempt), so a session that a workspace
- * would refuse can't mint them either. Tokens made before still work.
+ * New or wider API tokens would outlive the requirement (tokens are exempt), so a session that a
+ * workspace would refuse can neither mint one nor widen an existing one's token actions or order
+ * cap. Tokens made before still work, and revoking one is always allowed.
  */
-export async function assertMayCreateApiToken(db: Executor, credential: Credential, userId: string) {
+export async function assertMayManageApiTokens(db: Executor, credential: Credential, userId: string) {
   if (!(await sessionNeedsTwoFactor(db, credential, userId))) return;
   if ((await workspacesRequiringTwoFactor(db, userId)).length > 0) throw twoFactorRequired();
+}
+
+/**
+ * Forgets every browser the account trusted with "Trust this device". Better Auth keeps each one as
+ * a verification value (identifier `trust-device-…`, value the user id) and, when two-factor is
+ * turned off, deletes only the current browser's. Called whenever two-factor goes off by any path,
+ * and when the password is reset or changed, so no old browser can skip a later challenge.
+ */
+export async function forgetTrustedDevices(db: Executor, userId: string) {
+  await db
+    .delete(verifications)
+    .where(and(eq(verifications.value, userId), like(verifications.identifier, "trust-device-%")));
 }

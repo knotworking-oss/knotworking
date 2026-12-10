@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { newId } from "@knotworking/core";
-import { sessions, twoFactors, users, workspaceMembers } from "@knotworking/db";
-import { eq } from "drizzle-orm";
+import { sessions, twoFactors, users, verifications, workspaceMembers } from "@knotworking/db";
+import { and, eq, like } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
 
@@ -77,6 +77,37 @@ describe("two-factor sign-in", () => {
     return { totpURI, backupCodes, cookie };
   }
 
+  /** Signs in with "Trust this device" and returns the trust cookie that browser keeps. */
+  async function trust(email: string, totpURI: string, password = PASSWORD) {
+    const challenge = await signIn(ctx, email, password);
+    expect(challenge.body.twoFactorRedirect).toBe(true);
+    const trusted = await post("/two-factor/verify-totp", challenge.cookie, {
+      code: totp(totpURI),
+      trustDevice: true,
+    });
+    expect(trusted.status).toBe(200);
+    return trustCookieOf(trusted);
+  }
+
+  const trustCookieOf = (res: Res) =>
+    cookiesOf(res)
+      .split("; ")
+      .find((c) => c.includes("trust_device"))!;
+
+  /** A password sign-in from a browser that holds `cookie`. */
+  const signInWith = (cookie: string, email: string, password = PASSWORD) =>
+    ctx.req("/api/auth/sign-in/email", { method: "POST", cookie, json: { email, password } });
+
+  /** How many browsers the account trusts. */
+  async function trustedDevices(email: string) {
+    const [user] = await ctx.handle.db.select({ id: users.id }).from(users).where(eq(users.email, email));
+    const rows = await ctx.handle.db
+      .select({ id: verifications.id })
+      .from(verifications)
+      .where(and(eq(verifications.value, user!.id), like(verifications.identifier, "trust-device-%")));
+    return rows.length;
+  }
+
   it("enables TOTP only after a code from the app is verified, and stores the secret encrypted", async () => {
     const { cookie } = await signIn(ctx, "priya@knotworking.dev");
     expect((await post("/two-factor/enable", cookie, { password: "wrong-password" })).status).toBe(400);
@@ -103,10 +134,19 @@ describe("two-factor sign-in", () => {
     expect(verified.status).toBe(200);
     me = await (await ctx.req("/v1/me", { cookie: mergeCookies(cookie, verified) })).json();
     expect(me.security.twoFactorEnabled).toBe(true);
+
+    // The secret is shown once, at enrolment. Better Auth's endpoint that returns it again is off.
+    const leak = await post("/two-factor/get-totp-uri", mergeCookies(cookie, verified), { password: PASSWORD });
+    expect(leak.status).toBe(404);
   });
 
   it("challenges a password sign-in until a code is entered, and allows 5 tries per challenge", async () => {
     const { totpURI } = await enable("tomas@knotworking.dev");
+    // The challenge hands out no session, not even as a bearer token for desktop and mobile.
+    const raw = await signInWith("", "tomas@knotworking.dev");
+    expect(await raw.json()).toEqual({ twoFactorRedirect: true, twoFactorMethods: ["totp"] });
+    expect(raw.headers.get("set-auth-token")).toBeNull();
+
     const first = await signIn(ctx, "tomas@knotworking.dev");
     expect(first.status).toBe(200);
     expect(first.body).toEqual({ twoFactorRedirect: true, twoFactorMethods: ["totp"] });
@@ -163,17 +203,15 @@ describe("two-factor sign-in", () => {
       trustDevice: true,
     });
     expect(trusted.status).toBe(200);
-    const trustCookie = cookiesOf(trusted)
-      .split("; ")
-      .find((c) => c.includes("trust_device"))!;
+    const trustCookie = trustCookieOf(trusted);
     expect(trustCookie).toBeTruthy();
 
-    const again = await ctx.req("/api/auth/sign-in/email", {
-      method: "POST",
-      cookie: trustCookie,
-      json: { email: "marcus@knotworking.dev", password: PASSWORD },
-    });
+    const again = await signInWith(trustCookie, "marcus@knotworking.dev");
     expect((await again.json()).twoFactorRedirect).toBeUndefined();
+    // Each trusted sign-in swaps the browser's trust for a fresh one.
+    const rotated = trustCookieOf(again);
+    expect(rotated).toBeTruthy();
+    expect(rotated).not.toBe(trustCookie);
     // Without the cookie, the challenge is back.
     expect((await signIn(ctx, "marcus@knotworking.dev")).body.twoFactorRedirect).toBe(true);
 
@@ -186,6 +224,46 @@ describe("two-factor sign-in", () => {
       .from(users)
       .where(eq(users.email, "marcus@knotworking.dev"));
     expect(row!.on).toBe(false);
+
+    // Turning it off from another browser forgets this one too, so turning it back on challenges it.
+    expect(await trustedDevices("marcus@knotworking.dev")).toBe(0);
+    await enable("marcus@knotworking.dev");
+    expect((await (await signInWith(rotated, "marcus@knotworking.dev")).json()).twoFactorRedirect).toBe(true);
+  });
+
+  it("forgets every trusted browser when the password is changed or reset", async () => {
+    const email = "ada@knotworking.dev";
+    const NEW_PASSWORD = "a-brand-new-password";
+    const { totpURI, cookie } = await enable(email);
+    const laptop = await trust(email, totpURI);
+    await trust(email, totpURI);
+    expect(await trustedDevices(email)).toBe(2);
+
+    const changed = await post("/change-password", cookie, {
+      currentPassword: PASSWORD,
+      newPassword: NEW_PASSWORD,
+    });
+    expect(changed.status).toBe(200);
+    expect(await trustedDevices(email)).toBe(0);
+    expect((await (await signInWith(laptop, email, NEW_PASSWORD)).json()).twoFactorRedirect).toBe(true);
+
+    const phone = await trust(email, totpURI, NEW_PASSWORD);
+    expect(await trustedDevices(email)).toBe(1);
+    ctx.mailer.sent.length = 0;
+    const requested = await ctx.req("/api/auth/request-password-reset", {
+      method: "POST",
+      json: { email, redirectTo: "/reset-password" },
+    });
+    expect(requested.status).toBe(200);
+    const link = ctx.mailer.sent[0]!.text.match(/https?:\/\/\S+/)![0];
+    const token = new URL(link).pathname.split("/").at(-1);
+    const reset = await ctx.req("/api/auth/reset-password", {
+      method: "POST",
+      json: { newPassword: PASSWORD, token },
+    });
+    expect(reset.status).toBe(200);
+    expect(await trustedDevices(email)).toBe(0);
+    expect((await (await signInWith(phone, email)).json()).twoFactorRedirect).toBe(true);
   });
 });
 
@@ -269,7 +347,14 @@ describe("workspace two-factor requirement", () => {
       json: { name: "agent", scope: "read" },
     });
     expect(minted.status).toBe(201);
-    const { token } = await minted.json();
+    const { token, apiToken } = await minted.json();
+    const spare = await ctx.req("/v1/me/api-tokens", {
+      method: "POST",
+      cookie: priya,
+      json: { name: "spare", scope: "read" },
+    });
+    expect(spare.status).toBe(201);
+    const spareId = (await spare.json()).apiToken.id;
     expect((await settings(ada, true)).status).toBe(200);
 
     const refused = await ctx.req("/v1/workspaces/acme/bootstrap", { cookie: priya });
@@ -292,6 +377,16 @@ describe("workspace two-factor requirement", () => {
     });
     expect(mint.status).toBe(403);
     expect((await mint.json()).error.code).toBe("two_factor_required");
+    // Nor can an existing token be widened, but one can still be revoked.
+    const widen = await ctx.req(`/v1/me/api-tokens/${apiToken.id}`, {
+      method: "PATCH",
+      cookie: priya,
+      json: { tokenActions: [] },
+    });
+    expect(widen.status).toBe(403);
+    expect((await widen.json()).error.code).toBe("two_factor_required");
+    const revoked = await ctx.req(`/v1/me/api-tokens/${spareId}`, { method: "DELETE", cookie: priya });
+    expect(revoked.status).toBe(204);
 
     // Setting it up lets them in.
     const started = await ctx.req("/api/auth/two-factor/enable", {
@@ -307,6 +402,12 @@ describe("workspace two-factor requirement", () => {
     });
     const after = mergeCookies(priya, verified);
     expect((await ctx.req("/v1/workspaces/acme/bootstrap", { cookie: after })).status).toBe(200);
+    const widened = await ctx.req(`/v1/me/api-tokens/${apiToken.id}`, {
+      method: "PATCH",
+      cookie: after,
+      json: { tokenActions: [] },
+    });
+    expect(widened.status).toBe(200);
   });
 
   it("exempts accounts that only sign in with an OAuth provider", async () => {
@@ -329,6 +430,34 @@ describe("workspace two-factor requirement", () => {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(200);
+  });
+
+  it("lets an owner who only signs in with an OAuth provider turn the requirement on", async () => {
+    const [user] = await ctx.handle.db
+      .insert(users)
+      .values({ email: "oauth-owner@example.invalid", name: "OAuth Owner", emailVerified: true })
+      .returning();
+    const [ws] = await ctx.handle.db
+      .select({ workspaceId: workspaceMembers.workspaceId })
+      .from(workspaceMembers)
+      .limit(1);
+    await ctx.handle.db
+      .insert(workspaceMembers)
+      .values({ workspaceId: ws!.workspaceId, userId: user!.id, role: "owner" });
+    const token = `oauth-${newId()}`;
+    await ctx.handle.db
+      .insert(sessions)
+      .values({ userId: user!.id, token, expiresAt: new Date(Date.now() + 3_600_000) });
+    const asOwner = (requireTwoFactor: boolean) =>
+      ctx.req("/v1/workspaces/acme/settings", {
+        method: "PATCH",
+        headers: { authorization: `Bearer ${token}` },
+        json: { requireTwoFactor },
+      });
+    expect((await asOwner(false)).status).toBe(200);
+    const on = await asOwner(true);
+    expect(on.status).toBe(200);
+    expect((await on.json()).requireTwoFactor).toBe(true);
   });
 
   it("lets an admin reset a member's two-factor, and emails the member", async () => {

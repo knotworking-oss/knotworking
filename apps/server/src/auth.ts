@@ -17,6 +17,7 @@ import { detachAccount, ensureConnections } from "./calendar/connections";
 import type { Mailer } from "./mailer";
 import { revokeAllApiTokens } from "./services/api-tokens";
 import { acceptPendingInvitations, hasPendingInvitation } from "./services/invitations";
+import { forgetTrustedDevices } from "./services/two-factor";
 
 export interface AuthConfig {
   db: Database;
@@ -90,9 +91,11 @@ export function createAuth(config: AuthConfig) {
       minPasswordLength: 10,
       revokeSessionsOnPasswordReset: true,
       ...(config.password ? { password: config.password } : {}),
-      // Personal API tokens are credentials too: a completed reset invalidates them.
+      // Personal API tokens are credentials too: a completed reset invalidates them, and every
+      // browser trusted to skip the second step has to pass it again.
       async onPasswordReset({ user }) {
         await revokeAllApiTokens(db, user.id);
+        await forgetTrustedDevices(db, user.id);
       },
       async sendResetPassword({ user, url }) {
         const capture = resetLinkCapture.getStore();
@@ -130,8 +133,13 @@ export function createAuth(config: AuthConfig) {
       // trusted hops (it strips anything the browser sent). See apps/web/src/app/api.
       ipAddress: { ipAddressHeaders: [CLIENT_IP_HEADER] },
     },
+    // Unused plugin endpoints that would hand out secrets. `/two-factor/get-totp-uri` returns the
+    // enrolled authenticator secret to anyone holding a session and the password; enrolment shows
+    // it once, from `/two-factor/enable`. Better Auth answers 404, matching paths the way its router does.
+    disabledPaths: ["/two-factor/get-totp-uri"],
+    // Order matters: after-hooks run in plugin order. `twoFactor` must replace a challenged sign-in's
+    // session (expiring its cookie) before `bearer` copies the session cookie into `set-auth-token`.
     plugins: [
-      bearer(),
       // Two-factor sign-in (docs/architecture.md#two-factor-sign-in): an authenticator app (TOTP)
       // plus ten single-use backup codes. The secret and the codes are encrypted with
       // BETTER_AUTH_SECRET. Only password sign-in is challenged; OAuth providers bring their own MFA.
@@ -145,6 +153,7 @@ export function createAuth(config: AuthConfig) {
         // for 15 minutes, across challenges and methods.
         accountLockout: { enabled: true, maxFailedAttempts: 10, durationSeconds: 15 * 60 },
       }),
+      bearer(),
     ],
     databaseHooks: {
       user: {
@@ -167,6 +176,15 @@ export function createAuth(config: AuthConfig) {
             await acceptPendingInvitations(db, user.id, user.email);
           },
         },
+        update: {
+          // Turning two-factor off (`/two-factor/disable`) forgets only the current browser's trust.
+          // Forget every trusted browser, so none skips the challenge once it is turned on again.
+          async after(user) {
+            if ((user as { twoFactorEnabled?: boolean | null }).twoFactorEnabled === false) {
+              await forgetTrustedDevices(db, user.id);
+            }
+          },
+        },
       },
       account: {
         // Linking Google/Microsoft with calendar scopes creates a calendar connection.
@@ -181,6 +199,7 @@ export function createAuth(config: AuthConfig) {
             if (typeof account?.userId !== "string") return;
             if (account.providerId === "credential") {
               await revokeAllApiTokens(db, account.userId);
+              await forgetTrustedDevices(db, account.userId);
             }
             await ensureConnections(db, account.userId);
           },

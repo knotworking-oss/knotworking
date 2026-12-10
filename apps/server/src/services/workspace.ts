@@ -45,6 +45,7 @@ import { listTaskSummaryRows, serializeTask } from "./tasks";
 import { listTaskViews } from "./task-views";
 import { taskWindowSummary, uuidArrayParam } from "./task-window";
 import { forgetWorkspaceTimeZone } from "./time-zone";
+import { hasPassword } from "./two-factor";
 import { listWorkspaceTimeEntries } from "./time-entries";
 
 export async function listMyWorkspaces(db: Database, userId: string) {
@@ -307,8 +308,9 @@ export async function getWorkspaceSettings(
 
 /**
  * Owners and admins change the workspace's general settings. Synced as a `workspace` change.
- * Requiring two-factor sign-in needs the person turning it on to have it on themselves, so nobody
- * locks themselves out of the workspace they are configuring.
+ * Requiring two-factor sign-in needs the person turning it on to have it on themselves if they sign
+ * in with a password, so nobody locks themselves out of the workspace they are configuring. An
+ * account with no password (OAuth only) is exempt from the requirement, so it may turn it on.
  */
 export async function updateWorkspaceSettings(
   db: Database,
@@ -322,7 +324,7 @@ export async function updateWorkspaceSettings(
         .select({ twoFactorEnabled: users.twoFactorEnabled })
         .from(users)
         .where(eq(users.id, actorId));
-      if (!actor?.twoFactorEnabled) {
+      if (!actor?.twoFactorEnabled && (await hasPassword(tx, actorId))) {
         throw new ApiError(
           409,
           "two_factor_not_enabled",

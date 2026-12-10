@@ -6,19 +6,19 @@ import {
   sessions,
   twoFactors,
   users,
-  verifications,
   workspaceMembers,
   workspaces,
   type Database,
   type Executor,
   type Transaction,
 } from "@knotworking/db";
-import { and, asc, eq, isNull, like, max, ne, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, max, ne, sql } from "drizzle-orm";
 import type { Auth } from "../auth";
 import { captureResetLink } from "../auth";
 import type { CurrentWorkspace } from "../env";
 import { ApiError, notFound } from "../errors";
 import type { Mailer } from "../mailer";
+import { forgetTrustedDevices } from "./two-factor";
 
 const rank: Record<WorkspaceRole, number> = { owner: 3, admin: 2, member: 1, guest: 0 };
 export const isAdmin = (role: WorkspaceRole) => rank[role] >= rank.admin;
@@ -302,10 +302,7 @@ export async function resetMemberTwoFactor(
     }
     await tx.delete(twoFactors).where(eq(twoFactors.userId, userId));
     await tx.update(users).set({ twoFactorEnabled: false }).where(eq(users.id, userId));
-    // "Trust this device" records (Better Auth keeps them as verification values keyed by the user).
-    await tx
-      .delete(verifications)
-      .where(and(eq(verifications.value, userId), like(verifications.identifier, "trust-device-%")));
+    await forgetTrustedDevices(tx, userId);
     return row;
   });
   let mailError: string | undefined;

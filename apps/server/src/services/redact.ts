@@ -66,11 +66,19 @@ export function redactMeetingWithAttendees<
  *  - A member's access level in a module (`module_access`) goes only to that member and admins:
  *    clients refetch when their own access changes, and nobody else needs to see who may do what
  *    (it would show guests and ungranted members who holds people, payroll or accounting access).
+ *  - So does a member's facility scope (`facility_access`): who works at which sites is theirs and
+ *    the admins' business, and every other client would otherwise re-bootstrap on each edit.
  */
+/** Changes about one member's access, which only that member and admins receive. */
+const personalAccessEntities: ReadonlySet<string> = new Set(["module_access", "facility_access"]);
+
 export function redactChanges(viewer: Viewer, changes: SyncChange[]): SyncChange[] {
   const visible = isAdmin(viewer.role)
     ? changes
-    : changes.filter((change) => change.entity !== "module_access" || change.data?.userId === viewer.userId);
+    : changes.filter(
+        (change) =>
+          !personalAccessEntities.has(change.entity) || change.data?.userId === viewer.userId,
+      );
   const dashboardViewer = { userId: viewer.userId, role: viewer.role, modules: viewer.modules ?? {} };
   return visible.flatMap((change): SyncChange[] => {
     if (change.entity === "task_follower" || change.entity === "project_member")

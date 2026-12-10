@@ -318,6 +318,7 @@ import { presetRange, type ReportFilters } from "@/lib/time-report";
 import { HseAttention } from "@/components/hse-attention";
 import { SalesStatusBadge } from "@/components/sales-status-badge";
 import { useAutosave } from "@/lib/use-autosave";
+import { FacilityChip, FacilityPicker, type FacilityOption } from "@/components/facilities";
 
 const demoResource = {
   assetId: null,
@@ -410,6 +411,7 @@ const sections = [
   ["analysis-view", "Agent analyses"],
   ["time-report", "Time reports"],
   ["api-access", "API access"],
+  ["facilities", "Facilities"],
   ["two-factor", "Two-factor sign-in"],
   ["cards", "Cards & tables"],
   ["navigation", "Tabs & toggles"],
@@ -1119,6 +1121,14 @@ export function Showcase() {
             description="Settings → API access. TokenActionRow shows an action a token may be allowed to do: label, the access level it needs, a switch (disabled for non-admins) and who allowed it and when. ResultBadge marks audit-log rows: ok for 2xx, otherwise the HTTP status."
           >
             <ApiAccessDemo />
+          </Section>
+
+          <Section
+            id="facilities"
+            title="Facilities"
+            description="FacilityChip shows a record's facility as its code, coloured from the facility, while the switcher is on all facilities; a group record shows nothing or Group, and a facility the viewer can't see shows nothing. FacilityPicker chooses a record's facility on a form: Required classes pick one, Optional ones also offer Group (all facilities). It appears only when the member can see more than one active facility. The switcher in the sidebar is a filter over the member's snapshot and is hidden with one facility."
+          >
+            <FacilitiesDemo />
           </Section>
 
           <Section
@@ -2557,6 +2567,46 @@ const DEMO_BACKUP_CODES = [
   "Ue9Fz-5rQpW",
   "c6Jd3-XsTn0",
 ];
+
+const demoFacilities: FacilityOption[] = [
+  { id: "0190f000-0000-7000-8000-0000000000a1", code: "LEEDS", name: "Leeds bakery", region: "North" },
+  { id: "0190f000-0000-7000-8000-0000000000a2", code: "YORK", name: "York outlet", region: "North" },
+  { id: "0190f000-0000-7000-8000-0000000000a3", code: "BRISTOL", name: "Bristol kitchen", region: "South" },
+  { id: "0190f000-0000-7000-8000-0000000000a4", code: "OLD", name: "Old depot", status: "archived" },
+];
+
+function FacilitiesDemo() {
+  const [required, setRequired] = useState<string | null>(demoFacilities[0]!.id);
+  const [optional, setOptional] = useState<string | null>(null);
+  return (
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-wrap items-center gap-2">
+        {demoFacilities.map((f) => (
+          <FacilityChip key={f.id} facilityId={f.id} facilities={demoFacilities} />
+        ))}
+        <FacilityChip facilityId={null} facilities={demoFacilities} showGroup />
+      </div>
+      <div className="grid max-w-xl gap-4 sm:grid-cols-2">
+        <FacilityPicker
+          id="demo-facility-required"
+          facilities={demoFacilities}
+          value={required}
+          onChange={setRequired}
+          label="Facility (required)"
+        />
+        <FacilityPicker
+          id="demo-facility-optional"
+          mode="optional"
+          noun="outlet"
+          facilities={demoFacilities}
+          value={optional}
+          onChange={setOptional}
+          label="Outlet (optional)"
+        />
+      </div>
+    </div>
+  );
+}
 
 function TwoFactorDemo() {
   const [password, setPassword] = useState(false);

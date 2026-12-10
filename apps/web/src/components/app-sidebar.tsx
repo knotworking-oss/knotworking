@@ -26,6 +26,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useMemo } from "react";
 import { UserMenu } from "./user-menu";
 import { AreaSwitcher } from "./area-switcher";
+import { FacilitySwitcher } from "./facility-switcher";
 import { useCommandMenu } from "./command-menu";
 import { useNewTask } from "./new-task-dialog";
 import { useOptionalAssistant } from "@/lib/assistant-store";
@@ -48,6 +49,7 @@ import {
   useRecentDocIds,
   useTeamsCollapsed,
 } from "@/lib/sidebar-prefs";
+import { useFacilityFilter } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 export interface SidebarData {
@@ -80,6 +82,7 @@ export function AppSidebar({
   const { setOpen } = useCommandMenu();
   const newTask = useNewTask();
   const { canEdit, can, modules, viewer, idx } = useWorkspace();
+  const { filter: facilityFilter } = useFacilityFilter();
   const assistant = useOptionalAssistant();
   const slug = workspace.slug;
   const base = `/${slug}`;
@@ -102,10 +105,18 @@ export function AppSidebar({
     [access, hasCycles],
   );
   const [teamsCollapsed, setTeamsCollapsed] = useTeamsCollapsed(slug, initialTeamsCollapsed);
+  // A team's facility is a label: the switcher narrows the list, and never hides the open team.
+  const teamFacility = useMemo(
+    () =>
+      new Map(idx.boot.teams.map((t) => [t.id, (t as { facilityId?: string | null }).facilityId ?? null])),
+    [idx.boot.teams],
+  );
+  const labelled = new Set(facilityFilter(teams, (t) => teamFacility.get(t.id), "label"));
+  const switcherTeams = teams.filter((t) => labelled.has(t) || pathname.startsWith(`${base}/team/${t.key}`));
   // Folded, the team whose page is open stays listed, so the viewer can see where they are.
   const visibleTeams = teamsCollapsed
-    ? teams.filter((t) => pathname.startsWith(`${base}/team/${t.key}`))
-    : teams;
+    ? switcherTeams.filter((t) => pathname.startsWith(`${base}/team/${t.key}`))
+    : switcherTeams;
 
   // Remember the module of the page the viewer is on, for pages that belong to none (the inbox).
   const pathArea = areaForPath(pathname, slug);
@@ -162,6 +173,9 @@ export function AppSidebar({
               defaultAreaId={defaultAreaId}
               onSetDefault={setDefaultArea}
             />
+          </SidebarMenuItem>
+          <SidebarMenuItem>
+            <FacilitySwitcher />
           </SidebarMenuItem>
         </SidebarMenu>
       </SidebarHeader>

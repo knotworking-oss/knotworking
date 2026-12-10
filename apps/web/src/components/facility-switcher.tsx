@@ -26,7 +26,7 @@ import {
 import { Label } from "@knotworking/ui/components/label";
 import { SidebarMenuButton } from "@knotworking/ui/components/sidebar";
 import { ChevronsUpDown, MapPin } from "lucide-react";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, useState } from "react";
 import { groupByRegion, useFacilitySelection, withFacilityParam } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
@@ -39,13 +39,14 @@ const SEVERAL = "several";
  * section 6). It filters what the member's own snapshot shows (scoped lists, team lists, due
  * views) and never asks the server for anything: the server has already left out what they can't
  * see. "All", one facility (grouped by region), or "Several…" (a checklist). Remembered on this
- * device; on a list page with `?facility=` it updates the link too. Hidden with one facility.
+ * device; a page's `?facility=` wins over that, and choosing updates the link too. Hidden with one facility.
  */
 export function FacilitySwitcher() {
   const { facilityNoun } = useWorkspace();
   const { selection, setSelection, offered, visible } = useFacilitySelection();
   const router = useRouter();
   const pathname = usePathname();
+  const searchParams = useSearchParams();
   const [several, setSeveral] = useState(false);
   if (!visible) return null;
 
@@ -61,9 +62,10 @@ export function FacilitySwitcher() {
 
   const choose = (next: FacilitySelection) => {
     setSelection(next);
-    // A list page that was opened with ?facility= keeps the link in step, so it can be shared.
-    const search = typeof window === "undefined" ? "" : window.location.search;
-    if (new URLSearchParams(search).has("facility"))
+    // A page opened with ?facility= keeps the link in step (it wins over the stored choice), so
+    // it can be shared and the switcher never disagrees with it.
+    const search = searchParams?.toString() ?? "";
+    if (searchParams?.has("facility"))
       router.replace(`${pathname}?${withFacilityParam(search, next, offered)}`);
   };
 
@@ -82,14 +84,11 @@ export function FacilitySwitcher() {
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start" className="min-w-56">
           <DropdownMenuLabel>Show {lowerPlural}</DropdownMenuLabel>
-          <DropdownMenuRadioGroup
-            value={radioValue}
-            onValueChange={(value) => {
-              if (value === ALL) choose(ALL);
-              else if (value !== SEVERAL) choose([value]);
-            }}
-          >
-            <DropdownMenuRadioItem value={ALL}>All {lowerPlural}</DropdownMenuRadioItem>
+          {/* Each item chooses on select, so picking the one already checked still applies it. */}
+          <DropdownMenuRadioGroup value={radioValue}>
+            <DropdownMenuRadioItem value={ALL} onSelect={() => choose(ALL)}>
+              All {lowerPlural}
+            </DropdownMenuRadioItem>
             {groupByRegion(offered).map(({ region, facilities }) => (
               <Fragment key={region ?? ""}>
                 {region && (
@@ -99,7 +98,7 @@ export function FacilitySwitcher() {
                 )}
                 <DropdownMenuGroup>
                   {facilities.map((f) => (
-                    <DropdownMenuRadioItem key={f.id} value={f.id}>
+                    <DropdownMenuRadioItem key={f.id} value={f.id} onSelect={() => choose([f.id])}>
                       <span className="truncate">{f.name}</span>
                       <span className="ml-auto pl-3 text-xs text-muted-foreground">{f.code}</span>
                     </DropdownMenuRadioItem>

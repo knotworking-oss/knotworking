@@ -13,11 +13,15 @@ import { WorkspaceProvider } from "@/lib/workspace-store";
 import { makeBootstrap } from "@/test/fixtures";
 import { AppSidebar } from "./app-sidebar";
 
-const mocks = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), pathname: "/acme/my-tasks" }));
+const mocks = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), pathname: "/acme/my-tasks", search: "" }));
 
 vi.mock("next/navigation", () => {
   const router = { push: mocks.push, replace: mocks.replace, refresh: vi.fn() };
-  return { useRouter: () => router, usePathname: () => mocks.pathname };
+  return {
+    useRouter: () => router,
+    usePathname: () => mocks.pathname,
+    useSearchParams: () => new URLSearchParams(mocks.search),
+  };
 });
 vi.mock("next/link", () => ({
   default: ({ href, children, ...rest }: { href: string; children: React.ReactNode }) => (
@@ -123,6 +127,7 @@ const open = () => fireEvent.pointerDown(switcher()!, { button: 0, ctrlKey: fals
 beforeEach(() => {
   mocks.replace.mockClear();
   mocks.pathname = "/acme/my-tasks";
+  mocks.search = "";
   window.localStorage.clear();
   window.history.replaceState(null, "", "/acme/my-tasks");
 });
@@ -189,11 +194,47 @@ describe("FacilitySwitcher", () => {
 
   it("keeps a list page's ?facility= link in step", () => {
     mocks.pathname = "/acme/settings/teams";
-    window.history.replaceState(null, "", "/acme/settings/teams?facility=LEEDS&view=list");
+    mocks.search = "facility=LEEDS&view=list";
     mount();
     open();
     fireEvent.click(screen.getByRole("menuitemradio", { name: /York outlet/ }));
     expect(mocks.replace).toHaveBeenCalledWith("/acme/settings/teams?facility=YORK&view=list");
+  });
+
+  it("follows ?facility= over what is stored, in the switcher and the sidebar", () => {
+    window.localStorage.setItem("knw:facility-selection:u1:acme", JSON.stringify(["fa"]));
+    mocks.search = "facility=YORK";
+    mount();
+    expect(switcher()?.textContent).toContain("York outlet");
+    expect(teamLinks()).toEqual(["/acme/team/YRK", "/acme/team/OPS"]);
+  });
+
+  it("applies the facility the link checked, even though it is already checked", () => {
+    window.localStorage.setItem("knw:facility-selection:u1:acme", JSON.stringify(["fb"]));
+    mocks.search = "facility=LEEDS";
+    mount();
+    open();
+    const leeds = screen.getByRole("menuitemradio", { name: /Leeds bakery/ });
+    expect(leeds.getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(leeds);
+    expect(JSON.parse(window.localStorage.getItem("knw:facility-selection:u1:acme")!)).toEqual(["fa"]);
+    expect(mocks.replace).toHaveBeenCalledWith("/acme/my-tasks?facility=LEEDS");
+  });
+
+  it("ignores a ?facility= naming a facility the member can't see, and never shows it", () => {
+    window.localStorage.setItem("knw:facility-selection:u1:acme", JSON.stringify(["fa"]));
+    // BRISTOL exists but isn't visible to this member; NOWHERE doesn't exist.
+    for (const link of ["BRISTOL", "NOWHERE", "fc"]) {
+      mocks.search = `facility=${link}`;
+      const view = mount({
+        facilities: [LEEDS, YORK],
+        viewerFacilities: { all: false, defaultFacilityId: null },
+      });
+      expect(switcher()?.textContent, link).toContain("Leeds bakery");
+      expect(teamLinks(), link).toEqual(["/acme/team/LDS", "/acme/team/OPS"]);
+      expect(view.container.textContent, link).not.toMatch(/BRISTOL|Bristol|NOWHERE/);
+      view.unmount();
+    }
   });
 
   it("never shows a restricted member's teams as hidden, since a label doesn't restrict", () => {

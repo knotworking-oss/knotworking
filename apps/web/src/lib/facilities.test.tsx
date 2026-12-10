@@ -19,7 +19,11 @@ import {
 } from "./facilities";
 import { WorkspaceProvider } from "./workspace-store";
 
-vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+const nav = vi.hoisted(() => ({ search: "" }));
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({ refresh: vi.fn() }),
+  useSearchParams: () => new URLSearchParams(nav.search),
+}));
 vi.mock("./sync-push", () => ({ connectSyncPush: () => () => {} }));
 vi.mock("./auth-client", () => ({
   browserApi: () => ({}),
@@ -33,7 +37,10 @@ const A = row("fa", "LEEDS", { region: "North" });
 const B = row("fb", "YORK", { region: "North" });
 const C = row("fc", "BRISTOL");
 
-beforeEach(() => window.localStorage.clear());
+beforeEach(() => {
+  window.localStorage.clear();
+  nav.search = "";
+});
 
 describe("resolveFacilitySelection", () => {
   it("is all while there is no choice to make", () => {
@@ -125,5 +132,30 @@ describe("useFacilityFilter", () => {
     expect(filtered(everyone)).toEqual(["r-leeds", "r-york", "r-group"]);
     writeStoredSelection("u1", "acme", ["fb"]);
     expect(filtered(everyone)).toEqual(["r-york", "r-group"]);
+  });
+
+  it("follows the page's ?facility= over the stored choice, without being passed it", () => {
+    const everyone = {
+      facilities: [A, B, C],
+      viewerFacilities: { all: true, defaultFacilityId: null },
+    } as unknown as Partial<Bootstrap>;
+    writeStoredSelection("u1", "acme", ["fb"]);
+    nav.search = "facility=LEEDS";
+    expect(filtered(everyone)).toEqual(["r-leeds", "r-group"]);
+    nav.search = "facility=all";
+    expect(filtered(everyone)).toEqual(["r-leeds", "r-york", "r-group"]);
+  });
+
+  it("ignores a ?facility= naming a facility the member can't see", () => {
+    const restricted = {
+      facilities: [A, C],
+      viewerFacilities: { all: false, defaultFacilityId: null },
+    } as unknown as Partial<Bootstrap>;
+    writeStoredSelection("u1", "acme", ["fc"]);
+    for (const link of ["YORK", "fb", "NOWHERE"]) {
+      nav.search = `facility=${link}`;
+      // Stays on the stored choice (Bristol): neither Leeds nor York.
+      expect(filtered(restricted), link).toEqual(["r-group"]);
+    }
   });
 });

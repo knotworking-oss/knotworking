@@ -10,6 +10,7 @@ import {
   type FacilitySelection,
   type TagColorName,
 } from "@knotworking/core";
+import { useSearchParams } from "next/navigation";
 import { useCallback, useMemo, useSyncExternalStore } from "react";
 import type { Bootstrap } from "./api";
 import { useWorkspace } from "./workspace-store";
@@ -20,7 +21,7 @@ import { useWorkspace } from "./workspace-store";
  * The **switcher** is a filter over the member's snapshot, never a server parameter: the bootstrap
  * already holds only the facilities (and, as modules adopt scope, the records) the member may see.
  * Its selection is remembered per member and device (localStorage), starts from the member's
- * default facility, and list pages may override it with `?facility=` (codes) so links can be shared.
+ * default facility, and a page's `?facility=` (codes) overrides it, so links can be shared.
  * It is hidden while the member is offered one active facility or fewer.
  */
 
@@ -118,11 +119,20 @@ export function resolveFacilitySelection(options: {
   return start && options.defaultFacilityId === start.id ? [start.id] : "all";
 }
 
+/** The page's `?facility=`, or null. */
+export function useFacilityParam() {
+  return useSearchParams()?.get("facility") ?? null;
+}
+
 /**
- * The switcher's selection and a setter. Pass a list page's `?facility=` as `param` so a shared
- * link shows what its sender saw; the switcher itself passes none.
+ * The switcher's selection and a setter. The page's `?facility=` wins over what is stored, so a
+ * shared link shows what its sender saw, and the switcher, the sidebar and list pages all follow
+ * it; a value naming nothing the member is offered (an unknown or invisible facility) is ignored.
+ * `param` overrides the URL (tests, and pages that hold the value elsewhere).
  */
 export function useFacilitySelection(param?: string | null) {
+  const urlParam = useFacilityParam();
+  const link = param === undefined ? urlParam : param;
   const { slug, viewer, facilities, defaultFacilityId } = useWorkspace();
   const key = storageKey(viewer.id, slug);
   const raw = useSyncExternalStore(
@@ -132,8 +142,13 @@ export function useFacilitySelection(param?: string | null) {
   );
   const selection = useMemo(
     () =>
-      resolveFacilitySelection({ stored: parseStoredSelection(raw), param, facilities, defaultFacilityId }),
-    [raw, param, facilities, defaultFacilityId],
+      resolveFacilitySelection({
+        stored: parseStoredSelection(raw),
+        param: link,
+        facilities,
+        defaultFacilityId,
+      }),
+    [raw, link, facilities, defaultFacilityId],
   );
   const offered = useMemo(() => offeredFacilities(facilities), [facilities]);
   const setSelection = useCallback(

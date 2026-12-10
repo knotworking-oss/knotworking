@@ -52,7 +52,7 @@ A deactivated member keeps their facility rows, which apply again on reactivatio
 
 The switcher sits in the sidebar under the area switcher. It's hidden unless the member can see two or more active facilities. It offers **All facilities**, each visible facility grouped by region, and **Several…** (a checklist). The choice is remembered per member, workspace and device (local storage), and starts from the member's default facility.
 
-It filters the member's snapshot in the browser: nothing is fetched, so switching is instant and works offline, and it can never show more than the server sent. List pages read and write `?facility=` (one code, several comma-separated, or `all`) so links can be shared; a link naming a facility the reader can't see is ignored.
+It filters the member's snapshot in the browser: nothing is fetched, so switching is instant and works offline, and it can never show more than the server sent. A page's `?facility=` (one code, several comma-separated, or `all`) wins over the remembered choice, and the switcher, the sidebar and list pages all follow it; choosing in the switcher on such a page rewrites the link, so it can be shared. A link naming a facility the reader can't see (or one that doesn't exist) is ignored, and nothing on the page names it.
 
 - **Scoped records** at a facility outside the selection are hidden. Records at a facility the member can't see are never in the snapshot in the first place.
 - **Labels** (teams, see below) filter but never restrict: a team labelled with another facility is hidden by the switcher but stays reachable, and the team you're in always shows.

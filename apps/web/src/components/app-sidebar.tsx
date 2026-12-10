@@ -174,9 +174,8 @@ export function AppSidebar({
               onSetDefault={setDefaultArea}
             />
           </SidebarMenuItem>
-          <SidebarMenuItem>
-            <FacilitySwitcher />
-          </SidebarMenuItem>
+          {/* Its own menu item, so nothing is left in the list while it is hidden. */}
+          <FacilitySwitcher />
         </SidebarMenu>
       </SidebarHeader>
 

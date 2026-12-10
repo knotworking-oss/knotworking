@@ -136,6 +136,10 @@ describe("FacilitySwitcher", () => {
   it("is hidden while the member is offered one active facility", () => {
     const single = mount({ facilities: [LEEDS] });
     expect(switcher()).toBeNull();
+    // No empty list item is left behind: the header holds only the area switcher.
+    const headerItems = () =>
+      document.querySelectorAll('[data-sidebar="header"] [data-sidebar="menu-item"]').length;
+    expect(headerItems()).toBe(1);
     single.unmount();
     // An archived facility doesn't count: it has left the switcher.
     mount({ facilities: [LEEDS, OLD] });
@@ -145,6 +149,7 @@ describe("FacilitySwitcher", () => {
 
   it("filters the team list by label, and remembers the choice on this device", () => {
     const view = mount();
+    expect(switcher()?.closest('[data-sidebar="menu-item"]')).toBeTruthy();
     expect(switcher()?.textContent).toContain("All facilities");
     expect(teamLinks()).toHaveLength(3);
     open();

@@ -24,7 +24,7 @@ import {
   DropdownMenuTrigger,
 } from "@knotworking/ui/components/dropdown-menu";
 import { Label } from "@knotworking/ui/components/label";
-import { SidebarMenuButton } from "@knotworking/ui/components/sidebar";
+import { SidebarMenuButton, SidebarMenuItem } from "@knotworking/ui/components/sidebar";
 import { ChevronsUpDown, MapPin } from "lucide-react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Fragment, useState } from "react";
@@ -39,7 +39,8 @@ const SEVERAL = "several";
  * section 6). It filters what the member's own snapshot shows (scoped lists, team lists, due
  * views) and never asks the server for anything: the server has already left out what they can't
  * see. "All", one facility (grouped by region), or "Several…" (a checklist). Remembered on this
- * device; a page's `?facility=` wins over that, and choosing updates the link too. Hidden with one facility.
+ * device; a page's `?facility=` wins over that, and choosing updates the link too. Hidden with one
+ * facility. It renders its own sidebar menu item, so a hidden switcher leaves no empty `<li>`.
  */
 export function FacilitySwitcher() {
   const { facilityNoun } = useWorkspace();
@@ -70,7 +71,7 @@ export function FacilitySwitcher() {
   };
 
   return (
-    <>
+    <SidebarMenuItem>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
           <SidebarMenuButton
@@ -123,7 +124,7 @@ export function FacilitySwitcher() {
           setSeveral(false);
         }}
       />
-    </>
+    </SidebarMenuItem>
   );
 }
 

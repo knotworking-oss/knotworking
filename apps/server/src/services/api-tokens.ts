@@ -36,6 +36,7 @@ const publicColumns = {
   name: apiTokens.name,
   scope: apiTokens.scope,
   modules: apiTokens.modules,
+  facilities: apiTokens.facilities,
   tokenActions: apiTokens.tokenActions,
   maxOrderValue: apiTokens.maxOrderValue,
   prefix: apiTokens.prefix,
@@ -89,6 +90,7 @@ export async function createApiToken(db: Database, userId: string, input: ApiTok
         name: input.name,
         scope: input.scope,
         modules: input.modules ? [...new Set(input.modules)] : null,
+        facilities: input.facilities ?? null,
         // Least privilege: a new token may use no person-only action until it is given some.
         tokenActions: input.tokenActions ?? [],
         maxOrderValue: input.maxOrderValue ?? null,
@@ -150,8 +152,8 @@ export async function listApiTokens(db: Database, userId: string) {
 }
 
 /**
- * Edits what one of the user's own tokens may do through person-only actions: its allowlist and
- * its order-value cap. Anyone else's (or an unknown or revoked) token is a 404. Sending
+ * Edits what one of the user's own tokens may do through person-only actions (its allowlist and
+ * its order-value cap) and which facilities it may see (`facilities`, null for all the owner's). Anyone else's (or an unknown or revoked) token is a 404. Sending
  * `tokenActions` replaces the list (an old token with no list becomes restricted to it).
  */
 export async function updateApiToken(db: Database, userId: string, id: string, input: ApiTokenUpdateInput) {
@@ -160,6 +162,7 @@ export async function updateApiToken(db: Database, userId: string, id: string, i
     .set({
       ...(input.tokenActions !== undefined ? { tokenActions: input.tokenActions } : {}),
       ...(input.maxOrderValue !== undefined ? { maxOrderValue: input.maxOrderValue } : {}),
+      ...(input.facilities !== undefined ? { facilities: input.facilities } : {}),
     })
     .where(and(eq(apiTokens.id, id), eq(apiTokens.userId, userId), isNull(apiTokens.revokedAt)))
     .returning(publicColumns);
@@ -215,6 +218,8 @@ export interface TokenIdentity {
   scope: ApiTokenScope;
   /** Module allowlist; null = every module the owner can use. Ids this build doesn't know are dropped. */
   modules: ModuleId[] | null;
+  /** Facility allowlist; null = every facility the owner can see. */
+  facilities: string[] | null;
   /** Person-only actions the token may use; null = every action the workspace allows (older tokens). */
   tokenActions: TokenActionId[] | null;
   /** Largest purchase order the token may send; null = no cap. */
@@ -231,6 +236,7 @@ export async function authenticateApiToken(db: Database, plaintext: string): Pro
       id: apiTokens.id,
       scope: apiTokens.scope,
       modules: apiTokens.modules,
+      facilities: apiTokens.facilities,
       tokenActions: apiTokens.tokenActions,
       maxOrderValue: apiTokens.maxOrderValue,
       expiresAt: apiTokens.expiresAt,
@@ -268,6 +274,7 @@ export async function authenticateApiToken(db: Database, plaintext: string): Pro
     tokenId: row.id,
     scope: row.scope,
     modules: row.modules ? row.modules.filter(isModuleId) : null,
+    facilities: row.facilities ?? null,
     tokenActions: row.tokenActions ? row.tokenActions.filter(isTokenActionId) : null,
     maxOrderValue: row.maxOrderValue,
   };

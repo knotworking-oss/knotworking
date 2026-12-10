@@ -1,0 +1,122 @@
+import { facilityCap, type FacilityAccess, type SyncChange } from "@knotworking/core";
+import type { StampedSyncChange } from "@knotworking/db";
+import { isNull, or, sql, type SQL } from "drizzle-orm";
+import type { AnyPgColumn } from "drizzle-orm/pg-core";
+import type { Context } from "hono";
+import { createMiddleware } from "hono/factory";
+import type { WorkspaceEnv } from "../env";
+import { ApiError, notFound } from "../errors";
+import { facilityScopeOfRoute } from "../modules/facility-scope";
+import { workspaceSubPath } from "../modules/routes";
+
+/**
+ * Facility scope on workspace routes (docs/plans/multi-site.md, section 5). `workspaceAccess`
+ * resolves `c.var.facilities` once per request; these helpers turn it into SQL filters and checks.
+ *
+ * - Lists of a scoped table add `facilityFilter`.
+ * - Gets resolve the record's facility (its column, or its anchor's) and call `assertFacility`.
+ * - Writes call `assertFacility(c, id, "write")` for **every** facility they read or change.
+ * - Trace, recall, impact and workspace-wide exports use `requireAllFacilities`.
+ */
+
+const uuidArray = (ids: Iterable<string>) => sql`${`{${[...ids].join(",")}}`}::uuid[]`;
+
+/**
+ * A predicate limiting `column` to the visible facilities, or `undefined` for all-facilities
+ * access (no filter at all). `required` columns keep only the visible facilities; `optional`
+ * ones also keep group records (null).
+ */
+export function facilityPredicate(
+  access: FacilityAccess,
+  column: AnyPgColumn | SQL,
+  cls: "required" | "optional" = "required",
+): SQL | undefined {
+  if (access.all) return undefined;
+  const nullable = cls === "optional" ? isNull(column) : undefined;
+  if (access.ids.size === 0) return nullable ?? sql`false`;
+  const inScope = sql`${column} = any(${uuidArray(access.ids)})`;
+  return nullable ? or(nullable, inScope) : inScope;
+}
+
+/** `facilityPredicate` for the caller of a workspace route. */
+export const facilityFilter = (
+  c: Context<WorkspaceEnv>,
+  column: AnyPgColumn | SQL,
+  cls: "required" | "optional" = "required",
+) => facilityPredicate(c.var.facilities, column, cls);
+
+/**
+ * Throws unless the caller may use `facilityId` at `needed`: `404 not_found` when the facility
+ * isn't visible (records at other sites don't reveal they exist, as for other workspaces), and
+ * `403 facility_read_only` when the caller's cap there is `read` and `needed` is `write`. A null
+ * facility (a group record or an unscoped one) passes: module access decides.
+ */
+export function assertFacilityAccess(
+  access: FacilityAccess,
+  facilityId: string | null | undefined,
+  needed: "read" | "write" = "read",
+  what = "Record",
+) {
+  if (facilityId == null) return;
+  const cap = facilityCap(access, facilityId);
+  if (cap === null) throw notFound(what);
+  if (needed === "write" && cap === "read") {
+    throw new ApiError(403, "facility_read_only", "You have read-only access at this facility");
+  }
+}
+
+/** `assertFacilityAccess` for the caller of a workspace route. */
+export const assertFacility = (
+  c: Context<WorkspaceEnv>,
+  facilityId: string | null | undefined,
+  needed: "read" | "write" = "read",
+  what = "Record",
+) => assertFacilityAccess(c.var.facilities, facilityId, needed, what);
+
+/**
+ * For routes that need every facility (trace, recall, impact, workspace-wide exports, payroll): a
+ * member restricted to some facilities gets `403 facility_scope_required`. A 403 rather than a 404
+ * because the route exists and the reason is useful.
+ */
+export const requireAllFacilities = createMiddleware<WorkspaceEnv>(async (c, next) => {
+  if (!c.var.facilities.all) {
+    throw new ApiError(
+      403,
+      "facility_scope_required",
+      "This needs access to every facility in the workspace",
+    );
+  }
+  await next();
+});
+
+/**
+ * Drops sync-log changes stamped with a facility the viewer can't see, after module filtering.
+ * Unstamped changes (null) pass. The stamp itself is server-side only and never sent. The page's
+ * cursor is untouched: the viewer still advances past what they may not see.
+ */
+export function filterChangesByFacility(
+  access: FacilityAccess,
+  changes: readonly StampedSyncChange[],
+): SyncChange[] {
+  const out: SyncChange[] = [];
+  for (const { facilityId, ...change } of changes) {
+    if (facilityId === null || access.all || access.ids.has(facilityId)) out.push(change);
+  }
+  return out;
+}
+
+/**
+ * After `moduleGuard`: refuses routes classified `all_facilities` (`modules/facility-scope.ts`) to
+ * callers restricted to some facilities, so a route can't forget `requireAllFacilities`.
+ */
+export const facilityGuard = createMiddleware<WorkspaceEnv>(async (c, next) => {
+  const sub = workspaceSubPath(c.req.path);
+  if (sub !== null && !c.var.facilities.all && facilityScopeOfRoute(c.req.method, sub) === "all_facilities") {
+    throw new ApiError(
+      403,
+      "facility_scope_required",
+      "This needs access to every facility in the workspace",
+    );
+  }
+  await next();
+});

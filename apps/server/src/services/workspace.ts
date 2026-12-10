@@ -19,7 +19,9 @@ import {
   type Executor,
 } from "@knotworking/db";
 import {
+  ALL_FACILITIES,
   hasModuleLevel,
+  type FacilityAccess,
   type ModuleAccessMap,
   type ModuleId,
   effectiveCurrency,
@@ -36,6 +38,7 @@ import { and, asc, eq, isNull, or, sql } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { ApiError } from "../errors";
 import { cycleBootstrap } from "./cycles";
+import { listVisibleFacilities } from "./facilities";
 import { listDocuments } from "./documents";
 import { listInitiatives } from "./roadmap";
 import { listProjectMilestones } from "./project-milestones";
@@ -81,7 +84,14 @@ export async function listMyWorkspaces(db: Database, userId: string) {
 export async function bootstrap(
   db: Executor,
   workspaceId: string,
-  options: { hideEmails?: boolean; modules?: ModuleAccessMap; recentTasks?: boolean; userId?: string } = {},
+  options: {
+    hideEmails?: boolean;
+    modules?: ModuleAccessMap;
+    /** The viewer's facility scope; without it every facility is included (internal callers, tests). */
+    facilities?: FacilityAccess;
+    recentTasks?: boolean;
+    userId?: string;
+  } = {},
 ) {
   // Modules the viewer can't read (or that are switched off) contribute empty lists, so the
   // response keeps one shape. Without `modules` everything is included (internal callers, tests).
@@ -129,6 +139,7 @@ export async function bootstrap(
     sectionRows,
     initiativeRows,
     cycleRows,
+    facilityRows,
   ] = await Promise.all([
     db
       .select({
@@ -197,6 +208,7 @@ export async function bootstrap(
     can("tasks") ? listProjectSections(db, workspaceId) : none,
     can("roadmap") ? listInitiatives(db, workspaceId) : none,
     can("tasks") && can("cycles") ? cycleBootstrap(db, workspaceId) : { cycles: [], cycleSettings: [] },
+    listVisibleFacilities(db, workspaceId, options.facilities ?? ALL_FACILITIES),
   ]);
 
   const labelMap = new Map<string, string[]>();
@@ -239,6 +251,8 @@ export async function bootstrap(
     meetingAttendees: options.hideEmails ? attendeeRows.map((a) => ({ ...a, email: "" })) : attendeeRows,
     /** Logged time and running timers on live tasks (`minutes` is null while a timer runs). */
     timeEntries: timeEntryRows,
+    /** The facilities the viewer can see (archived ones included), each with the viewer's `cap`. */
+    facilities: facilityRows,
   };
 }
 

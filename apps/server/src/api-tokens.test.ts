@@ -84,6 +84,8 @@ describe("personal API tokens", () => {
         { name: "ok", scope: "read", expiresInDays: 0 },
         { name: "ok", scope: "read", expiresInDays: 366 },
         { name: "ok", scope: "read", expiresInDays: 1.5 },
+        { name: "ok", scope: "read", facilities: ["not-a-facility"] },
+        { name: "ok", scope: "read", facilities: "all" },
       ]) {
         const res = await ctx.req("/v1/me/api-tokens", { method: "POST", cookie: ada, json });
         expect(res.status).toBe(400);
@@ -162,6 +164,27 @@ describe("personal API tokens", () => {
       });
       expect(res.status).toBe(403);
       expect((await res.json()).error.code).toBe("token_read_only");
+    });
+  });
+
+  describe("facility allowlist", () => {
+    it("starts unrestricted, and a session can narrow or clear it but a token can't", async () => {
+      const { token, apiToken } = await mint(ada, { name: "Till", scope: "write" });
+      expect(apiToken.facilities).toBeNull();
+      const boot = await (await ctx.req(`${WS}/bootstrap`, { cookie: ada })).json();
+      const main = boot.workspace.primaryFacilityId;
+      const patch = (cookie: string | undefined, json: unknown, headers?: Record<string, string>) =>
+        ctx.req(`/v1/me/api-tokens/${apiToken.id}`, { method: "PATCH", cookie, json, headers });
+      expect((await patch(undefined, { facilities: [main] }, bearer(token))).status).toBe(403);
+      const narrowed = await patch(ada, { facilities: [main] });
+      expect((await narrowed.json()).apiToken.facilities).toEqual([main]);
+      const list = await (await ctx.req("/v1/me/api-tokens", { cookie: ada })).json();
+      expect(list.apiTokens.find((t: { id: string }) => t.id === apiToken.id).facilities).toEqual([main]);
+      // Narrowed away from every facility: the register is empty, everything else is as before.
+      await patch(ada, { facilities: [] });
+      const register = await (await get(`${WS}/facilities`, token)).json();
+      expect(register.facilities).toEqual([]);
+      expect((await get(`${WS}/bootstrap`, token)).status).toBe(200);
     });
   });
 

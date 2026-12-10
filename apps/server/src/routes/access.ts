@@ -1,6 +1,7 @@
 import {
   invitationAcceptSchema,
   invitationCreateSchema,
+  memberFacilityAccessUpdateSchema,
   memberProfileSchema,
   memberRoleSchema,
   moduleAccessUpdateSchema,
@@ -28,6 +29,11 @@ import {
   setMemberProfile,
 } from "../services/members";
 import { listModuleAccess, setModuleAccess } from "../services/module-access";
+import {
+  getMemberFacilityAccess,
+  listMemberFacilityAccess,
+  setMemberFacilityAccess,
+} from "../services/facility-access";
 import { needsSetup, runSetup } from "../services/setup";
 import { validate } from "../validate";
 
@@ -162,6 +168,29 @@ export const accessRoutes = new Hono<WorkspaceEnv>()
           c.var.activeModules,
           c.req.valid("param"),
           c.req.valid("json").level,
+        ),
+      ),
+  )
+  // ── Facility access: which facilities each member sees, with a cap each (admins; never API tokens) ──
+  .get("/members/facility-access", requireAdmin, async (c) =>
+    c.json(await listMemberFacilityAccess(c.var.db, c.var.workspace.id)),
+  )
+  .get("/members/:userId/facility-access", requireAdmin, validate("param", userParam), async (c) =>
+    c.json(await getMemberFacilityAccess(c.var.db, c.var.workspace.id, c.req.valid("param").userId)),
+  )
+  .put(
+    "/members/:userId/facility-access",
+    requireAdmin,
+    validate("param", userParam),
+    validate("json", memberFacilityAccessUpdateSchema),
+    async (c) =>
+      c.json(
+        await setMemberFacilityAccess(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("param").userId,
+          c.req.valid("json"),
         ),
       ),
   )

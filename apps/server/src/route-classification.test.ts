@@ -1,8 +1,19 @@
-import { personOnlyActions, tokenActionIds, tokenActions, type TokenActionId } from "@knotworking/core";
+import {
+  facilityScopedEntities,
+  personOnlyActions,
+  tokenActionIds,
+  tokenActions,
+  type TokenActionId,
+} from "@knotworking/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { forbidTokens } from "./middleware/auth";
 import { tokenActionOfHandler } from "./middleware/token-actions";
 import { moduleOfRoute, workspaceSubPath } from "./modules/routes";
+import {
+  FACILITY_ROUTE_RULES,
+  facilityScopeOfRoute,
+  unclassifiedFacilityRoutes,
+} from "./modules/facility-scope";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
 type Classification =
@@ -731,14 +742,16 @@ const ROUTES: Record<string, Classification> = {
   "POST /v1/workspaces/:slug/stock/stocktakes": "token-action",
   "POST /v1/workspaces/:slug/stock/movements/:id/reverse": "token-forbidden",
   // Facility report grants apply only to these session-only views.
-  "GET /v1/workspaces/:slug/facilities": "token-forbidden",
+  // The facility register is a platform concept every member (and token) reads within its scope;
+  // changing it, the assignments and the facility reports stay with people.
+  "GET /v1/workspaces/:slug/facilities": "token-ok",
+  "GET /v1/workspaces/:slug/facilities/:id": "token-ok",
   "POST /v1/workspaces/:slug/facilities": "token-forbidden",
+  "PATCH /v1/workspaces/:slug/facilities/settings": "token-forbidden",
   "PATCH /v1/workspaces/:slug/facilities/:id": "token-forbidden",
   "GET /v1/workspaces/:slug/facilities/assignments": "token-forbidden",
   "PUT /v1/workspaces/:slug/facilities/assignments/stock/:id": "token-forbidden",
   "PUT /v1/workspaces/:slug/facilities/assignments/production/:id": "token-forbidden",
-  "GET /v1/workspaces/:slug/facilities/:id/access": "token-forbidden",
-  "PUT /v1/workspaces/:slug/facilities/:id/access/:userId": "token-forbidden",
   "GET /v1/workspaces/:slug/facilities/:scope/stock": "token-forbidden",
   "GET /v1/workspaces/:slug/facilities/:scope/production": "token-forbidden",
 
@@ -1312,6 +1325,9 @@ const ROUTES: Record<string, Classification> = {
   // Module access administration (`requireAdmin`).
   "GET /v1/workspaces/:slug/members/module-access": "token-forbidden",
   "PUT /v1/workspaces/:slug/members/:userId/module-access/:moduleId": "token-forbidden",
+  "GET /v1/workspaces/:slug/members/facility-access": "token-forbidden",
+  "GET /v1/workspaces/:slug/members/:userId/facility-access": "token-forbidden",
+  "PUT /v1/workspaces/:slug/members/:userId/facility-access": "token-forbidden",
   "GET /v1/workspaces/:slug/invitations": "token-forbidden",
   "POST /v1/workspaces/:slug/invitations": "token-forbidden",
   "DELETE /v1/workspaces/:slug/invitations/:id": "token-forbidden",
@@ -1901,6 +1917,32 @@ describe("route classification for personal API tokens", () => {
       personOnlyActions.map((a) => a.label).filter((label) => !usedLabels.has(label)),
       "personOnlyActions no forbidTokens route uses",
     ).toEqual([]);
+  });
+
+  it("classifies facility scope for every route of a facility-scoped module and every facility route", () => {
+    const scopedModules = new Set<string>(facilityScopedEntities().map((e) => e.module));
+    const missing = unclassifiedFacilityRoutes(registered, scopedModules, moduleOfRoute);
+    expect(
+      missing,
+      `Route(s) without a facility scope class in modules/facility-scope.ts:\n  ${missing.join("\n  ")}\n` +
+        `Classify each as "scoped", "unscoped" or "all_facilities".`,
+    ).toEqual([]);
+    // The check bites: were Stock to declare scoped entities, its routes would all need a class.
+    expect(unclassifiedFacilityRoutes(registered, new Set(["stock"]), moduleOfRoute)).toContain(
+      "GET /v1/workspaces/:slug/stock/locations",
+    );
+    // Every rule still matches a registered route.
+    for (const [method, pattern] of FACILITY_ROUTE_RULES) {
+      const used = registered.some((key) => {
+        const [m, path] = key.split(" ");
+        const sub = workspaceSubPath(path!);
+        return sub !== null && (method === "*" || method === m) && pattern.test(sub);
+      });
+      expect(used, `facility scope rule ${method} ${pattern} matches no route`).toBe(true);
+    }
+    expect(facilityScopeOfRoute("PUT", "/facilities/assignments/stock/x")).toBe("all_facilities");
+    expect(facilityScopeOfRoute("GET", "/facilities")).toBe("scoped");
+    expect(facilityScopeOfRoute("GET", "/tasks")).toBeUndefined();
   });
 
   it("serves kiosk routes to a paired kiosk only: no credential, sessions and personal tokens are refused", async () => {

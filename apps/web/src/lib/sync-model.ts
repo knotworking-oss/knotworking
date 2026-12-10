@@ -55,6 +55,9 @@ export const refetchOn: ReadonlySet<string> = new Set<SyncEntityType>([
   "workspace_member",
   // Someone's module access changed: what the viewer may see can differ, so start from a fresh snapshot.
   "module_access",
+  // Facility scope changed (someone's facilities, or a facility archived): the same.
+  "facility_access",
+  "facility_scope",
 ]);
 
 export function seedTables(boot: Bootstrap): SyncTables {

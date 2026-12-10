@@ -11,6 +11,7 @@ import {
   summarizeModules,
 } from "./modules";
 import { syncEntityTypes } from "./sync";
+import { facilityScopeManifestProblems, facilityScopeOf } from "./facilities";
 
 describe("module manifest", () => {
   it("only depends on modules declared earlier (so manifest order resolves dependencies)", () => {
@@ -48,6 +49,12 @@ describe("module manifest", () => {
     expect(modules.purchasing.dependsOn).toEqual(["items"]);
     expect(modules.purchasing.enhancedBy).toEqual(expect.arrayContaining(["stock", "production"]));
     expect(parseActiveModules("items,purchasing")).toEqual(["items", "purchasing"]);
+  });
+
+  it("gives every entity a facility scope class, and classifies a module's entities completely", () => {
+    expect(facilityScopeManifestProblems(moduleList)).toEqual([]);
+    for (const entity of syncEntityTypes)
+      expect(facilityScopeOf(entity), entity).toMatch(/^(required|optional|never|label|derived:)/);
   });
 
   it("gives every sync entity at most one owner, and only known entity types", () => {

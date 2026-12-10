@@ -6,6 +6,7 @@ import { createMiddleware } from "hono/factory";
 import type { WorkspaceEnv } from "../env";
 import { notFound } from "../errors";
 import { memberModuleLevels } from "../services/module-access";
+import { loadFacilityAccess } from "../services/facility-access";
 import { sessionNeedsTwoFactor, twoFactorRequired } from "../services/two-factor";
 import { withTimeZoneScope } from "../services/time-zone";
 import { withAutomationScope } from "../services/automation-events";
@@ -29,6 +30,7 @@ export async function withWorkspaceAccess(c: Context<WorkspaceEnv>, slug: string
       enabledModules: workspaces.enabledModules,
       requireTwoFactor: workspaces.requireTwoFactor,
       role: workspaceMembers.role,
+      facilityScope: workspaceMembers.facilityScope,
     })
     .from(workspaces)
     .innerJoin(workspaceMembers, eq(workspaceMembers.workspaceId, workspaces.id))
@@ -42,7 +44,7 @@ export async function withWorkspaceAccess(c: Context<WorkspaceEnv>, slug: string
     );
   // 404 (not 403) so workspace slugs can't be probed.
   if (!membership) throw notFound("Workspace");
-  const { enabledModules, requireTwoFactor, ...row } = membership;
+  const { enabledModules, requireTwoFactor, facilityScope, ...row } = membership;
   // The workspace requires two-factor sign-in: a password account without it must set it up first
   // (account settings are outside any workspace). API tokens and OAuth-only accounts pass.
   if (requireTwoFactor && (await sessionNeedsTwoFactor(c.var.db, c.var.credential, c.var.user.id))) {
@@ -57,9 +59,17 @@ export async function withWorkspaceAccess(c: Context<WorkspaceEnv>, slug: string
     activeModules,
     c.var.credential.kind === "token" ? c.var.credential.modules : null,
   );
+  // One more indexed SELECT for a member restricted to some facilities; none for everyone else.
+  const facilities = await loadFacilityAccess(
+    c.var.db,
+    row.id,
+    { userId: c.var.user.id, role: row.role, scope: facilityScope },
+    c.var.credential.kind === "token" ? c.var.credential.facilities : null,
+  );
   // A stored zone the schema refuses (old free-text attendance values) falls back to the default.
   const { timeZone } = effectiveTimeZone(row.timeZone);
   c.set("activeModules", activeModules);
+  c.set("facilities", facilities);
   c.set("workspace", {
     ...row,
     timeZone,

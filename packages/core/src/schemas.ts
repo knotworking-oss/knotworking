@@ -26,6 +26,7 @@ import { financialYearStartMonthSchema } from "./financial-year";
 import { MAX_TOKEN_ORDER_VALUE, tokenActionIds } from "./token-actions";
 import { taskFilterJsonSchema, taskGroupFields, taskOrderings } from "./task-filter";
 import { closedTaskWindowDaysSchema, teamFeaturesSchema } from "./planner-settings";
+import { apiTokenFacilitiesSchema } from "./facilities";
 
 /**
  * Input validation shared by the API server and every client. Clients validate
@@ -443,6 +444,11 @@ export const apiTokenCreateSchema = z.object({
    * added later. A list restricts it to those (plus the platform routes every token has).
    */
   modules: z.array(z.enum(moduleIds)).max(moduleIds.length).nullable().optional(),
+  /**
+   * Facilities the token may see (`facilities.ts`). Omitted or `null`: every facility its owner can
+   * see. A list can only take facilities away from the owner's scope.
+   */
+  facilities: apiTokenFacilitiesSchema.optional(),
   ...apiTokenActionFields,
 });
 export type ApiTokenCreateInput = z.infer<typeof apiTokenCreateSchema>;
@@ -453,10 +459,13 @@ export type ApiTokenCreateInput = z.infer<typeof apiTokenCreateSchema>;
  * field is optional, but a PATCH must send at least one.
  */
 export const apiTokenUpdateSchema = z
-  .object(apiTokenActionFields)
-  .refine((v) => v.tokenActions !== undefined || v.maxOrderValue !== undefined, {
-    message: "Send tokenActions or maxOrderValue",
-  });
+  .object({ ...apiTokenActionFields, facilities: apiTokenFacilitiesSchema.optional() })
+  .refine(
+    (v) => v.tokenActions !== undefined || v.maxOrderValue !== undefined || v.facilities !== undefined,
+    {
+      message: "Send tokenActions, maxOrderValue or facilities",
+    },
+  );
 export type ApiTokenUpdateInput = z.infer<typeof apiTokenUpdateSchema>;
 
 export const memberRoleSchema = z.object({

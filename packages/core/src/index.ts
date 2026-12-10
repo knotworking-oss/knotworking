@@ -6,6 +6,7 @@ export * from "./attachments";
 export * from "./schemas";
 export * from "./sync";
 export * from "./modules";
+export * from "./facilities";
 export * from "./project-templates";
 export * from "./project-milestones";
 export * from "./project-sections";

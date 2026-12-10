@@ -26,6 +26,8 @@ import { recruitmentViewer } from "../services/recruitment";
 import { search } from "../services/search";
 import { isApiTokenValid } from "../services/api-tokens";
 import { memberModuleLevels } from "../services/module-access";
+import { loadFacilityAccess } from "../services/facility-access";
+import { filterChangesByFacility } from "../middleware/facilities";
 import {
   bootstrap,
   getWorkspaceSettings,
@@ -68,6 +70,17 @@ async function replicaAccess(db: Executor, c: Context<WorkspaceEnv>) {
   );
 }
 
+/** Facility scope, read in the same snapshot as the cursor and data it filters (like module scope). */
+function replicaFacilities(db: Executor, c: Context<WorkspaceEnv>) {
+  const { workspace, user, credential } = c.var;
+  return loadFacilityAccess(
+    db,
+    workspace.id,
+    { userId: user.id, role: workspace.role },
+    credential.kind === "token" ? credential.facilities : null,
+  );
+}
+
 /**
  * Guests (outside collaborators) don't get the team's email addresses or its org chart (titles,
  * departments, reporting lines): the same rule as the bootstrap and the members list.
@@ -93,9 +106,11 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
     const viewer = { role: c.var.workspace.role, userId: c.var.user.id };
     const payload = await c.var.db.transaction(async (tx) => {
       const modules = await replicaAccess(tx, c);
+      const facilities = await replicaFacilities(tx, c);
       const snapshot = await bootstrap(tx, c.var.workspace.id, {
         hideEmails: viewer.role === "guest",
         modules,
+        facilities,
         userId: viewer.userId,
         recentTasks: c.req.valid("query")?.taskWindow === "recent",
       });
@@ -111,11 +126,21 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
     const { after, limit } = c.req.valid("query");
     const payload = await c.var.db.transaction(async (tx) => {
       const modules = await replicaAccess(tx, c);
+      const facilities = await replicaFacilities(tx, c);
       const viewer = { role: c.var.workspace.role, userId: c.var.user.id, modules };
-      const page = await getChangesAfter(tx, c.var.workspace.id, BigInt(after), limit);
-      page.changes = redactChanges(viewer, filterChangesByModule(modules, page.changes));
-      if (viewer.role === "guest") page.changes = page.changes.map(hideEmails);
-      return page;
+      const { changes: stamped, ...page } = await getChangesAfter(
+        tx,
+        c.var.workspace.id,
+        BigInt(after),
+        limit,
+      );
+      // Facility first: it drops the stamp, which never leaves the server.
+      let changes = redactChanges(
+        viewer,
+        filterChangesByModule(modules, filterChangesByFacility(facilities, stamped)),
+      );
+      if (viewer.role === "guest") changes = changes.map(hideEmails);
+      return { changes, ...page };
     }, replicaRead);
     return c.json(payload);
   })

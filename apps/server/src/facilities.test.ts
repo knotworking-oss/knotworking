@@ -33,7 +33,12 @@ describe("facility reports", () => {
   };
   const assign = (kind: string, id: string, facilityId: string | null, cookie = owner) =>
     req("PUT", `${root}/assignments/${kind}/${id}`, { facilityId }, cookie);
-  const grant = (allowed: boolean) => req("PUT", `${root}/${north}/access/${memberId}`, { allowed });
+  // Report grants became the member's facility scope (docs/plans/multi-site.md, section 7).
+  const restrict = (facilities: string[]) =>
+    req("PUT", `/members/${memberId}/facility-access`, {
+      scope: "selected",
+      facilities: facilities.map((facilityId) => ({ facilityId })),
+    });
   const access = (module: string, level: string | null) =>
     req("PUT", `/members/${memberId}/module-access/${module}`, { level });
   const stock = (site: string) => `${root}/${site}/stock`;
@@ -49,7 +54,12 @@ describe("facility reports", () => {
       (m: { email: string }) => m.email === "marcus@knotworking.dev",
     ).userId;
 
-    expect((await ok(req("GET", root))).facilities).toEqual([]);
+    // Every workspace has a primary facility from the start (MAIN, named after the workspace).
+    const register = await ok(req("GET", root));
+    expect(register.facilities).toEqual([
+      expect.objectContaining({ code: "MAIN", status: "active", cap: "full" }),
+    ]);
+    expect(register.primaryFacilityId).toBe(register.facilities[0].id);
     const [other] = await ctx.handle.db
       .insert(workspaces)
       .values({ slug: "other", name: "Other" })
@@ -130,6 +140,9 @@ describe("facility reports", () => {
     south = (await ok(req("POST", root, { code: "south", name: "South" }), 201)).id;
     expect((await ok(req("GET", stock("all")))).rows).toEqual([]);
     expect((await ok(req("GET", plan("all")))).rows).toEqual([]);
+    for (const site of [north, south]) {
+      expect((await ok(req("GET", `${root}/${site}`))).status).toBe("active");
+    }
     await ok(assign("stock", northStore!, north));
     await ok(assign("stock", southStore!, south));
     await ok(assign("stock", northChiller!, north));
@@ -172,21 +185,32 @@ describe("facility reports", () => {
     expect((await req("GET", `${root}/all/production?from=${day}&to=2026-04-02`)).status).toBe(400);
   });
 
-  it("requires both a current facility grant and module access and refuses consolidation to ordinary members", async () => {
+  it("follows the member's facility scope and module access, and consolidates only visible facilities", async () => {
+    // Members start with every facility, so they see every report (they could already read the data).
+    const everything = await ok(req("GET", root, undefined, member));
+    expect(everything.facilities).toHaveLength(3);
+    expect(everything.allFacilities).toBe(true);
+    expect((await ok(req("GET", stock("all"), undefined, member))).rows).toHaveLength(2);
+    await ok(restrict([]));
     expect((await ok(req("GET", root, undefined, member))).facilities).toEqual([]);
     expect((await req("GET", stock(north), undefined, member)).status).toBe(404);
-    await ok(grant(true));
+    expect((await ok(req("GET", stock("all"), undefined, member))).rows).toEqual([]);
+    await ok(restrict([north]));
     const visible = await req("GET", root, undefined, member);
     expect(visible.headers.get("cache-control")).toBe("private, no-store");
     expect((await visible.json()).facilities.map(({ id }: { id: string }) => id)).toEqual([north]);
-    for (const id of [south, "all", newId(), foreignSite]) {
+    for (const id of [south, newId(), foreignSite]) {
       expect((await req("GET", stock(id), undefined, member)).status).toBe(404);
+      expect((await req("GET", `${root}/${id}`, undefined, member)).status).toBe(404);
     }
     expect((await ok(req("GET", stock(north), undefined, member))).rows).toHaveLength(1);
+    expect((await ok(req("GET", stock("all"), undefined, member))).rows).toEqual([
+      expect.objectContaining({ facility: expect.objectContaining({ id: north }) }),
+    ]);
     expect((await ok(req("GET", plan(north), undefined, member))).rows).toHaveLength(1);
     await ok(access("production", null));
     expect((await req("GET", plan(north), undefined, member)).status).toBe(403);
-    await ok(grant(false));
+    await ok(restrict([]));
     expect((await req("GET", stock(north), undefined, member)).status).toBe(404);
   });
 
@@ -212,13 +236,9 @@ describe("facility reports", () => {
     const assistant = await createAssistantToken(ctx.handle.db, memberId, "write");
     for (const credential of [token, assistant.token]) {
       const headers = { authorization: `Bearer ${credential}`, origin: "" };
-      for (const path of [
-        root,
-        stock(north),
-        plan("all"),
-        `${root}/assignments`,
-        `${root}/${north}/access`,
-      ]) {
+      // Tokens read the register within their owner's scope; reports and assignments stay with people.
+      expect((await ctx.req(ws + root, { headers })).status).toBe(200);
+      for (const path of [stock(north), plan("all"), `${root}/assignments`]) {
         expect((await ctx.req(ws + path, { headers })).status).toBe(403);
       }
       expect(
@@ -232,9 +252,14 @@ describe("facility reports", () => {
       ).toBe(403);
     }
 
+    // Facilities are in the sync log now (stamped with themselves), assignments still aren't.
     const sync = await ok(req("GET", "/sync?after=0"));
-    expect(JSON.stringify(sync)).not.toContain(north);
-    expect(JSON.stringify(sync)).not.toContain(south);
+    expect(
+      sync.changes
+        .filter((c: { entity: string }) => c.entity === "facility")
+        .map((c: { entityId: string }) => c.entityId),
+    ).toEqual(expect.arrayContaining([north, south]));
+    expect(JSON.stringify(sync)).not.toContain(`"facilityId"`);
   });
 
   it("reflects a workspace transfer and then excludes a cleared assignment", async () => {

@@ -21,6 +21,17 @@ const columnsBefore0007 = {
   updatedAt: workspaces.updatedAt,
   deletedAt: workspaces.deletedAt,
 };
+// sync_changes as it was before 0163 added facility_id.
+const changeColumnsBefore0163 = {
+  id: syncChanges.id,
+  workspaceId: syncChanges.workspaceId,
+  entity: syncChanges.entity,
+  entityId: syncChanges.entityId,
+  action: syncChanges.action,
+  data: syncChanges.data,
+  actorId: syncChanges.actorId,
+  createdAt: syncChanges.createdAt,
+};
 
 /** Applies every migration before 0007 (in journal order), so rows can be seeded under the old rules. */
 const dbBefore0007 = () => createDbBeforeMigration(FILE.replace(".sql", ""));
@@ -114,7 +125,7 @@ describe(`migration ${FILE}`, () => {
       for (const { slug } of all) expect(RESERVED_WORKSPACE_SLUGS).not.toContain(slug);
 
       // Live renamed workspaces get a `workspace` upsert; untouched and soft-deleted ones do not.
-      const logged = await db.select().from(syncChanges);
+      const logged = await db.select(changeColumnsBefore0163).from(syncChanges);
       expect(logged.map((l) => l.entityId).sort()).toEqual([api, mcp, mixed, taken].sort());
       const apiChange = logged.find((l) => l.entityId === api)!;
       expect(apiChange).toMatchObject({ workspaceId: api, entity: "workspace", action: "upsert" });
@@ -143,7 +154,7 @@ describe(`migration ${FILE}`, () => {
       expect((await handle.db.select(columnsBefore0007).from(workspaces)).map((w) => w.slug)).toEqual([
         "acme",
       ]);
-      expect(await handle.db.select().from(syncChanges)).toEqual([]);
+      expect(await handle.db.select(changeColumnsBefore0163).from(syncChanges)).toEqual([]);
     } finally {
       await handle.close();
     }

@@ -1,5 +1,6 @@
 import type {
   ApiTokenScope,
+  FacilityAccess,
   ModuleAccessMap,
   ModuleId,
   TokenActionId,
@@ -38,6 +39,8 @@ export type Credential =
       scope: ApiTokenScope;
       tokenId: string;
       modules: ModuleId[] | null;
+      /** Facility allowlist (any workspace's ids); `null` or absent: every facility the owner can see. */
+      facilities?: string[] | null;
       /**
        * The person-only actions the token may use when the workspace allows them; `null` or absent:
        * every action the workspace allows (tokens made before allowlists existed).
@@ -114,5 +117,11 @@ export interface AppEnv {
 export interface WorkspaceEnv {
   Variables: AppEnv["Variables"] & {
     workspace: CurrentWorkspace;
+    /**
+     * The facilities the caller can see, with a cap each (`resolveFacilityAccess` in core): `all` for
+     * owners, admins and all-facilities members, narrowed by an API token's allowlist. Helpers in
+     * middleware/facilities.ts turn it into filters and checks.
+     */
+    facilities: FacilityAccess;
   };
 }

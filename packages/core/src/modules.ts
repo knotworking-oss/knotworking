@@ -1,4 +1,5 @@
 import type { WorkspaceRole } from "./enums";
+import type { FacilityScopeClass } from "./facilities";
 import type { SyncEntityType } from "./sync";
 
 /**
@@ -115,6 +116,13 @@ export interface ModuleDefinition {
   defaultActive: boolean;
   /** Sync-log entity types this module owns. Entities of no module belong to the platform. */
   syncEntities: readonly SyncEntityType[];
+  /**
+   * How each entity relates to facilities (`facilities.ts`, docs/plans/multi-site.md section 4):
+   * `required`, `optional`, `derived:<anchor>`, `never` or `label`. A module that adopts facility
+   * scope classifies every one of its `syncEntities` here (`modules.test.ts`); absent means it
+   * hasn't, and all its entities are `never`. The facility leak suite is generated from it.
+   */
+  facilityScope?: Readonly<Partial<Record<SyncEntityType, FacilityScopeClass>>>;
 }
 
 export const modules: Record<ModuleId, ModuleDefinition> = {

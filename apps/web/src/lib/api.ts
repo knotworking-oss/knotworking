@@ -1930,8 +1930,8 @@ export const getFacilities = cache((slug: string) =>
 );
 export const getFacilityAssignments = (slug: string) =>
   load((api) => unwrap(ws(api).facilities.assignments.$get({ param: { slug } })));
-export const getFacilityAccess = (slug: string, id: string) =>
-  load((api) => unwrap(ws(api).facilities[":id"].access.$get({ param: { slug, id } })));
+export const getMemberFacilityAccess = (slug: string) =>
+  load((api) => unwrap(ws(api).members["facility-access"].$get({ param: { slug } })));
 export const getFacilityStock = (slug: string, scope: string, offset?: string) =>
   load((api) =>
     unwrap(ws(api).facilities[":scope"].stock.$get({ param: { slug, scope }, query: { offset } })),

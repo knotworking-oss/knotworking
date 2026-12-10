@@ -61,6 +61,23 @@ export const syncEntityTypes = [
   /** A member's level in one module (`member_module_access`). Clients refetch when their own changes. */
   "module_access",
   /**
+   * A facility of the workspace (`facilities`): its attributes. Stamped with its own id, so members
+   * who can't see it never receive it.
+   */
+  "facility",
+  /**
+   * A member's facility scope changed (`workspace_members.facility_scope`, `member_facility_access`):
+   * `{ userId, scope }`. Clients refetch the bootstrap when it is their own.
+   */
+  "facility_access",
+  /**
+   * Facility scope moved under the viewers (a facility archived or restored, an anchor reassigned):
+   * `{ facilityId, reason }`. Stamped with the facility it is about, so only that facility's viewers
+   * receive it (an anchor move records one per side); they refetch the bootstrap. The sync log
+   * isn't rewritten.
+   */
+  "facility_scope",
+  /**
    * An API access toggle switched on or off for the workspace (`workspace_token_actions`): always an
    * upsert carrying `{ id, action, module, enabled, enabledBy, enabledAt }`, with `enabledBy` the
    * person's name as `GET …/token-actions` gives it. Clients (and the MCP tool list) may refetch that.

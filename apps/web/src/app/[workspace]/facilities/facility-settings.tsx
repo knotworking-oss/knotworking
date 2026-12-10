@@ -5,11 +5,12 @@ import { Input } from "@knotworking/ui/components/input";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
-import type { getFacilities, getFacilityAssignments, getMembers } from "@/lib/api";
+import type { getFacilities, getFacilityAssignments, getMemberFacilityAccess, getMembers } from "@/lib/api";
 
 type Facility = Awaited<ReturnType<typeof getFacilities>>["facilities"][number];
 type Member = Awaited<ReturnType<typeof getMembers>>["members"][number];
 type Assignments = Awaited<ReturnType<typeof getFacilityAssignments>>;
+type Access = Awaited<ReturnType<typeof getMemberFacilityAccess>>["members"][number];
 
 const selectClass = "max-w-full rounded-md border bg-background px-2 py-1 text-sm";
 
@@ -19,19 +20,46 @@ export function FacilitySettings({
   site,
   assignments,
   members,
-  grants,
+  access,
 }: {
   slug: string;
   facilities: Facility[];
   site?: Facility;
   assignments: Assignments | null;
   members: Member[];
-  grants: string[];
+  access: Access[];
 }) {
   const router = useRouter();
   const [error, setError] = useState("");
   const [pending, start] = useTransition();
-  const api = browserApi().v1.workspaces[":slug"].facilities;
+  const workspaceApi = browserApi().v1.workspaces[":slug"];
+  const api = workspaceApi.facilities;
+  const accessOf = (userId: string) => access.find((entry) => entry.userId === userId);
+  // Sees this facility: all facilities, or selected with this one among them.
+  const sees = (userId: string) => {
+    const entry = accessOf(userId);
+    return !!entry && (entry.scope === "all" || entry.facilities.some((f) => f.facilityId === site?.id));
+  };
+  // Adds or removes this facility. Removing it from an all-facilities member selects every other one.
+  const setSees = (userId: string, allowed: boolean) => {
+    const entry = accessOf(userId);
+    if (!site || !entry) return Promise.resolve();
+    const current =
+      entry.scope === "all"
+        ? facilities.map((f) => ({ facilityId: f.id, cap: "full" as const }))
+        : entry.facilities;
+    const others = current.filter((f) => f.facilityId !== site.id);
+    const next = allowed ? [...others, { facilityId: site.id, cap: "full" as const }] : others;
+    const defaultFacilityId = next.some((f) => f.facilityId === entry.defaultFacilityId)
+      ? entry.defaultFacilityId
+      : null;
+    return unwrap(
+      workspaceApi.members[":userId"]["facility-access"].$put({
+        param: { slug, userId },
+        json: { scope: "selected", facilities: next, defaultFacilityId },
+      }),
+    );
+  };
   const save = (request: () => Promise<unknown>, then?: () => void) => {
     setError("");
     start(async () => {
@@ -89,16 +117,16 @@ export function FacilitySettings({
       </form>
       {site && (
         <section className="space-y-2">
-          <h2 className="font-medium">Report access</h2>
+          <h2 className="font-medium">Facility access</h2>
           <p className="text-sm text-muted-foreground">
-            Owners and admins can view all facilities. Grants apply to these reports and require access to the
-            corresponding workspace module. Workspace module permissions still govern access in Stock,
-            Production and linked tools.
+            Owners and admins see all facilities. Members who can see this facility can read its reports when
+            they also have access to the corresponding workspace module. Workspace module permissions still
+            govern access in Stock, Production and linked tools.
           </p>
           <ul className="divide-y">
             {members
               .filter((member) => member.role !== "owner" && member.role !== "admin")
-              .filter((member) => !member.deactivatedAt || grants.includes(member.userId))
+              .filter((member) => !member.deactivatedAt || sees(member.userId))
               .map((member) => (
                 <li
                   key={member.userId}
@@ -110,21 +138,14 @@ export function FacilitySettings({
                   <label className="flex items-center gap-2">
                     <input
                       type="checkbox"
-                      checked={grants.includes(member.userId)}
+                      checked={sees(member.userId)}
                       disabled={pending}
                       onChange={(event) => {
                         const allowed = event.target.checked;
-                        save(() =>
-                          unwrap(
-                            api[":id"].access[":userId"].$put({
-                              param: { slug, id: site.id, userId: member.userId },
-                              json: { allowed },
-                            }),
-                          ),
-                        );
+                        save(() => setSees(member.userId, allowed));
                       }}
                     />
-                    Allow reports
+                    Can see
                   </label>
                 </li>
               ))}

@@ -1,3 +1,4 @@
+import { facilityScopedEntities, facilityScopeOf } from "@knotworking/core";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { moduleOfRoute, workspaceSubPath } from "./modules/routes";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
@@ -34,6 +35,15 @@ describe("module route table", () => {
     expect(moduleOfRoute("/teams/:id/states")).toBe("tasks");
     expect(moduleOfRoute("/teams/:id/members")).toBe("platform");
     expect(moduleOfRoute("/nope")).toBeUndefined();
+  });
+
+  it("keeps facilities on the platform, gated by facility scope rather than a module", () => {
+    expect(moduleOfRoute("/facilities")).toBe("platform");
+    expect(moduleOfRoute("/facilities/:id")).toBe("platform");
+    expect(moduleOfRoute("/members/:userId/facility-access")).toBe("platform");
+    // No module declares facility-scoped entities yet (docs/plans/multi-site.md, Phase 1).
+    expect(facilityScopedEntities()).toEqual([]);
+    expect(facilityScopeOf("facility")).toBe("required");
   });
 });
 

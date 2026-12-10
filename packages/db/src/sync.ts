@@ -1,4 +1,9 @@
-import type { SyncAction, SyncChange, SyncEntityType } from "@knotworking/core";
+import {
+  facilityStampProblem,
+  type SyncAction,
+  type SyncChange,
+  type SyncEntityType,
+} from "@knotworking/core";
 import { and, asc, eq, gt, max, sql } from "drizzle-orm";
 import type { Executor, Transaction } from "./client";
 import { syncChanges } from "./schema";
@@ -8,6 +13,27 @@ export interface ChangeInput {
   entityId: string;
   action: SyncAction;
   data?: Record<string, unknown> | null;
+  /**
+   * The facility the change belongs to (docs/plans/multi-site.md, section 5): the record's own, or
+   * for a derived entity its anchor's. Null or absent: unscoped. `/sync` hides stamped changes from
+   * members who can't see that facility. Outside production a stamp that doesn't fit the entity's
+   * class throws: Required and Derived entities need one, Never entities must have none.
+   */
+  facilityId?: string | null;
+}
+
+/** A sync change as read back from the log, with its facility stamp (server-side only). */
+export type StampedSyncChange = SyncChange & { facilityId: string | null };
+
+/** Whether `recordChanges` checks each stamp against its entity's facility scope class. */
+const checkStamps = process.env.NODE_ENV !== "production";
+
+/** Throws when a change's facility stamp doesn't fit its entity's class (a missed stamp is a leak). */
+export function assertFacilityStamps(changes: readonly ChangeInput[]) {
+  for (const change of changes) {
+    const problem = facilityStampProblem(change.entity, change.facilityId);
+    if (problem) throw new Error(`recordChanges: ${problem}`);
+  }
 }
 
 /**
@@ -26,6 +52,7 @@ export async function recordChanges(
   changes: ChangeInput[],
 ): Promise<bigint> {
   if (changes.length === 0) return 0n;
+  if (checkStamps) assertFacilityStamps(changes);
   await lockWorkspaceLog(tx, workspaceId);
   const rows = await tx
     .insert(syncChanges)
@@ -37,6 +64,7 @@ export async function recordChanges(
         entityId: c.entityId,
         action: c.action,
         data: c.action === "delete" ? null : (toJson(c.data) ?? null),
+        facilityId: c.facilityId ?? null,
       })),
     )
     .returning({ id: syncChanges.id });
@@ -57,7 +85,7 @@ export async function getChangesAfter(
   workspaceId: string,
   after: bigint,
   limit: number,
-): Promise<{ changes: SyncChange[]; cursor: string; hasMore: boolean }> {
+): Promise<{ changes: StampedSyncChange[]; cursor: string; hasMore: boolean }> {
   const rows = await db
     .select()
     .from(syncChanges)
@@ -74,6 +102,7 @@ export async function getChangesAfter(
       data: r.data ?? null,
       actorId: r.actorId,
       createdAt: r.createdAt.toISOString(),
+      facilityId: r.facilityId,
     })),
     cursor: (page.at(-1)?.id ?? after).toString(),
     hasMore: rows.length > limit,

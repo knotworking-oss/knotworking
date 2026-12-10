@@ -11,6 +11,7 @@ import {
   resolveModuleAccess,
   tokenActions,
   type DocContent,
+  type FacilityAccess,
   type ModuleAccessLevel,
   type ModuleAccessMap,
   type ModuleId,
@@ -50,6 +51,8 @@ import {
 import { and, asc, count, desc, eq, inArray, isNull, lt, lte, ne, not, or, sql, type SQL } from "drizzle-orm";
 import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core";
 import { notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
+import { loadFacilityAccess } from "./facility-access";
 import type { Mailer } from "../mailer";
 import { sopTargetUserIds } from "./sop-audience";
 import { getActiveWorkspaceModules } from "./workspace-modules";
@@ -77,6 +80,11 @@ export interface NotificationDraft {
   module?: ModuleId;
   /** Due-date notifications: one per subject per occurrence (see `insertNotifications`). */
   dedupeKey?: string;
+  /**
+   * The subject's facility when it is facility-scoped (docs/plans/multi-site.md, section 5). Hidden
+   * from recipients who can no longer see that facility; pick recipients with `withFacility`.
+   */
+  facilityId?: string | null;
 }
 type Draft = NotificationDraft;
 
@@ -174,6 +182,40 @@ export function audience(
   needed: Exclude<ModuleAccessLevel, "none">,
 ): string[] {
   return [...access].filter(([, levels]) => hasModuleLevel(levels[moduleId], needed)).map(([id]) => id);
+}
+
+/**
+ * Of `userIds`, those who can see `facilityId` (all of them for an unscoped subject, `null`). The
+ * sweep and module write paths narrow a module audience with it, so an overdue reading at Leeds
+ * notifies Leeds's managers and all-facility managers, not York's.
+ */
+export async function withFacility(
+  db: Executor,
+  workspaceId: string,
+  userIds: readonly string[],
+  facilityId: string | null | undefined,
+): Promise<string[]> {
+  if (!facilityId || userIds.length === 0) return [...userIds];
+  const members = await db
+    .select({
+      userId: workspaceMembers.userId,
+      role: workspaceMembers.role,
+      scope: workspaceMembers.facilityScope,
+    })
+    .from(workspaceMembers)
+    .where(
+      and(
+        eq(workspaceMembers.workspaceId, workspaceId),
+        inArray(workspaceMembers.userId, [...userIds]),
+        isNull(workspaceMembers.deletedAt),
+      ),
+    );
+  const out: string[] = [];
+  for (const m of members) {
+    const access = await loadFacilityAccess(db, workspaceId, m);
+    if (access.all || access.ids.has(facilityId)) out.push(m.userId);
+  }
+  return out;
 }
 
 /**
@@ -749,6 +791,10 @@ function scope(workspaceId: string, userId: string, see: NotificationVisibility 
   if (!see.tasks) where.push(isNull(notifications.taskId));
   if (!see.documents) where.push(sql`(${notifications.data}->>'documentId') is null`);
   if (see.expenseReview === false) where.push(ne(notifications.type, "expense_claim_submitted"));
+  if (see.facilities) {
+    const inScope = facilityPredicate(see.facilities, notifications.facilityId, "optional");
+    if (inScope) where.push(inScope);
+  }
   if (see.modules) {
     if (!see.modules.includes("food_items")) where.push(ne(notifications.type, "recipe_allergen_drift"));
     if (!see.modules.includes("checklists")) {
@@ -775,6 +821,11 @@ export interface NotificationVisibility {
    * are hidden, not deleted. Absent: no module filter.
    */
   modules?: readonly ModuleId[];
+  /**
+   * The facilities the recipient can see now. Notifications about a subject at any other facility
+   * are hidden, not deleted, as for a module. Absent: no facility filter.
+   */
+  facilities?: FacilityAccess;
 }
 const SEE_ALL: NotificationVisibility = { tasks: true, documents: true };
 

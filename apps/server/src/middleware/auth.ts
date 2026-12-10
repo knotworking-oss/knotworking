@@ -32,6 +32,7 @@ export const requireSession = createMiddleware<AppEnv>(async (c, next) => {
       scope: identity.scope,
       tokenId: identity.tokenId,
       modules: identity.modules,
+      facilities: identity.facilities,
       tokenActions: identity.tokenActions,
       maxOrderValue: identity.maxOrderValue,
     });

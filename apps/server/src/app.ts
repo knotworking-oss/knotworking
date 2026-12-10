@@ -27,6 +27,7 @@ import {
   type ApiTokenRateLimitOptions,
 } from "./middleware/rate-limit";
 import { moduleGuard } from "./middleware/modules";
+import { facilityGuard } from "./middleware/facilities";
 import { tokenActionAudit } from "./middleware/token-actions";
 import { workspaceAccess } from "./middleware/workspace";
 import { accessRoutes, publicRoutes } from "./routes/access";
@@ -441,6 +442,8 @@ export function createApp({
   app.use("/v1/workspaces/:slug/*", tokenActionAudit as never);
   // Module gate: inactive modules answer 404, modules the member can't use 403 (modules/routes.ts).
   app.use("/v1/workspaces/:slug/*", moduleGuard as never);
+  // Facility gate: routes that need every facility refuse restricted members (modules/facility-scope.ts).
+  app.use("/v1/workspaces/:slug/*", facilityGuard as never);
 
   // Mount routes imperatively so TypeScript does not instantiate 80+ nested Hono<E, S1 | ... | Sk>
   // types sequentially. `AppType` below combines the exact same route schemas from the shared lists.

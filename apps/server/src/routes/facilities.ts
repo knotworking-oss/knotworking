@@ -1,127 +1,103 @@
-import { addDays, daysBetween, hasModuleLevel } from "@knotworking/core";
 import {
-  facilities,
+  addDays,
+  daysBetween,
+  facilityCreateSchema,
+  facilitySettingsUpdateSchema,
+  facilityUpdateSchema,
+  hasModuleLevel,
+} from "@knotworking/core";
+import {
   facilityProductionLines,
   facilityStockLocations,
-  facilityViewGrants,
   productionLines,
   stockLocations,
-  workspaceMembers,
+  workspaces,
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type Next } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
-import { ApiError, badRequest, notFound } from "../errors";
+import { badRequest, notFound } from "../errors";
 import { forbidTokens } from "../middleware/auth";
+import { assertFacility } from "../middleware/facilities";
 import { assertModule, canRead } from "../middleware/modules";
 import { requireAdmin } from "../middleware/roles";
 import { todayIn } from "../middleware/workspace";
 import {
-  facilityFields,
+  createFacility,
   facilityLines,
   facilityLocations,
   facilityProductionReport,
-  facilityScope,
   facilityStockReport,
+  getVisibleFacility,
+  listVisibleFacilities,
+  updateFacility,
+  updateFacilitySettings,
 } from "../services/facilities";
 import { isAdmin } from "../services/members";
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
 const scopeParam = z.object({ scope: z.union([z.literal("all"), z.uuid()]) });
-const grantParam = idParam.extend({ userId: z.uuid() });
-const siteInput = z.object({
-  code: z
-    .string()
-    .trim()
-    .min(1)
-    .max(24)
-    .regex(/^[a-z0-9][a-z0-9-]*$/i)
-    .toUpperCase(),
-  name: z.string().trim().min(1).max(120),
-});
 const assignmentInput = z.object({ facilityId: z.uuid().nullable() });
 const reportQuery = z.object({ offset: z.coerce.number().int().min(0).max(2_000_000_000).default(0) });
 const reportDate = z.iso.date().refine((date) => !date.startsWith("0000"), "Choose a year from 0001 to 9999");
 const planQuery = reportQuery.extend({ from: reportDate.optional(), to: reportDate.optional() });
 
-const viewer = (c: Context<WorkspaceEnv>) => (isAdmin(c.var.workspace.role) ? undefined : c.var.user.id);
-const duplicate = () => new ApiError(409, "duplicate_facility_code", "A facility already uses that code");
+/** A facility of this workspace the caller can see (admins see all), or 404. */
+const findFacility = (c: Context<WorkspaceEnv>, id: string) =>
+  getVisibleFacility(c.var.db, c.var.workspace.id, c.var.facilities, id);
 
-async function findFacility(c: Context<WorkspaceEnv>, id: string) {
-  const { db, workspace } = c.var;
-  const [site] = await db
-    .select(facilityFields)
-    .from(facilities)
-    .where(facilityScope(db, workspace.id, viewer(c), id));
-  if (!site) throw notFound("Facility");
-  return site;
-}
+/**
+ * The facility reports and assignments stay session-only, and need Stock or Production, as before
+ * facilities became a platform concept (docs/facilities.md).
+ */
+const reportAccess = async (c: Context<WorkspaceEnv>, next: Next) => {
+  c.header("Cache-Control", "private, no-store");
+  if (!canRead(c, "stock") && !canRead(c, "production")) throw notFound("Facilities");
+  await next();
+};
 
+/** `all` (the caller's visible facilities together), or one visible facility. */
 async function reportFacility(c: Context<WorkspaceEnv>, scope: string) {
-  if (scope !== "all") return (await findFacility(c, scope)).id;
-  if (!isAdmin(c.var.workspace.role)) throw notFound("Facility report");
-  return undefined;
+  if (scope === "all") return undefined;
+  assertFacility(c, scope, "read", "Facility");
+  return (await findFacility(c, scope)).id;
 }
 
+/**
+ * The facility register (docs/facilities.md). Every member reads the facilities they can see, with
+ * their cap at each (tokens too, narrowed by their allowlist); owners and admins create, change,
+ * archive and assign them, and set the primary facility and the UI noun.
+ */
 export const facilityRoutes = new Hono<WorkspaceEnv>()
-  .use("/facilities/*", forbidTokens, async (c, next) => {
-    c.header("Cache-Control", "private, no-store");
-    if (!canRead(c, "stock") && !canRead(c, "production")) throw notFound("Facilities");
-    await next();
-  })
   .get("/facilities", async (c) => {
     const { db, workspace } = c.var;
-    const sites = await db
-      .select(facilityFields)
-      .from(facilities)
-      .where(facilityScope(db, workspace.id, viewer(c)))
-      .orderBy(facilities.code);
+    const [visible, [settings]] = await Promise.all([
+      listVisibleFacilities(db, workspace.id, c.var.facilities),
+      db
+        .select({ primaryFacilityId: workspaces.primaryFacilityId, facilityNoun: workspaces.facilityNoun })
+        .from(workspaces)
+        .where(eq(workspaces.id, workspace.id)),
+    ]);
+    c.header("Cache-Control", "private, no-store");
     return c.json({
-      facilities: sites,
+      facilities: visible,
+      primaryFacilityId: settings!.primaryFacilityId,
+      facilityNoun: settings!.facilityNoun,
+      allFacilities: c.var.facilities.all,
       canManage: isAdmin(workspace.role),
       stock: canRead(c, "stock"),
       production: canRead(c, "production"),
     });
   })
-  .post("/facilities", requireAdmin, validate("json", siteInput), async (c) => {
-    const { db, workspace } = c.var;
-    const [site] = await db
-      .insert(facilities)
-      .values({ ...c.req.valid("json"), workspaceId: workspace.id })
-      .onConflictDoNothing({ target: [facilities.workspaceId, facilities.code] })
-      .returning(facilityFields);
-    if (!site) throw duplicate();
-    return c.json(site, 201);
-  })
-  .patch(
-    "/facilities/:id",
-    requireAdmin,
-    validate("param", idParam),
-    validate("json", siteInput),
-    async (c) => {
-      const { db, workspace } = c.var;
-      const { id } = c.req.valid("param");
-      const input = c.req.valid("json");
-      // Serialize competing renames with create through the unique index.
-      try {
-        const [site] = await db
-          .update(facilities)
-          .set(input)
-          .where(and(eq(facilities.workspaceId, workspace.id), eq(facilities.id, id)))
-          .returning(facilityFields);
-        if (!site) throw notFound("Facility");
-        return c.json(site);
-      } catch (error) {
-        const cause = error instanceof Error ? error.cause : undefined;
-        if (typeof cause === "object" && cause && "code" in cause && cause.code === "23505")
-          throw duplicate();
-        throw error;
-      }
-    },
+  .post("/facilities", requireAdmin, validate("json", facilityCreateSchema), async (c) =>
+    c.json(await createFacility(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
   )
-  .get("/facilities/assignments", requireAdmin, async (c) => {
+  .patch("/facilities/settings", requireAdmin, validate("json", facilitySettingsUpdateSchema), async (c) =>
+    c.json(await updateFacilitySettings(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"))),
+  )
+  .get("/facilities/assignments", forbidTokens, reportAccess, requireAdmin, async (c) => {
     const { db, workspace } = c.var;
     const [locations, lines] = await Promise.all([
       canRead(c, "stock") ? facilityLocations(db, workspace.id) : [],
@@ -136,6 +112,8 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
   })
   .put(
     "/facilities/assignments/stock/:id",
+    forbidTokens,
+    reportAccess,
     requireAdmin,
     validate("param", idParam),
     validate("json", assignmentInput),
@@ -169,6 +147,8 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
   )
   .put(
     "/facilities/assignments/production/:id",
+    forbidTokens,
+    reportAccess,
     requireAdmin,
     validate("param", idParam),
     validate("json", assignmentInput),
@@ -200,63 +180,25 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
       return c.json({ id, facilityId });
     },
   )
-  .get("/facilities/:id/access", requireAdmin, validate("param", idParam), async (c) => {
-    const { db, workspace } = c.var;
-    const { id } = await findFacility(c, c.req.valid("param").id);
-    const grants = await db
-      .select({ userId: workspaceMembers.userId })
-      .from(facilityViewGrants)
-      .innerJoin(workspaceMembers, eq(workspaceMembers.id, facilityViewGrants.memberId))
-      .where(and(eq(facilityViewGrants.facilityId, id), eq(workspaceMembers.workspaceId, workspace.id)));
-    return c.json({ grants });
-  })
-  .put(
-    "/facilities/:id/access/:userId",
-    requireAdmin,
-    validate("param", grantParam),
-    validate("json", z.object({ allowed: z.boolean() })),
-    async (c) => {
-      const { db, workspace } = c.var;
-      const { id, userId } = c.req.valid("param");
-      const { allowed } = c.req.valid("json");
-      await findFacility(c, id);
-      const [member] = await db
-        .select({ id: workspaceMembers.id })
-        .from(workspaceMembers)
-        .where(
-          and(
-            eq(workspaceMembers.workspaceId, workspace.id),
-            eq(workspaceMembers.userId, userId),
-            allowed ? isNull(workspaceMembers.deletedAt) : undefined,
-          ),
-        );
-      if (!member) throw notFound("Workspace member");
-      if (allowed) {
-        await db
-          .insert(facilityViewGrants)
-          .values({ facilityId: id, memberId: member.id })
-          .onConflictDoNothing();
-      } else {
-        await db
-          .delete(facilityViewGrants)
-          .where(and(eq(facilityViewGrants.facilityId, id), eq(facilityViewGrants.memberId, member.id)));
-      }
-      return c.json({ allowed });
-    },
-  )
   .get(
     "/facilities/:scope/stock",
+    forbidTokens,
+    reportAccess,
     validate("param", scopeParam),
     validate("query", reportQuery),
     async (c) => {
       assertModule(c, "stock", "read");
       const facilityId = await reportFacility(c, c.req.valid("param").scope);
       const { offset } = c.req.valid("query");
-      return c.json(await facilityStockReport(c.var.db, c.var.workspace.id, viewer(c), facilityId, offset));
+      return c.json(
+        await facilityStockReport(c.var.db, c.var.workspace.id, c.var.facilities, facilityId, offset),
+      );
     },
   )
   .get(
     "/facilities/:scope/production",
+    forbidTokens,
+    reportAccess,
     validate("param", scopeParam),
     validate("query", planQuery),
     async (c) => {
@@ -267,7 +209,35 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
       if (!reportDate.safeParse(to).success || days < 0 || days > 89)
         throw badRequest("Choose a production date range of up to 90 days");
       return c.json(
-        await facilityProductionReport(c.var.db, c.var.workspace.id, viewer(c), facilityId, from, to, offset),
+        await facilityProductionReport(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.facilities,
+          facilityId,
+          from,
+          to,
+          offset,
+        ),
       );
     },
+  )
+  .get("/facilities/:id", validate("param", idParam), async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    return c.json(await findFacility(c, c.req.valid("param").id));
+  })
+  .patch(
+    "/facilities/:id",
+    requireAdmin,
+    validate("param", idParam),
+    validate("json", facilityUpdateSchema),
+    async (c) =>
+      c.json(
+        await updateFacility(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("param").id,
+          c.req.valid("json"),
+        ),
+      ),
   );

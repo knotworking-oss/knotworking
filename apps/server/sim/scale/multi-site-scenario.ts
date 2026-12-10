@@ -1,5 +1,5 @@
 import type { ModuleAccessLevel, ModuleId } from "@knotworking/core";
-import { facilityViewGrants, workspaceMembers } from "@knotworking/db";
+import { memberFacilityAccess, workspaceMembers } from "@knotworking/db";
 import { and, eq, inArray } from "drizzle-orm";
 import type { TestCtx } from "../../src/test-utils";
 
@@ -26,8 +26,8 @@ export interface MemberSpec {
   title: string;
   /**
    * `all`: an area manager, technical or supply chain member who works across every facility.
-   * `selected`: a site member who will be restricted to `facilityIndexes` once facility scope
-   * exists (Phase 1). Today both kinds see the same data; that's the point of the baseline.
+   * `selected`: a site member restricted to `facilityIndexes` (from Phase 1; in the Phase 0
+   * baseline both kinds saw the same data).
    */
   scope: "all" | "selected";
   facilityIndexes: number[];
@@ -191,16 +191,17 @@ export const FACILITY_STAMPED_ENTITIES = new Set([
 // ─── Phase 1 hooks ──────────────────────────────────────────────────────────────
 
 /**
- * Column of `sync_changes` that receives each generated row's intended facility. Null today
- * (there's no such column). Phase 1 sets it to `"facility_id"`, so the restricted member's `/sync`
- * pages are filtered the way the plan's stamp works.
+ * Column of `sync_changes` that receives each generated row's intended facility. Phase 0 had none
+ * (null). Phase 1 added `sync_changes.facility_id`, so the restricted member's `/sync` pages are
+ * filtered the way the plan's stamp works.
  */
-export const SYNC_FACILITY_COLUMN: string | null = null;
+export const SYNC_FACILITY_COLUMN: string | null = "facility_id";
 
 /**
- * Gives each member its facility scope. Today the only facility access is the report grant
- * (`facility_view_grants`): all-facilities members get every facility, site members their own.
- * Phase 1 replaces this with `workspace_members.facility_scope` and `member_facility_access`.
+ * Gives each member its facility scope. Phase 0 used the report grants (`facility_view_grants`).
+ * Phase 1 replaced them with `workspace_members.facility_scope` and `member_facility_access`:
+ * all-facilities members keep the default `all`, site members become `selected` with their own
+ * facilities (cap `full`).
  */
 export async function applyFacilityScope(
   ctx: TestCtx,
@@ -209,25 +210,32 @@ export async function applyFacilityScope(
   facilityIds: string[],
 ) {
   const db = ctx.handle.db;
-  const rows = await db
-    .select({ id: workspaceMembers.id, userId: workspaceMembers.userId })
-    .from(workspaceMembers)
-    .where(
-      and(
-        eq(workspaceMembers.workspaceId, workspaceId),
-        inArray(
-          workspaceMembers.userId,
-          members.map((m) => m.userId),
+  const selected = members.filter((m) => m.scope === "selected");
+  for (let at = 0; at < selected.length; at += 1_000) {
+    await db
+      .update(workspaceMembers)
+      .set({ facilityScope: "selected" })
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          inArray(
+            workspaceMembers.userId,
+            selected.slice(at, at + 1_000).map((m) => m.userId),
+          ),
         ),
-      ),
-    );
-  const memberIds = new Map(rows.map((row) => [row.userId, row.id]));
-  const grants = members.flatMap((m) =>
-    m.facilityIndexes.map((f) => ({ facilityId: facilityIds[f]!, memberId: memberIds.get(m.userId)! })),
+      );
+  }
+  const grants = selected.flatMap((m) =>
+    m.facilityIndexes.map((f) => ({
+      workspaceId,
+      userId: m.userId,
+      facilityId: facilityIds[f]!,
+      cap: "full" as const,
+    })),
   );
   for (let at = 0; at < grants.length; at += 1_000) {
     await db
-      .insert(facilityViewGrants)
+      .insert(memberFacilityAccess)
       .values(grants.slice(at, at + 1_000))
       .onConflictDoNothing();
   }

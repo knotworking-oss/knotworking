@@ -19,18 +19,25 @@ export type RouteFacilityScope = "scoped" | "unscoped" | "all_facilities";
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "*";
 
 export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope][] = [
+  // One rule per route, never a wildcard: a new facility route stays unclassified (and fails
+  // `route-classification.test.ts`) until someone decides how it treats facility scope.
   // The register: each member sees the facilities in their scope, with their cap.
   ["GET", /^\/facilities$/, "scoped"],
   // The facility reports: one visible facility, or `all` of the visible ones together.
   ["GET", /^\/facilities\/[^/]+\/(stock|production)$/, "scoped"],
   // Reassigning a stock location or line moves its history to another facility: an admin action
   // that needs every facility (section 4, "Moving an anchor is an admin action").
-  ["*", /^\/facilities\/assignments(\/|$)/, "all_facilities"],
+  ["GET", /^\/facilities\/assignments$/, "all_facilities"],
+  ["PUT", /^\/facilities\/assignments\/(stock|production)\/[^/]+$/, "all_facilities"],
   ["GET", /^\/facilities\/[^/]+$/, "scoped"],
   // Creating and changing facilities and the facility settings: admins only.
-  ["*", /^\/facilities(\/|$)/, "unscoped"],
+  ["POST", /^\/facilities$/, "unscoped"],
+  ["PATCH", /^\/facilities\/settings$/, "unscoped"],
+  ["PATCH", /^\/facilities\/[^/]+$/, "unscoped"],
   // Member facility access: admins only.
-  ["*", /^\/members\/(facility-access|[^/]+\/facility-access)$/, "unscoped"],
+  ["GET", /^\/members\/facility-access$/, "unscoped"],
+  ["GET", /^\/members\/[^/]+\/facility-access$/, "unscoped"],
+  ["PUT", /^\/members\/[^/]+\/facility-access$/, "unscoped"],
 ];
 
 export function facilityScopeOfRoute(method: string, subPath: string): RouteFacilityScope | undefined {

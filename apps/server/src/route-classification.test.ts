@@ -1931,6 +1931,9 @@ describe("route classification for personal API tokens", () => {
     expect(unclassifiedFacilityRoutes(registered, new Set(["stock"]), moduleOfRoute)).toContain(
       "GET /v1/workspaces/:slug/stock/locations",
     );
+    // And a new facility route needs its own rule: no wildcard classifies it silently.
+    const added = ["DELETE /v1/workspaces/:slug/facilities/:id", "POST /v1/workspaces/:slug/facilities/:id/merge"];
+    expect(unclassifiedFacilityRoutes([...registered, ...added], scopedModules, moduleOfRoute)).toEqual(added);
     // Every rule still matches a registered route.
     for (const [method, pattern] of FACILITY_ROUTE_RULES) {
       const used = registered.some((key) => {

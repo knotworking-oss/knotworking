@@ -291,6 +291,8 @@ export function FacilityForm({
     <form
       aria-label={site ? "Facility details" : "Add a facility"}
       className="grid gap-3 sm:grid-cols-2"
+      // The zone is controlled, so `form.reset()` (after adding a facility) doesn't clear it alone.
+      onReset={() => setZone(site?.timeZone ?? "")}
       onSubmit={(event) => {
         event.preventDefault();
         if (!zoneValid) return;

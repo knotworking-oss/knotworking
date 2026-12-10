@@ -71,6 +71,23 @@ describe("FacilityForm", () => {
     });
   });
 
+  it("clears the time zone with the rest of the form once a facility is added", () => {
+    render(
+      <FacilityForm
+        pending={false}
+        showTimeZone
+        timeZones={["Europe/London"]}
+        onSubmit={(_json, form) => form.reset()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText("Facility code"), { target: { value: "york" } });
+    fireEvent.change(screen.getByLabelText("Facility name"), { target: { value: "York" } });
+    fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "Europe/London" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add facility" }));
+    expect((screen.getByLabelText("Facility code") as HTMLInputElement).value).toBe("");
+    expect((screen.getByLabelText("Time zone") as HTMLInputElement).value).toBe("");
+  });
+
   it("refuses a zone that isn't an IANA name", () => {
     render(<FacilityForm pending={false} showTimeZone timeZones={[]} onSubmit={() => {}} />);
     fireEvent.change(screen.getByLabelText("Time zone"), { target: { value: "GMT+1" } });

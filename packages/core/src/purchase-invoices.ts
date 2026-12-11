@@ -2,6 +2,7 @@ import { z } from "zod";
 import { roundQuantity, type UnitCode } from "./items";
 import type { ApprovedCreditTotals } from "./purchase-credit-notes";
 import { BASE_PRICE_DECIMALS, PRICE_DECIMALS, VALUE_DECIMALS } from "./purchasing";
+import { facilityIdsQuery } from "./stock";
 
 /**
  * Purchasing module: supplier invoices and the three-way match (order, delivery, invoice). No DOM
@@ -485,6 +486,12 @@ export const purchaseInvoiceCreateSchema = z
   .object({
     id: z.uuid().optional(),
     supplierId: z.uuid(),
+    /**
+     * The facility the invoice is for. Default: the facility of the purchase orders it matches,
+     * or null (group-only, all-facilities access) for an unmatched invoice unless a facility is
+     * chosen explicitly.
+     */
+    facilityId: z.uuid().nullable().optional(),
     /** The supplier's own invoice number; unique per supplier. */
     invoiceNumber: requiredText(60),
     invoiceDate: isoDate,
@@ -501,6 +508,7 @@ export type PurchaseInvoiceCreateInput = z.infer<typeof purchaseInvoiceCreateSch
 export const purchaseInvoiceUpdateSchema = z
   .object({
     supplierId: z.uuid(),
+    facilityId: z.uuid().nullable(),
     invoiceNumber: requiredText(60),
     invoiceDate: isoDate,
     dueDate: isoDate.nullable(),
@@ -531,6 +539,7 @@ export const purchaseInvoiceListQuerySchema = z
     /** Inclusive, on the invoice date. */
     from: isoDate.optional(),
     to: isoDate.optional(),
+    facilityIds: facilityIdsQuery,
     limit: z.coerce.number().int().min(1).max(500).default(100),
     offset: z.coerce.number().int().min(0).default(0),
   })

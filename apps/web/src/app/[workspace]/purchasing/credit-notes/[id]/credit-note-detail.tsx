@@ -19,6 +19,7 @@ import { BadgeCheck, Ban, Pencil, Trash2, TriangleAlert } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { CreditNoteStatusBadge } from "@/components/invoice-badges";
 import { formatPrice } from "@/components/purchasing-badges";
@@ -46,10 +47,10 @@ export function CreditNoteDetailView({
 }) {
   const currency = useWorkspaceCurrency();
   const time = useFormatDateTime();
-  const { can } = useWorkspace();
-  const canWrite = can("purchasing", "write");
+  const { canInFacility, facilities } = useWorkspace();
+  const canWrite = canInFacility("purchasing", "write", cn.facilityId);
   // Approving and voiding are a signed-in person's acts, with manage access.
-  const canDecide = can("purchasing", "manage");
+  const canDecide = canInFacility("purchasing", "manage", cn.facilityId);
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const draft = cn.status === "draft";
 
@@ -59,6 +60,9 @@ export function CreditNoteDetailView({
         <div className="flex flex-col gap-1">
           <h2 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight">
             {cn.supplier.name}
+            {facilities.length > 1 && (
+              <FacilityChip facilityId={cn.facilityId} facilities={facilities} showGroup />
+            )}
             <CreditNoteStatusBadge status={cn.status} />
           </h2>
           <p className="text-sm text-muted-foreground">

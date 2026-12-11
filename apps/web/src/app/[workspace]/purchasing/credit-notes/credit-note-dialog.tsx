@@ -27,6 +27,7 @@ import { formatPrice } from "@/components/purchasing-badges";
 import { useWorkspaceCurrency } from "@/lib/workspace-time";
 import type { PurchaseCreditNoteDetail, PurchaseInvoiceDetail } from "@/lib/api";
 import { unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
 import { useWorkspaceToday } from "@/lib/workspace-time";
 import { NONE, parseNumber, purchasingApi, type SupplierOption } from "../purchasing-forms";
 
@@ -71,6 +72,7 @@ export function CreditNoteDialog({
   const currency = useWorkspaceCurrency();
   const router = useRouter();
   const today = useWorkspaceToday();
+  const { canInFacility } = useWorkspace();
   const [supplierId, setSupplierId] = useState(creditNote?.supplierId ?? given?.supplierId ?? "");
   const [invoiceId, setInvoiceId] = useState(creditNote?.invoiceId ?? given?.id ?? "");
   const [number, setNumber] = useState(creditNote?.creditNoteNumber ?? "");
@@ -106,18 +108,20 @@ export function CreditNoteDialog({
       .then((r) => {
         if (live)
           setInvoices(
-            r.invoices.map((i) => ({
-              id: i.id,
-              invoiceNumber: i.invoiceNumber,
-              supplierName: i.supplier.name,
-            })),
+            r.invoices
+              .filter((i) => canInFacility("purchasing", "write", i.facilityId))
+              .map((i) => ({
+                id: i.id,
+                invoiceNumber: i.invoiceNumber,
+                supplierName: i.supplier.name,
+              })),
           );
       })
       .catch(() => live && setInvoices([]));
     return () => {
       live = false;
     };
-  }, [slug, supplierId, locked]);
+  }, [slug, supplierId, locked, canInFacility]);
 
   // The credited invoice's lines.
   useEffect(() => {

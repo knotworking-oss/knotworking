@@ -26,6 +26,7 @@ import { Plus, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import {
   formatPrice,
   OverdueBadge,
@@ -69,6 +70,8 @@ export function OrdersBoard({
   status,
   q,
   supplierId,
+  facility,
+  facilityIds,
   page,
   options,
   settings,
@@ -77,6 +80,8 @@ export function OrdersBoard({
   status: OrderFilter;
   q: string;
   supplierId: string | null;
+  facility?: string | undefined;
+  facilityIds?: string | undefined;
   page: { orders: PurchaseOrderRow[]; total: number; limit: number; offset: number };
   options: OrderOptions;
   settings: PurchaseOrderSettings;
@@ -84,7 +89,12 @@ export function OrdersBoard({
   const currency = useWorkspaceCurrency();
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { can, canInFacility, facilities, facilityAccess } = useWorkspace();
+  const canCreate = facilities.some(
+    (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
+  );
+  const canConfigure = facilityAccess.all && can("purchasing", "manage");
+  const showFacility = facilities.length > 1;
   const [creating, setCreating] = useState(false);
   const [controls, setControls] = useState(false);
   const [search, setSearch] = useState(q);
@@ -93,6 +103,7 @@ export function OrdersBoard({
     const s = next.status ?? status;
     const text = next.q ?? search;
     const supplier = next.supplierId === undefined ? supplierId : next.supplierId;
+    if (facility) params.set("facility", facility);
     if (s !== "open") params.set("status", s);
     if (text.trim()) params.set("q", text.trim());
     if (supplier) params.set("supplier", supplier);
@@ -104,6 +115,7 @@ export function OrdersBoard({
 
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Purchase orders</h2>
@@ -125,6 +137,7 @@ export function OrdersBoard({
                         status,
                         ...(q ? { q } : {}),
                         ...(supplierId ? { supplierId } : {}),
+                        ...(facilityIds ? { facilityIds } : {}),
                         limit: "500",
                         offset: String(offset),
                       },
@@ -135,12 +148,12 @@ export function OrdersBoard({
               )
             }
           />
-          {can("purchasing", "manage") && (
+          {canConfigure && (
             <Button variant="outline" onClick={() => setControls(true)}>
               <SlidersHorizontal data-icon="inline-start" /> Order controls
             </Button>
           )}
-          {can("purchasing", "write") && (
+          {canCreate && (
             <Button onClick={() => setCreating(true)}>
               <Plus data-icon="inline-start" /> New order
             </Button>
@@ -215,12 +228,15 @@ export function OrdersBoard({
               {orders.map((o) => (
                 <TableRow key={o.id}>
                   <TableCell className="pl-4" data-primary>
-                    <Link
-                      href={`/${slug}/purchasing/orders/${o.id}`}
-                      className="font-mono text-xs font-medium hover:underline"
-                    >
-                      {o.reference}
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link
+                        href={`/${slug}/purchasing/orders/${o.id}`}
+                        className="font-mono text-xs font-medium hover:underline"
+                      >
+                        {o.reference}
+                      </Link>
+                      {showFacility && <FacilityChip facilityId={o.facilityId} facilities={facilities} />}
+                    </div>
                     {o.supplierReference && (
                       <div className="text-xs text-muted-foreground">Theirs: {o.supplierReference}</div>
                     )}

@@ -22,6 +22,7 @@ export default async function PrintPurchaseOrderPage({
     getSuppliers(slug),
   ]);
   const supplier = suppliers.find((s) => s.id === order.supplier.id);
+  const facility = boot.facilities.find((f) => f.id === order.facilityId);
   const notSent = order.status === "draft" || order.status === "cancelled";
 
   return (
@@ -78,6 +79,13 @@ export default async function PrintPurchaseOrderPage({
             Deliver to
           </h2>
           <p className="text-base font-semibold">{boot.workspace.name}</p>
+          {facility && (boot.facilities.length > 1 || facility.address || facility.phone) && (
+            <p className="font-medium">
+              {facility.name} ({facility.code})
+            </p>
+          )}
+          {facility?.address && <p className="whitespace-pre-line">{facility.address}</p>}
+          {facility?.phone && <p>{facility.phone}</p>}
           <p>
             {order.deliveryLocation
               ? `${order.deliveryLocation.name}${order.deliveryLocation.code ? ` (${order.deliveryLocation.code})` : ""}`

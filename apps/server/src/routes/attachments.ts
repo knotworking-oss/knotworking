@@ -15,8 +15,7 @@ import { assertCandidateVisible, recruitmentViewer } from "../services/recruitme
 import { assertModule } from "../middleware/modules";
 import { requireWriter } from "../middleware/roles";
 import { makeAttachmentLink } from "../services/attachment-links";
-import { attachmentFacility } from "../services/attachment-targets";
-import { assertFacility } from "../middleware/facilities";
+import { assertAttachmentFacility } from "../services/attachment-targets";
 import {
   createAttachment,
   deleteAttachment,
@@ -106,7 +105,7 @@ async function assertTargetFacility(
   parent: { entityType?: string | null; entityId?: string | null },
   needed: "read" | "write",
 ) {
-  assertFacility(c, await attachmentFacility(c.var.db, c.var.workspace.id, parent), needed, "Attachment");
+  await assertAttachmentFacility(c.var.db, c.var.workspace.id, c.var.facilities, parent, needed);
 }
 
 function assertReceiptWrite(c: Context<WorkspaceEnv>, parent: { entityType?: string | null }) {
@@ -200,7 +199,14 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       throw err;
     }
     return c.json(
-      await createAttachment(c.var.db, c.var.storage, c.var.workspace.id, c.var.user.id, upload),
+      await createAttachment(
+        c.var.db,
+        c.var.storage,
+        c.var.workspace.id,
+        c.var.user.id,
+        upload,
+        c.var.facilities,
+      ),
       201,
     );
   })
@@ -283,6 +289,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
         c.req.valid("param").id,
         upload,
         row.entityType === "expense_line",
+        c.var.facilities,
       ),
       201,
     );
@@ -300,6 +307,7 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       deleteActor(c, row),
       c.req.valid("param").id,
       row.entityType === "expense_line",
+      c.var.facilities,
     );
     return c.body(null, 204);
   })

@@ -25,6 +25,7 @@ import { Plus, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { CreditNoteStatusBadge } from "@/components/invoice-badges";
 import { formatPrice } from "@/components/purchasing-badges";
 import { useWorkspaceCurrency } from "@/lib/workspace-time";
@@ -50,6 +51,7 @@ export function CreditNotesBoard({
   q,
   supplierId,
   invoiceId,
+  facility,
   page,
   suppliers,
 }: {
@@ -58,13 +60,18 @@ export function CreditNotesBoard({
   q: string;
   supplierId: string | null;
   invoiceId: string | null;
+  facility?: string | undefined;
   page: { creditNotes: PurchaseCreditNoteRow[]; total: number; limit: number; offset: number };
   suppliers: SupplierOption[];
 }) {
   const currency = useWorkspaceCurrency();
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { canInFacility, facilities } = useWorkspace();
+  const canCreate = facilities.some(
+    (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
+  );
+  const showFacility = facilities.length > 1;
   const [creating, setCreating] = useState(false);
   const [search, setSearch] = useState(q);
   const go = (next: {
@@ -77,6 +84,7 @@ export function CreditNotesBoard({
     const s = next.status ?? status;
     const supplier = next.supplierId === undefined ? supplierId : next.supplierId;
     const invoice = next.invoiceId === undefined ? invoiceId : next.invoiceId;
+    if (facility) params.set("facility", facility);
     if (s !== "current") params.set("status", s);
     if (search.trim()) params.set("q", search.trim());
     if (supplier) params.set("supplier", supplier);
@@ -91,6 +99,7 @@ export function CreditNotesBoard({
 
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Supplier credit notes</h2>
@@ -98,7 +107,7 @@ export function CreditNotesBoard({
             {total} {total === 1 ? "credit note" : "credit notes"}
           </p>
         </div>
-        {can("purchasing", "write") && (
+        {canCreate && (
           <Button onClick={() => setCreating(true)}>
             <Plus data-icon="inline-start" /> Draft credit note
           </Button>
@@ -180,12 +189,17 @@ export function CreditNotesBoard({
               {creditNotes.map((c) => (
                 <TableRow key={c.id}>
                   <TableCell className="pl-4" data-primary>
-                    <Link
-                      href={`/${slug}/purchasing/credit-notes/${c.id}`}
-                      className="font-mono text-xs font-medium hover:underline"
-                    >
-                      {c.creditNoteNumber}
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link
+                        href={`/${slug}/purchasing/credit-notes/${c.id}`}
+                        className="font-mono text-xs font-medium hover:underline"
+                      >
+                        {c.creditNoteNumber}
+                      </Link>
+                      {showFacility && (
+                        <FacilityChip facilityId={c.facilityId} facilities={facilities} showGroup />
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell data-label="Supplier">{c.supplier.name}</TableCell>
                   <TableCell data-label="Date">{formatLongDate(c.creditDate)}</TableCell>

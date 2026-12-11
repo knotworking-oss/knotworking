@@ -1,9 +1,30 @@
 "use client";
 
-import { facilityNounLabel, type FacilityNoun } from "@knotworking/core";
+import { facilityNounLabel, formatFacilityParam, type FacilityNoun } from "@knotworking/core";
 import { LabelBadge } from "@knotworking/ui/components/label-badge";
 import { cn } from "@knotworking/ui/lib/utils";
-import { facilityColor } from "@/lib/facilities";
+import { usePathname, useRouter } from "next/navigation";
+import { useEffect } from "react";
+import { facilityColor, useFacilitySelection } from "@/lib/facilities";
+
+/**
+ * Carries the sidebar facility switcher's selection into `?facility=` on server-rendered pages
+ * opened without a `?facility=` parameter, so changing the switcher reloads the server view.
+ */
+export function SyncFacilityUrl({ facility }: { facility?: string | undefined }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const { selection, offered } = useFacilitySelection();
+  const selected = formatFacilityParam(selection, offered);
+  useEffect(() => {
+    if (!facility && selected !== "all") {
+      const params = new URLSearchParams(window.location.search);
+      params.set("facility", selected);
+      router.replace(`${pathname}?${params}`);
+    }
+  }, [facility, selected, pathname, router]);
+  return null;
+}
 
 /** What the chip and picker need of a facility (bootstrap rows, `GET /facilities` rows, demo data). */
 export interface FacilityOption {

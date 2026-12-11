@@ -1715,6 +1715,7 @@ export async function getPlanningProduction(
   today: string,
   to: string,
   linkedBatchIds: string[] = [],
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const { batches, requirementBatches } = await loadOpenRequirements(
     db,
@@ -1722,6 +1723,7 @@ export async function getPlanningProduction(
     to,
     undefined,
     linkedBatchIds,
+    access,
   );
   const batchIds = batches.map((batch) => batch.id);
   const reservations = batchIds.length

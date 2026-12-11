@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import {
+  ALL_FACILITIES,
   attachmentUploadFieldsSchema,
   isInlineImageType,
   attachmentTargets,
@@ -10,6 +11,7 @@ import {
   type Attachment,
   type AttachmentKind,
   type AttachmentTargetType,
+  type FacilityAccess,
   type WorkspaceRole,
 } from "@knotworking/core";
 import {
@@ -26,7 +28,12 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
-import { attachmentFacility, attachmentTargetRegistry } from "./attachment-targets";
+import {
+  assertAttachmentFacility,
+  attachmentFacility,
+  attachmentTargetRegistry,
+  isScopedAttachmentTarget,
+} from "./attachment-targets";
 import type { Storage } from "../storage";
 import type { ParsedUpload } from "../upload";
 import { isAdmin } from "./members";
@@ -42,6 +49,26 @@ type AttachmentRow = typeof attachments.$inferSelect;
 const candidateFileChange = (entityType: string | null | undefined, entityId: string | null | undefined) =>
   entityType === "recruitment_candidate" && entityId
     ? ({ entity: "recruitment_candidate", entityId, action: "upsert", data: { id: entityId } } as const)
+    : null;
+
+/**
+ * Files on a group-only supplier invoice (`facilityId === null`) advance the invoice instead of
+ * writing a null-stamped `attachment` entry/tombstone, so restricted viewers never receive the
+ * attachment UUID through `/sync`.
+ */
+const groupInvoiceFileChange = (
+  entityType: string | null | undefined,
+  entityId: string | null | undefined,
+  facilityId: string | null,
+) =>
+  entityType === "purchase_invoice" && entityId && facilityId === null
+    ? ({
+        entity: "purchase_invoice",
+        entityId,
+        action: "upsert",
+        facilityId: null,
+        data: { id: entityId },
+      } as const)
     : null;
 
 /** Wire format (and sync-log payload). The storage key and workspace id stay on the server. */
@@ -168,12 +195,15 @@ export async function createAttachment(
   workspaceId: string,
   actorId: string,
   upload: ParsedUpload,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   try {
     const parsed = attachmentUploadFieldsSchema.safeParse(upload.fields);
     if (!parsed.success) throw badRequest("Invalid fields", parsed.error.issues);
     const fields = parsed.data;
+    const scoped = isScopedAttachmentTarget(fields.entityType);
     return await db.transaction(async (tx) => {
+      if (scoped) await lockWorkspaceLog(tx, workspaceId);
       const expenseClaim =
         fields.entityType === "expense_line" && fields.entityId
           ? await expenseReceiptForWrite(tx, workspaceId, fields.entityId, actorId)
@@ -185,6 +215,7 @@ export async function createAttachment(
       if (fields.entityType === "service_desk_message")
         throw badRequest("Attach files when posting the reply");
       if (fields.entityType && fields.entityId && !expenseClaim) {
+        if (scoped) await assertAttachmentFacility(tx, workspaceId, access, fields, "write");
         if (!(await attachmentTargetRegistry[fields.entityType].load(tx, workspaceId, fields.entityId)))
           throw badRequest("Unknown entityId");
       }
@@ -234,7 +265,8 @@ export async function insertAttachment(
   await recordChanges(tx, workspaceId, actorId, [
     parentChange ??
       // A candidate's files advance the candidate instead (its sync entry reaches managers only).
-      candidateFileChange(fields.entityType, fields.entityId) ?? {
+      candidateFileChange(fields.entityType, fields.entityId) ??
+      groupInvoiceFileChange(fields.entityType, fields.entityId, facilityId) ?? {
         entity: "attachment",
         entityId: row!.id,
         action: "upsert",
@@ -324,10 +356,16 @@ export async function deleteAttachment(
   actor: AttachmentActor,
   id: string,
   privateReceipt = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const storageKey = await db.transaction(async (tx) => {
     if (privateReceipt) await lockWorkspaceLog(tx, workspaceId);
-    const row = await getAttachment(tx, workspaceId, id);
+    let row = await getAttachment(tx, workspaceId, id);
+    if (!privateReceipt && isScopedAttachmentTarget(row.entityType)) {
+      await lockWorkspaceLog(tx, workspaceId);
+      row = await getAttachment(tx, workspaceId, id);
+    }
+    const facilityId = await assertAttachmentFacility(tx, workspaceId, access, row, "write");
     const claim =
       row.entityType === "expense_line" && row.entityId
         ? await expenseReceiptForWrite(tx, workspaceId, row.entityId, actor.id, actor.canManageRecordModule)
@@ -339,11 +377,12 @@ export async function deleteAttachment(
     await recordChanges(tx, workspaceId, actor.id, [
       claim
         ? expenseClaimChange(claim)
-        : (candidateFileChange(row.entityType, row.entityId) ?? {
+        : (candidateFileChange(row.entityType, row.entityId) ??
+          groupInvoiceFileChange(row.entityType, row.entityId, facilityId) ?? {
             entity: "attachment",
             entityId: id,
             action: "delete",
-            facilityId: await attachmentFacility(tx, workspaceId, row),
+            facilityId,
           }),
     ]);
     return row.storageKey;
@@ -370,11 +409,17 @@ export async function replaceAttachment(
   id: string,
   upload: ParsedUpload,
   privateReceipt = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   try {
     const result = await db.transaction(async (tx) => {
       if (privateReceipt) await lockWorkspaceLog(tx, workspaceId);
-      const old = await getAttachment(tx, workspaceId, id);
+      let old = await getAttachment(tx, workspaceId, id);
+      if (!privateReceipt && isScopedAttachmentTarget(old.entityType)) {
+        await lockWorkspaceLog(tx, workspaceId);
+        old = await getAttachment(tx, workspaceId, id);
+      }
+      const facilityId = await assertAttachmentFacility(tx, workspaceId, access, old, "write");
       const claim =
         old.entityType === "expense_line" && old.entityId
           ? await expenseReceiptForWrite(tx, workspaceId, old.entityId, actor.id, actor.canManageRecordModule)
@@ -401,8 +446,9 @@ export async function replaceAttachment(
         })
         .returning();
       const attachment = serializeAttachment(row!);
-      const privateFile = candidateFileChange(old.entityType, old.entityId);
-      const facilityId = await attachmentFacility(tx, workspaceId, old);
+      const privateFile =
+        candidateFileChange(old.entityType, old.entityId) ??
+        groupInvoiceFileChange(old.entityType, old.entityId, facilityId);
       const changes: Parameters<typeof recordChanges>[3] = [
         claim
           ? expenseClaimChange(claim)

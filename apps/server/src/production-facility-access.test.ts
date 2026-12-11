@@ -256,7 +256,7 @@ describe("production facility access", () => {
     const due = addWeeks(weekStart(day), 2);
     await ok(req("PUT", "/demand/lines", { lines: [{ itemId: pie.id, period: due, quantity: 30 }] }));
     const convert = async (extra: object) => {
-      const { snapshot } = await ok(req("GET", `/demand/material-plan?to=${due}`));
+      const { snapshot } = await ok(req("GET", `/demand/material-plan?to=${due}`, undefined, member));
       return req(
         "POST",
         "/demand/material-conversions",

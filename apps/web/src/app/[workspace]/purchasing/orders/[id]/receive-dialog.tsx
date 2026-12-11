@@ -23,6 +23,7 @@ import { HaccpDialog, SelectField } from "@/components/haccp-forms";
 import { formatLineAmount, lineTitle, lineUnitLabel } from "@/components/purchasing-badges";
 import type { PurchaseOrderDetail, PurchaseOrderLine } from "@/lib/api";
 import { unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
 import { NONE, parseNumber, purchasingApi, type LocationOption } from "../../purchasing-forms";
 
 type Outcome = "accepted" | "rejected" | "skip";
@@ -79,16 +80,26 @@ export function ReceiveDialog({
   // The API revalidates each line and supplier status when this delivery is submitted.
   const [o] = useState(givenOrder);
   const today = useWorkspaceToday();
+  const { facilities, canInFacility } = useWorkspace();
+  const activeFacilities = new Set(facilities.filter((f) => f.status === "active").map((f) => f.id));
   const receivable = o.lines.filter((l) => l.kind === "non_stock" || stock);
   const hiddenStockLines = o.lines.length - receivable.length;
   const anyStock = receivable.some((l) => l.kind === "stock");
-  // The order's delivery location is the default, unless it has been archived since (stock can't
-  // be put into an archived location).
-  const delivery = o.deliveryLocation?.status === "active" ? o.deliveryLocation : null;
+  // Locations at active facilities where the member can write to stock (the order's own first).
+  const writableLocations = given
+    .filter((l) => activeFacilities.has(l.facilityId) && canInFacility("stock", "write", l.facilityId))
+    .sort((a, b) => Number(b.facilityId === o.facilityId) - Number(a.facilityId === o.facilityId));
+  // The order's delivery location is the default, if active and writable.
+  const delivery =
+    o.deliveryLocation?.status === "active" &&
+    activeFacilities.has(o.facilityId) &&
+    canInFacility("stock", "write", o.facilityId)
+      ? o.deliveryLocation
+      : null;
   const locations =
-    delivery && !given.some((l) => l.id === delivery.id)
-      ? [{ id: delivery.id, name: delivery.name }, ...given]
-      : given;
+    delivery && !writableLocations.some((l) => l.id === delivery.id)
+      ? [{ id: delivery.id, name: delivery.name, facilityId: o.facilityId }, ...writableLocations]
+      : writableLocations;
   const defaultLocation = delivery?.id ?? locations[0]?.id ?? NONE;
   const tolerance = o.overDeliveryTolerancePercent;
   const mustQuarantine = o.supplier.approvalStatus === "pending";

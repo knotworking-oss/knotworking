@@ -8,6 +8,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import type { ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -132,6 +133,7 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
   const header = (o: Summary | Detail) => ({
     reference: o.reference,
     state: o.state,
+    facilityId: o.facilityId,
     supplier: supplierName(o.supplier),
     supplierReference: o.supplierReference,
     orderedOn: o.orderedOn,
@@ -214,6 +216,7 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         status: z.enum(purchaseOrderListStatuses).optional().describe("Default all."),
         supplier: z.string().max(200).optional().describe("Supplier id, code or exact name."),
         item: z.string().max(60).optional().describe("Item id or stock code: orders with a line for it."),
@@ -226,11 +229,13 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const [supplierId, itemId] = await Promise.all([
+      const [facility, supplierId, itemId] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
         a.supplier ? resolveSupplierId(api, slug, a.supplier) : undefined,
         a.item ? resolveItemId(api, slug, a.item) : undefined,
       ]);
       const page = await listOrders(api, slug, {
+        ...(facility ? { facilityIds: facility.id } : {}),
         ...(a.status ? { status: a.status } : {}),
         ...(supplierId ? { supplierId } : {}),
         ...(itemId ? { itemId } : {}),
@@ -452,6 +457,7 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
       annotations: DRAFT,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         order_id: z
           .string()
           .max(60)
@@ -534,7 +540,8 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const [supplierId, locationId, lines] = await Promise.all([
+      const [facility, supplierId, locationId, lines] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "write") : null,
         a.supplier ? resolveSupplierId(api, slug, a.supplier) : undefined,
         a.delivery_location ? resolveLocationId(api, slug, a.delivery_location) : undefined,
         a.lines
@@ -590,6 +597,7 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
           : undefined,
       ]);
       const fields = {
+        ...(facility ? { facilityId: facility.id } : {}),
         ...(a.expected_on !== undefined ? { expectedOn: a.expected_on } : {}),
         ...(a.delivery_location === null
           ? { deliveryLocationId: null }
@@ -807,16 +815,22 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: isoDate.optional(),
         to: isoDate.optional(),
       },
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
         p(api).suggestions.$get({
           param: { slug },
-          query: { ...(a.from ? { from: a.from } : {}), ...(a.to ? { to: a.to } : {}) },
+          query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
+            ...(a.from ? { from: a.from } : {}),
+            ...(a.to ? { to: a.to } : {}),
+          },
         }),
       );
       type S = (typeof res.covered)[number];
@@ -865,6 +879,7 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: isoDate.optional(),
         to: isoDate.optional(),
         supplier: z.string().max(200).optional().describe("Supplier id, code or exact name."),
@@ -872,11 +887,15 @@ export function registerPurchasingTools({ define, slugOf, workspaceParam }: Tool
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const supplierId = a.supplier ? await resolveSupplierId(api, slug, a.supplier) : undefined;
+      const [facility, supplierId] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
+        a.supplier ? resolveSupplierId(api, slug, a.supplier) : undefined,
+      ]);
       const res = await api.call(
         p(api)["supplier-performance"].$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...(supplierId ? { supplierId } : {}),

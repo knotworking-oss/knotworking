@@ -34,6 +34,7 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { SupplierApprovalBadge } from "@/components/item-badges";
 import {
@@ -70,9 +71,9 @@ export function OrderDetailView({
 }) {
   const currency = useWorkspaceCurrency();
   const time = useFormatDateTime();
-  const { can } = useWorkspace();
-  const canWrite = can("purchasing", "write");
-  const canSend = can("purchasing", "manage");
+  const { canInFacility, facilities } = useWorkspace();
+  const canWrite = canInFacility("purchasing", "write", o.facilityId);
+  const canSend = canInFacility("purchasing", "manage", o.facilityId);
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const [voiding, setVoiding] = useState<PurchaseDeliveryReceipt | null>(null);
   const draft = o.status === "draft";
@@ -89,6 +90,7 @@ export function OrderDetailView({
         <div className="flex flex-col gap-1">
           <h2 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight">
             {o.supplier.name}
+            {facilities.length > 1 && <FacilityChip facilityId={o.facilityId} facilities={facilities} />}
             <PurchaseOrderStateBadge state={o.state} />
             {o.overdue && <OverdueBadge />}
           </h2>
@@ -408,6 +410,7 @@ export function OrderDetailView({
                     <RecordFilesButton
                       entityType="purchase_receipt"
                       entityId={d.receipts[0].id}
+                      facilityId={o.facilityId}
                       title="Delivery files"
                       description={`${formatLongDate(d.receivedOn)}${d.deliveryReference ? `, note ${d.deliveryReference}` : ""}: delivery note, photos of the load.`}
                       label="Delivery note and photos"
@@ -468,6 +471,7 @@ export function OrderDetailView({
                           <RecordFilesButton
                             entityType="purchase_receipt_line"
                             entityId={r.id}
+                            facilityId={o.facilityId}
                             title={`Photos: ${name}`}
                             description={`Line ${r.lineNo ?? ""} of the delivery on ${formatLongDate(d.receivedOn)}: photos of this item as it arrived.`}
                             label="Photos"
@@ -490,7 +494,12 @@ export function OrderDetailView({
 
       <Card>
         <CardContent>
-          <RecordAttachments key={o.status} entityType="purchase_order" entityId={o.id} />
+          <RecordAttachments
+            key={o.status}
+            entityType="purchase_order"
+            entityId={o.id}
+            facilityId={o.facilityId}
+          />
         </CardContent>
       </Card>
 

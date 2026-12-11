@@ -27,10 +27,12 @@ import { Textarea } from "@knotworking/ui/components/textarea";
 import { Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityPicker } from "@/components/facilities";
 import { HaccpDialog, SelectField } from "@/components/haccp-forms";
 import { formatLineAmount } from "@/components/purchasing-badges";
 import type { PurchaseOrderDetail } from "@/lib/api";
 import { unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
 import {
   NONE,
   parseNumber,
@@ -124,7 +126,23 @@ export function OrderDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const { facilities, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
   const sent = order?.status === "sent";
+  const writableFacilities = facilities.filter(
+    (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
+  );
+  const pickerFacilities =
+    order && !writableFacilities.some((f) => f.id === order.facilityId)
+      ? [...facilities.filter((f) => f.id === order.facilityId), ...writableFacilities]
+      : writableFacilities;
+  const writableFacilityIds = new Set(writableFacilities.map((f) => f.id));
+  const initialFacility =
+    order?.facilityId ??
+    (defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
+      ? defaultFacilityId
+      : writableFacilities.length === 1
+        ? writableFacilities[0]!.id
+        : null);
   // Orderable suppliers; the order's own stays listed so the picker shows it.
   const suppliers = options.suppliers.filter(
     (s) => canOrderFromSupplier(s.approvalStatus) || s.id === order?.supplierId,
@@ -149,9 +167,15 @@ export function OrderDialog({
   const itemOf = (id: string) => items.find((i) => i.id === id);
 
   const [supplierId, setSupplierId] = useState(order?.supplierId ?? "");
+  const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const [expectedOn, setExpectedOn] = useState(order?.expectedOn ?? "");
+  const eligibleLocations = options.locations.filter((l) => {
+    if (sent) return l.facilityId === order!.facilityId;
+    if (!writableFacilityIds.has(l.facilityId) && l.id !== order?.deliveryLocationId) return false;
+    return facilityId ? l.facilityId === facilityId : true;
+  });
   const [locationId, setLocationId] = useState(
-    order?.deliveryLocationId ?? (options.locations.length === 1 ? options.locations[0]!.id : NONE),
+    order?.deliveryLocationId ?? (eligibleLocations.length === 1 ? eligibleLocations[0]!.id : NONE),
   );
   const [supplierReference, setSupplierReference] = useState(order?.supplierReference ?? "");
   const [notes, setNotes] = useState(order?.notes ?? "");
@@ -211,8 +235,10 @@ export function OrderDialog({
   const filled = lines.filter((l) =>
     l.kind === "stock" ? l.itemId || l.quantity : l.description.trim() || l.quantity,
   );
+  const needsFacility = pickerFacilities.length > 1 && !facilityId;
   const invalid =
     !supplierId ||
+    needsFacility ||
     filled.some(
       (l) =>
         (l.kind === "stock" ? !l.itemId : !l.description.trim()) ||
@@ -233,10 +259,12 @@ export function OrderDialog({
       disabled={invalid}
       onClose={onClose}
       onSubmit={async () => {
+        const deliveryLocationId = options.stock ? (locationId === NONE ? null : locationId) : undefined;
         const header = {
           expectedOn: expectedOn || null,
           // Without stock the location isn't shown: leave what the order has.
-          ...(options.stock ? { deliveryLocationId: locationId === NONE ? null : locationId } : {}),
+          ...(options.stock ? { deliveryLocationId } : {}),
+          ...(!sent && facilityId && (!order || facilityId !== order.facilityId) ? { facilityId } : {}),
           supplierReference: supplierReference.trim() || null,
           notes: notes.trim() || null,
         };
@@ -310,13 +338,29 @@ export function OrderDialog({
           />
           <FieldDescription>Needed to send, here or on every line.</FieldDescription>
         </Field>
+        <FacilityPicker
+          id="po-facility"
+          facilities={pickerFacilities}
+          value={facilityId}
+          disabled={sent}
+          noun={facilityNoun}
+          onChange={(next) => {
+            setFacilityId(next);
+            const current = options.locations.find((l) => l.id === locationId);
+            if (current && next && current.facilityId !== next) setLocationId(NONE);
+          }}
+        />
         {options.stock && (
           <SelectField
             id="po-location"
             label="Deliver to"
             value={locationId}
-            onChange={setLocationId}
-            options={[[NONE, "Not set"], ...options.locations.map((l) => [l.id, l.name] as const)]}
+            onChange={(next) => {
+              setLocationId(next);
+              const loc = options.locations.find((l) => l.id === next);
+              if (loc) setFacilityId(loc.facilityId);
+            }}
+            options={[[NONE, "Not set"], ...eligibleLocations.map((l) => [l.id, l.name] as const)]}
             description="Where the goods-in form puts stock lines by default."
           />
         )}

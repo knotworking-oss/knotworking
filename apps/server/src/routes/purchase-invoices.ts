@@ -48,13 +48,16 @@ export const purchaseInvoiceRoutes = new Hono<WorkspaceEnv>()
       c.json(await updateInvoiceTolerances(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"))),
   )
   .get("/purchasing/invoices", validate("query", purchaseInvoiceListQuerySchema), async (c) =>
-    c.json(await listInvoices(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listInvoices(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/purchasing/invoices/:id", validate("param", idParam), async (c) =>
-    c.json(await getInvoice(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await getInvoice(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .post("/purchasing/invoices", validate("json", purchaseInvoiceCreateSchema), async (c) =>
-    c.json(await createInvoice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await createInvoice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+      201,
+    ),
   )
   .patch(
     "/purchasing/invoices/:id",
@@ -68,15 +71,31 @@ export const purchaseInvoiceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
   .delete("/purchasing/invoices/:id", validate("param", idParam), async (c) => {
-    await deleteInvoice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await deleteInvoice(
+      c.var.db,
+      c.var.workspace.id,
+      c.var.user.id,
+      c.req.valid("param").id,
+      c.var.facilities,
+    );
     return c.body(null, 204);
   })
   .post("/purchasing/invoices/:id/revise", validate("param", idParam), async (c) =>
-    c.json(await reviseInvoice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id), 201),
+    c.json(
+      await reviseInvoice(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("param").id,
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   // ── A signed-in person, always ──
   .post(
@@ -93,6 +112,7 @@ export const purchaseInvoiceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   );

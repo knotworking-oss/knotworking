@@ -8,17 +8,18 @@ import {
 } from "@knotworking/core";
 import {
   lockWorkspaceLog,
+  purchaseOrders,
   recordChanges,
   productionLines,
   stockLocations,
   workspaceMembers,
   workspaces,
 } from "@knotworking/db";
-import { and, eq, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNull } from "drizzle-orm";
 import { Hono, type Context, type Next } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
-import { badRequest, notFound } from "../errors";
+import { ApiError, badRequest, notFound } from "../errors";
 import { forbidTokens } from "../middleware/auth";
 import { assertFacility } from "../middleware/facilities";
 import { assertModule, canRead } from "../middleware/modules";
@@ -150,6 +151,27 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
             ),
           );
         if (!location) throw notFound("Stock location");
+        if (location.facilityId !== facilityId) {
+          const [openOrder] = await tx
+            .select({ id: purchaseOrders.id, reference: purchaseOrders.reference })
+            .from(purchaseOrders)
+            .where(
+              and(
+                eq(purchaseOrders.workspaceId, workspace.id),
+                eq(purchaseOrders.deliveryLocationId, id),
+                inArray(purchaseOrders.status, ["draft", "sent"]),
+                isNull(purchaseOrders.deletedAt),
+              ),
+            )
+            .limit(1);
+          if (openOrder) {
+            throw new ApiError(
+              409,
+              "location_has_open_orders",
+              `${openOrder.reference} still delivers to ${location.name}; change its delivery location before moving this location to another facility`,
+            );
+          }
+        }
         await tx
           .update(stockLocations)
           .set({ facilityId, facilityDefaulted: false })

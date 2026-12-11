@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { roundQuantity } from "./items";
 import { PRICE_DECIMALS, VALUE_DECIMALS } from "./purchasing";
+import { facilityIdsQuery } from "./stock";
 
 /**
  * Purchasing module: a supplier's credit notes. A credit note is its own document against one
@@ -192,6 +193,7 @@ export const purchaseCreditNoteListQuerySchema = z
     /** Inclusive, on the credit date. */
     from: isoDate.optional(),
     to: isoDate.optional(),
+    facilityIds: facilityIdsQuery,
     limit: z.coerce.number().int().min(1).max(500).default(100),
     offset: z.coerce.number().int().min(0).default(0),
   })

@@ -717,6 +717,20 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["stock", "production", "quality"],
     defaultAccess: "none",
     defaultActive: true,
+    // Orders and supplier invoices carry a facility. Lines, receipts and emails follow their order;
+    // invoice lines and credit notes follow their invoice. Settings and supplier prices stay shared.
+    facilityScope: {
+      purchase_order: "required",
+      purchase_order_line: "derived:purchase_order",
+      purchase_receipt: "derived:purchase_order",
+      purchase_order_email: "derived:purchase_order",
+      purchase_invoice: "optional",
+      purchase_invoice_line: "derived:purchase_invoice",
+      purchase_credit_note: "derived:purchase_invoice",
+      purchase_credit_note_line: "derived:purchase_credit_note",
+      purchasing_settings: "never",
+      purchase_supplier_price: "never",
+    },
     syncEntities: [
       "purchase_order",
       "purchase_order_line",

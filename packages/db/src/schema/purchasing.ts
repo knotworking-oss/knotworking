@@ -36,8 +36,10 @@ import {
   text,
   uniqueIndex,
   uuid,
+  boolean,
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { items, suppliers } from "./items";
 import { stockLocations, stockLots, stockMovements } from "./stock";
@@ -51,6 +53,16 @@ export const purchaseOrders = pgTable(
     id: pk(),
     workspaceId: workspaceRef(),
     reference: text("reference").notNull(),
+    /**
+     * The facility the order delivers to: its delivery location's, or chosen when it has none
+     * (a non-stock order). Its lines, receipts and emails follow it. A BEFORE INSERT trigger fills an
+     * omitted one from the delivery location, else the workspace primary.
+     */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0166 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     supplierId: uuid("supplier_id").notNull(),
     status: text("status").$type<PurchaseOrderStatus>().notNull().default("draft"),
     /** Set when sent. */
@@ -87,6 +99,12 @@ export const purchaseOrders = pgTable(
   },
   (t) => [
     uniqueIndex("purchase_orders_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "purchase_orders_workspace_facility_fk",
+    }),
+    index("purchase_orders_facility_idx").on(t.workspaceId, t.facilityId, t.status),
     foreignKey({
       name: "purchase_orders_supplier_id_workspace_fk",
       columns: [t.workspaceId, t.supplierId],
@@ -276,6 +294,15 @@ export const purchaseInvoices = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /**
+     * The facility the invoice is for: the facility of the orders it matches (all its order lines
+     * are on orders there), or explicitly chosen for a site charge-only invoice. Null for an
+     * unmatched or legacy multi-facility invoice, which is visible only with all-facilities access.
+     * Its lines and credit notes follow it.
+     */
+    facilityId: uuid("facility_id"),
+    /** Flagged during the 0166 upgrade for legacy multi-facility invoices requiring admin review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     supplierId: uuid("supplier_id").notNull(),
     invoiceNumber: text("invoice_number").notNull(),
     /** 1, then one more for each correction. */
@@ -306,6 +333,12 @@ export const purchaseInvoices = pgTable(
   },
   (t) => [
     uniqueIndex("purchase_invoices_workspace_id_key").on(t.workspaceId, t.id),
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "purchase_invoices_workspace_facility_fk",
+    }),
+    index("purchase_invoices_facility_idx").on(t.workspaceId, t.facilityId, t.status),
     foreignKey({
       name: "purchase_invoices_supplier_id_workspace_fk",
       columns: [t.workspaceId, t.supplierId],

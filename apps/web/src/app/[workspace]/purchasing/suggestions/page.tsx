@@ -1,4 +1,9 @@
-import { addDays, PURCHASE_SUGGESTIONS_DEFAULT_DAYS, PURCHASE_SUGGESTIONS_MAX_DAYS } from "@knotworking/core";
+import {
+  addDays,
+  parseFacilityParam,
+  PURCHASE_SUGGESTIONS_DEFAULT_DAYS,
+  PURCHASE_SUGGESTIONS_MAX_DAYS,
+} from "@knotworking/core";
 import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
 import { Button } from "@knotworking/ui/components/button";
 import { Field, FieldLabel } from "@knotworking/ui/components/field";
@@ -7,7 +12,7 @@ import { Factory } from "lucide-react";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
 import { PurchasingNav } from "@/components/purchasing-nav";
-import { getPurchaseSuggestions, getWorkspaceToday } from "@/lib/api";
+import { getFacilities, getPurchaseSuggestions, getWorkspaceToday } from "@/lib/api";
 import { loadOrderOptions } from "../options";
 import { SuggestionsBoard } from "./suggestions-board";
 
@@ -24,16 +29,22 @@ export default async function SuggestionsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ from?: string; to?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; facility?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
-  const today = await getWorkspaceToday(slug);
+  const [today, register] = await Promise.all([getWorkspaceToday(slug), getFacilities(slug)]);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
   const from = ISO.test(search.from ?? "") ? search.from! : today;
   let to = ISO.test(search.to ?? "") ? search.to! : addDays(from, PURCHASE_SUGGESTIONS_DEFAULT_DAYS);
   if (to < from) to = from;
   if (to > addDays(from, PURCHASE_SUGGESTIONS_MAX_DAYS)) to = addDays(from, PURCHASE_SUGGESTIONS_MAX_DAYS);
   const [result, options] = await Promise.all([
-    getPurchaseSuggestions(slug, { from, to }),
+    getPurchaseSuggestions(slug, { from, to, ...(facilityIds ? { facilityIds } : {}) }),
     loadOrderOptions(slug),
   ]);
   return (
@@ -46,6 +57,7 @@ export default async function SuggestionsPage({
           <PurchasingNav slug={slug} />
           <h2 className="text-xl font-semibold tracking-tight">Suggestions</h2>
           <form className="flex flex-wrap items-end gap-3">
+            {search.facility && <input type="hidden" name="facility" value={search.facility} />}
             <Field className="w-44">
               <FieldLabel htmlFor="sug-from">Batches from</FieldLabel>
               <Input id="sug-from" name="from" type="date" required defaultValue={from} />
@@ -59,7 +71,13 @@ export default async function SuggestionsPage({
             </Button>
           </form>
           {result.data ? (
-            <SuggestionsBoard slug={slug} data={result.data} options={options} />
+            <SuggestionsBoard
+              slug={slug}
+              facility={search.facility}
+              selectedFacilityId={selected !== "all" && selected.length === 1 ? selected[0] : null}
+              data={result.data}
+              options={options}
+            />
           ) : (
             <Alert>
               <Factory />

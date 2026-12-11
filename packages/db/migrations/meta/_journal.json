@@ -1044,6 +1044,13 @@
       "when": 1796997662789,
       "tag": "0165_production_line_facilities",
       "breakpoints": true
+    },
+    {
+      "idx": 149,
+      "version": "7",
+      "when": 1797003208042,
+      "tag": "0166_purchasing_facilities",
+      "breakpoints": true
     }
   ]
 }

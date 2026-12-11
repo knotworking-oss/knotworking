@@ -1,8 +1,8 @@
-import type { PurchaseCreditNoteListStatus } from "@knotworking/core";
+import { parseFacilityParam, type PurchaseCreditNoteListStatus } from "@knotworking/core";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
 import { PurchasingNav } from "@/components/purchasing-nav";
-import { canReadModule, getPurchaseCreditNotes, getSuppliers } from "@/lib/api";
+import { canReadModule, getFacilities, getPurchaseCreditNotes, getSuppliers } from "@/lib/api";
 import { CreditNotesBoard } from "./credit-notes-board";
 
 export const metadata: Metadata = { title: "Supplier credit notes" };
@@ -19,13 +19,21 @@ export default async function PurchaseCreditNotesPage({
     q?: string;
     supplier?: string;
     invoice?: string;
+    facility?: string;
     offset?: string;
   }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
   const status = FILTERS.find((f) => f === search.status) ?? "current";
   const q = search.q?.trim() || undefined;
-  const suppliers = (await canReadModule(slug, "items"))
+  const [register, canItems] = await Promise.all([getFacilities(slug), canReadModule(slug, "items")]);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const suppliers = canItems
     ? (await getSuppliers(slug)).suppliers.map((s) => ({
         id: s.id,
         name: s.name,
@@ -41,6 +49,7 @@ export default async function PurchaseCreditNotesPage({
     ...(q ? { q } : {}),
     ...(supplierId ? { supplierId } : {}),
     ...(invoiceId ? { invoiceId } : {}),
+    ...(facilityIds ? { facilityIds } : {}),
     ...(offset ? { offset: String(offset) } : {}),
   });
   return (
@@ -57,6 +66,7 @@ export default async function PurchaseCreditNotesPage({
             q={q ?? ""}
             supplierId={supplierId ?? null}
             invoiceId={invoiceId ?? null}
+            facility={search.facility}
             page={page}
             suppliers={suppliers}
           />

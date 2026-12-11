@@ -500,6 +500,222 @@ const PRODUCTION_FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
 
 Object.assign(FIXTURES, PRODUCTION_FIXTURES);
 
+// ─── Purchasing fixtures: one sent order, delivery, email, invoice & credit note at each facility ───
+
+const supplierId = (h: Harness) =>
+  once("supplier", async () => {
+    const s = await created(
+      h.req("owner", "POST", "/suppliers", {
+        name: "Leak Mill",
+        code: "LEAK-MILL",
+        email: "orders@leakmill.example",
+      }),
+    );
+    await created(h.req("owner", "POST", `/suppliers/${s.id}/approval`, { status: "approved" }));
+    return s.id as string;
+  });
+
+const facilityOfOrder = new Map<string, string>();
+const orderLineOfOrder = new Map<string, string>();
+const orderAt = (h: Harness, facilityId: string) =>
+  once(`po:${facilityId}`, async () => {
+    const order = await created(
+      h.req("owner", "POST", "/purchasing/orders", {
+        supplierId: await supplierId(h),
+        deliveryLocationId: await storeAt(h, facilityId),
+        expectedOn: DAY,
+        lines: [{ kind: "stock", itemId: await ingredientId(h), quantity: 10, unit: "kg", unitPrice: 2.5 }],
+      }),
+    );
+    await created(h.req("owner", "POST", `/purchasing/orders/${order.id}/send`, { orderedOn: DAY }));
+    facilityOfOrder.set(order.id, facilityId);
+    orderLineOfOrder.set(order.id, order.lines[0].id);
+    return order.id as string;
+  });
+
+const facilityOfInvoice = new Map<string, string>();
+const invoiceLineOfInvoice = new Map<string, string>();
+const invoiceAt = (h: Harness, facilityId: string) =>
+  once(`pi:${facilityId}`, async () => {
+    const orderId = await orderAt(h, facilityId);
+    const inv = await created(
+      h.req("owner", "POST", "/purchasing/invoices", {
+        supplierId: await supplierId(h),
+        invoiceNumber: `LEAK-INV-${facilityId.slice(-6)}`,
+        invoiceDate: DAY,
+        lines: [{ kind: "order", orderLineId: orderLineOfOrder.get(orderId)!, quantity: 5, unitPrice: 2.5 }],
+      }),
+    );
+    await created(
+      h.req("owner", "POST", `/purchasing/invoices/${inv.id}/approve`, { reason: "Leak suite seed" }),
+    );
+    facilityOfInvoice.set(inv.id, facilityId);
+    invoiceLineOfInvoice.set(inv.id, inv.lines[0].id);
+    return inv.id as string;
+  });
+
+const creditNoteAt = (h: Harness, facilityId: string) =>
+  once(`pcn:${facilityId}`, async () => {
+    const invId = await invoiceAt(h, facilityId);
+    const cn = await created(
+      h.req("owner", "POST", "/purchasing/credit-notes", {
+        invoiceId: invId,
+        creditNoteNumber: `LEAK-CN-${facilityId.slice(-6)}`,
+        creditDate: DAY,
+        lines: [
+          {
+            kind: "invoice_line",
+            invoiceLineId: invoiceLineOfInvoice.get(invId)!,
+            reason: "price",
+            quantity: 1,
+            unitPrice: 0.5,
+          },
+        ],
+      }),
+    );
+    return cn.id as string;
+  });
+
+const purchasingSurfaces = {
+  bootstrap: "n/a: purchasing is fetched on demand",
+  search: "n/a: purchasing is not indexed for search",
+  exports: "n/a: purchasing exports go through the scoped list routes",
+} as const;
+
+const PURCHASING_FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
+  purchase_order: {
+    create: orderAt,
+    list: "/purchasing/orders?status=all",
+    get: (id) => `/purchasing/orders/${id}`,
+    write: (id) => ({ method: "PATCH", path: `/purchasing/orders/${id}`, json: { notes: "Changed" } }),
+    ...purchasingSurfaces,
+    bi: async (h, ids) => {
+      const spec = {
+        dataset: "purchase_orders",
+        measures: ["order_count"],
+        groupBy: [{ dim: "facility" }],
+      };
+      const [atA, atB] = [facilityOfOrder.get(ids.a)!, facilityOfOrder.get(ids.b)!];
+      for (const viewer of ["everyone", "restricted", "token"] as const) {
+        const res = await h.req(viewer, "GET", `/bi/query?spec=${encodeURIComponent(JSON.stringify(spec))}`);
+        const result = JSON.stringify(await res.json());
+        expect(res.status, result).toBe(200);
+        expect(result, viewer).toContain(atA);
+        expect(result.includes(atB), viewer).toBe(viewer === "everyone");
+      }
+    },
+    mcp: "n/a: list_ and get_purchase_order call the token routes exercised above",
+  },
+  purchase_order_line: {
+    create: async (h, facilityId) => {
+      const orderId = await orderAt(h, facilityId);
+      return orderLineOfOrder.get(orderId)!;
+    },
+    list: "n/a: read through their purchase order, whose fixture checks the list",
+    get: "n/a: read through their purchase order, whose fixture checks the get",
+    write: "n/a: lines are edited through their purchase order (PATCH /purchasing/orders/:id)",
+    ...purchasingSurfaces,
+    bi: "n/a: the purchase_order fixture checks the purchase_orders dataset",
+    mcp: "n/a: read through get_purchase_order, exercised above",
+  },
+  purchase_receipt: {
+    create: async (h, facilityId) => {
+      const orderId = await orderAt(h, facilityId);
+      const res = await created(
+        h.req("owner", "POST", `/purchasing/orders/${orderId}/receipts`, {
+          receivedOn: DAY,
+          lines: [
+            {
+              lineId: orderLineOfOrder.get(orderId)!,
+              outcome: "accepted",
+              quantity: 5,
+              locationId: await storeAt(h, facilityId),
+            },
+          ],
+        }),
+      );
+      return res.receipts[0].id as string;
+    },
+    list: "n/a: read through their purchase order, whose fixture checks the list",
+    get: "n/a: read through their purchase order, whose fixture checks the get",
+    write: "n/a: receipts are append-only; voiding is person-only and checked in purchasing-facility-access",
+    ...purchasingSurfaces,
+    bi: "n/a: receipts have no BI dataset of their own",
+    mcp: "n/a: receive_purchase_order calls the token order route exercised above",
+  },
+  purchase_order_email: {
+    create: async (h, facilityId) => {
+      const orderId = await orderAt(h, facilityId);
+      const res = await created(h.req("owner", "POST", `/purchasing/orders/${orderId}/email`, {}));
+      return res.email.id as string;
+    },
+    list: "n/a: read through their purchase order",
+    get: "n/a: read through their purchase order",
+    write: "n/a: email log entries are append-only",
+    ...purchasingSurfaces,
+    bi: "n/a: email log entries have no BI dataset",
+    mcp: "n/a: read through get_purchase_order",
+  },
+  purchase_invoice: {
+    create: invoiceAt,
+    list: "/purchasing/invoices?status=all",
+    get: (id) => `/purchasing/invoices/${id}`,
+    write: (id) => ({ method: "POST", path: `/purchasing/invoices/${id}/revise` }),
+    ...purchasingSurfaces,
+    bi: async (h, ids) => {
+      const spec = {
+        dataset: "purchase_invoices",
+        measures: ["invoice_count"],
+        groupBy: [{ dim: "facility" }],
+      };
+      const [atA, atB] = [facilityOfInvoice.get(ids.a)!, facilityOfInvoice.get(ids.b)!];
+      for (const viewer of ["everyone", "restricted", "token"] as const) {
+        const res = await h.req(viewer, "GET", `/bi/query?spec=${encodeURIComponent(JSON.stringify(spec))}`);
+        const result = JSON.stringify(await res.json());
+        expect(res.status, result).toBe(200);
+        expect(result, viewer).toContain(atA);
+        expect(result.includes(atB), viewer).toBe(viewer === "everyone");
+      }
+    },
+    mcp: "n/a: list_ and get_purchase_invoice call the token routes exercised above",
+  },
+  purchase_invoice_line: {
+    create: async (h, facilityId) => {
+      const invId = await invoiceAt(h, facilityId);
+      return invoiceLineOfInvoice.get(invId)!;
+    },
+    list: "n/a: read through their supplier invoice",
+    get: "n/a: read through their supplier invoice",
+    write: "n/a: lines are edited through their supplier invoice",
+    ...purchasingSurfaces,
+    bi: "n/a: the purchase_invoice fixture checks the purchase_invoices dataset",
+    mcp: "n/a: read through get_purchase_invoice",
+  },
+  purchase_credit_note: {
+    create: creditNoteAt,
+    list: "/purchasing/credit-notes?status=all",
+    get: (id) => `/purchasing/credit-notes/${id}`,
+    write: (id) => ({ method: "PATCH", path: `/purchasing/credit-notes/${id}`, json: { notes: "Changed" } }),
+    ...purchasingSurfaces,
+    bi: "n/a: credit notes have no BI dataset",
+    mcp: "n/a: list_purchase_credit_notes calls the token route exercised above",
+  },
+  purchase_credit_note_line: {
+    create: async (h, facilityId) => {
+      await creditNoteAt(h, facilityId);
+      return newest(h, "purchase_credit_note_line");
+    },
+    list: "n/a: read through their credit note",
+    get: "n/a: read through their credit note",
+    write: "n/a: lines are edited through their credit note",
+    ...purchasingSurfaces,
+    bi: "n/a: credit notes have no BI dataset",
+    mcp: "n/a: read through list_purchase_credit_notes",
+  },
+};
+
+Object.assign(FIXTURES, PURCHASING_FIXTURES);
+
 /**
  * Platform entities with a test of their own instead of a fixture: attachments take their facility
  * from the record they hang on (the attachments surface), and `facility_scope` changes are about a
@@ -557,7 +773,7 @@ describe("facility leak suite", () => {
   };
 
   beforeAll(async () => {
-    ctx = await makeApp({ seed: true });
+    ctx = await makeApp({ seed: true, mailer: { configured: true, async send() {} } });
     owner = (await signIn(ctx, "ada@knotworking.dev")).cookie;
     restrictedCookie = (await signIn(ctx, "marcus@knotworking.dev")).cookie;
     everyoneCookie = (await signIn(ctx, "priya@knotworking.dev")).cookie;
@@ -567,7 +783,7 @@ describe("facility leak suite", () => {
       const id = boot.users.find((u: { email: string }) => u.email === email).id;
       for (const module of ["items", "stock", "bi"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "write" }));
-      for (const module of ["recipes", "food_items", "labels", "production"])
+      for (const module of ["recipes", "food_items", "labels", "production", "purchasing"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "manage" }));
     }
     a = (await okJson(h.req("owner", "POST", "/facilities", { code: "A", name: "Facility A" }), 201)).id;
@@ -600,10 +816,8 @@ describe("facility leak suite", () => {
     expect(missingFixtures(entitiesNeedingFixtures())).toEqual([]);
     // It bites: a module declaring a scoped entity without a fixture fails here.
     expect(
-      missingFixtures(
-        entitiesNeedingFixtures([{ module: "purchasing", entity: "purchase_order", cls: "required" }]),
-      ),
-    ).toEqual(["purchase_order"]);
+      missingFixtures(entitiesNeedingFixtures([{ module: "despatch", entity: "despatch", cls: "required" }])),
+    ).toEqual(["despatch"]);
   });
 
   it("runs against every registered facility fixture", () => {
@@ -800,7 +1014,10 @@ describe("facility leak suite", () => {
     // whose code ends in "@B" are at B.
     const target = attachmentTargetRegistry.item;
     const facilityOfItem = new Map<string, string>();
-    target.facility = async (_db, _ws, id) => facilityOfItem.get(id) ?? null;
+    target.facility = async (_db, _ws, id) => {
+      const f = facilityOfItem.get(id);
+      return f ? { facilityId: f } : null;
+    };
     try {
       const itemAt = async (facilityId: string, code: string) => {
         const item = await okJson(

@@ -108,10 +108,18 @@ function assertProductionReadable(c: Context<WorkspaceEnv>) {
 export const purchasingRoutes = new Hono<WorkspaceEnv>()
   // ── Orders ──
   .get("/purchasing/orders", validate("query", purchaseOrderListQuerySchema), async (c) =>
-    c.json(orderView(c, await listOrders(c.var.db, c.var.workspace.id, c.req.valid("query")))),
+    c.json(
+      orderView(
+        c,
+        await listOrders(c.var.db, c.var.workspace.id, c.req.valid("query"), undefined, c.var.facilities),
+      ),
+    ),
   )
   .get("/purchasing/orders/:id", validate("param", idParam), async (c) => {
-    const order = orderView(c, await getOrder(c.var.db, c.var.workspace.id, c.req.valid("param").id));
+    const order = orderView(
+      c,
+      await getOrder(c.var.db, c.var.workspace.id, c.req.valid("param").id, undefined, c.var.facilities),
+    );
     const flags = await qualityFlags(c, [order.supplier.id]);
     // Null when quality is off or unreadable; otherwise the supplier's open non-conformances.
     return c.json({
@@ -139,6 +147,7 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("json"),
           undefined,
           stockCheck(c),
+          c.var.facilities,
         ),
       ),
       201,
@@ -160,12 +169,13 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
             c.req.valid("json"),
             undefined,
             stockCheck(c),
+            c.var.facilities,
           ),
         ),
       ),
   )
   .delete("/purchasing/orders/:id", validate("param", idParam), async (c) => {
-    await deleteOrder(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await deleteOrder(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id, c.var.facilities);
     return c.body(null, 204);
   })
   // Goods-in against the order: agents may record deliveries, as with stock goods-in.
@@ -186,6 +196,7 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
             undefined,
             stockCheck(c),
             c.var.activeModules.includes("food_items"),
+            c.var.facilities,
           ),
         ),
         201,
@@ -210,6 +221,8 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            undefined,
+            c.var.facilities,
           ),
         ),
       ),
@@ -233,6 +246,8 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
             id,
             receiptId,
             c.req.valid("json"),
+            undefined,
+            c.var.facilities,
           ),
         ),
       );
@@ -274,6 +289,7 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
               mayOverride:
                 c.var.credential.kind !== "token" && hasModuleLevel(c.var.workspace.modules.items, "manage"),
             },
+            c.var.facilities,
           ),
         ),
       ),
@@ -295,6 +311,8 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
           { id: c.var.user.id, name: c.var.user.name },
           c.req.valid("param").id,
           c.req.valid("json"),
+          undefined,
+          c.var.facilities,
         ),
       ),
   )
@@ -313,6 +331,8 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            undefined,
+            c.var.facilities,
           ),
         ),
       ),
@@ -332,6 +352,8 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            undefined,
+            c.var.facilities,
           ),
         ),
       ),
@@ -340,9 +362,18 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
   // ── Suggestions from production's shortfall (computed on read) ──
   .get("/purchasing/suggestions", validate("query", purchaseSuggestionsQuerySchema), async (c) => {
     assertProductionReadable(c);
-    const range = purchaseSuggestionsRange(c.req.valid("query"), todayIn(c));
+    const query = c.req.valid("query");
+    const range = purchaseSuggestionsRange(query, todayIn(c));
     if (range.error) throw badRequest(range.error);
-    return c.json(await getSuggestions(c.var.db, c.var.workspace.id, { from: range.from, to: range.to }));
+    return c.json(
+      await getSuggestions(
+        c.var.db,
+        c.var.workspace.id,
+        { from: range.from, to: range.to, ...(query.facilityIds ? { facilityIds: query.facilityIds } : {}) },
+        undefined,
+        c.var.facilities,
+      ),
+    );
   })
   // Draft orders from a chosen proposal, all or nothing, each as `POST /purchasing/orders`.
   .post("/purchasing/suggestions", validate("json", purchaseSuggestionsCreateSchema), async (c) =>
@@ -356,6 +387,7 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("json"),
           undefined,
           stockCheck(c),
+          c.var.facilities,
         ),
       ),
       201,
@@ -391,7 +423,13 @@ export const purchasingRoutes = new Hono<WorkspaceEnv>()
 
   // ── Supplier performance ──
   .get("/purchasing/supplier-performance", validate("query", supplierPerformanceQuerySchema), async (c) => {
-    const performance = await getSupplierPerformance(c.var.db, c.var.workspace.id, c.req.valid("query"));
+    const performance = await getSupplierPerformance(
+      c.var.db,
+      c.var.workspace.id,
+      c.req.valid("query"),
+      undefined,
+      c.var.facilities,
+    );
     const flags = await qualityFlags(
       c,
       performance.suppliers.map((s) => s.supplier.id),

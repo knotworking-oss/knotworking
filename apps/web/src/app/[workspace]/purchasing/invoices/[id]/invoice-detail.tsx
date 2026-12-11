@@ -20,6 +20,7 @@ import { BadgeCheck, CopyPlus, Pencil, ReceiptText, Trash2, TriangleAlert } from
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { RecordAttachments } from "@/components/record-attachments";
 import {
@@ -54,9 +55,9 @@ export function InvoiceDetailView({
   const currency = useWorkspaceCurrency();
   // Times in the workspace's time zone, the same on the server render and in the browser.
   const time = useFormatDateTime();
-  const { can } = useWorkspace();
-  const canWrite = can("purchasing", "write");
-  const canApprove = can("purchasing", "manage");
+  const { canInFacility, facilities } = useWorkspace();
+  const canWrite = canInFacility("purchasing", "write", inv.facilityId);
+  const canApprove = canInFacility("purchasing", "manage", inv.facilityId);
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const draft = inv.status === "draft";
   const mismatched = inv.lines.filter((l) => l.match?.status === "mismatch");
@@ -67,6 +68,9 @@ export function InvoiceDetailView({
         <div className="flex flex-col gap-1">
           <h2 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight">
             {inv.supplier.name}
+            {facilities.length > 1 && (
+              <FacilityChip facilityId={inv.facilityId} facilities={facilities} showGroup />
+            )}
             <InvoiceStatusBadge status={inv.status} version={inv.version} />
             <MatchStatusBadge status={inv.matchStatus} />
           </h2>
@@ -204,7 +208,12 @@ export function InvoiceDetailView({
 
       <Card>
         <CardContent>
-          <RecordAttachments key={inv.status} entityType="purchase_invoice" entityId={inv.id} />
+          <RecordAttachments
+            key={inv.status}
+            entityType="purchase_invoice"
+            entityId={inv.id}
+            facilityId={inv.facilityId}
+          />
         </CardContent>
       </Card>
 

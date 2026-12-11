@@ -18,10 +18,12 @@ import { Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
+import { FacilityPicker } from "@/components/facilities";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { formatPrice, lineUnitLabel } from "@/components/purchasing-badges";
 import type { PurchaseInvoiceDetail } from "@/lib/api";
 import { errorMessage, unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
 import { useWorkspaceToday } from "@/lib/workspace-time";
 import { NONE, parseNumber, purchasingApi, type SupplierOption } from "../purchasing-forms";
 
@@ -43,7 +45,7 @@ type DraftLine =
     }
   | { key: string; kind: "charge"; description: string; quantity: string; unitPrice: string };
 
-type OrderChoice = { id: string; reference: string; state: string };
+type OrderChoice = { id: string; reference: string; state: string; facilityId: string };
 
 let seq = 0;
 const key = () => `l${++seq}`;
@@ -92,8 +94,28 @@ export function InvoiceDialog({
 }) {
   const currency = useWorkspaceCurrency();
   const router = useRouter();
+  const { facilities, facilityAccess, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
   const revision = Boolean(invoice?.supersedesId);
+  const writableFacilities = facilities.filter(
+    (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
+  );
+  const pickerFacilities =
+    invoice?.facilityId && !writableFacilities.some((f) => f.id === invoice.facilityId)
+      ? [...facilities.filter((f) => f.id === invoice.facilityId), ...writableFacilities]
+      : writableFacilities;
+  const writableFacilityIds = new Set(writableFacilities.map((f) => f.id));
+  const writableKey = writableFacilities.map((f) => f.id).join(",");
+  const initialFacility = invoice
+    ? invoice.facilityId
+    : writableFacilities.length === 1
+      ? writableFacilities[0]!.id
+      : facilityAccess.all
+        ? null
+        : defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
+          ? defaultFacilityId
+          : null;
   const [supplierId, setSupplierId] = useState(invoice?.supplierId ?? "");
+  const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const [invoiceNumber, setInvoiceNumber] = useState(invoice?.invoiceNumber ?? "");
   // The invoice is dated in the workspace's time zone, not the browser's.
   const today = useWorkspaceToday();
@@ -113,23 +135,28 @@ export function InvoiceDialog({
       purchasingApi().orders.$get({ param: { slug }, query: { supplierId, status: "all", limit: "200" } }),
     )
       .then((r) => {
-        if (live)
+        if (live) {
+          const activeWritable = new Set(writableKey ? writableKey.split(",") : []);
           setOrders(
             r.orders
-              .filter((o) => o.status === "sent" || o.status === "closed")
-              .map((o) => ({ id: o.id, reference: o.reference, state: o.state })),
+              .filter(
+                (o) => (o.status === "sent" || o.status === "closed") && activeWritable.has(o.facilityId),
+              )
+              .map((o) => ({ id: o.id, reference: o.reference, state: o.state, facilityId: o.facilityId })),
           );
+        }
       })
       .catch(() => live && setOrders([]));
     return () => {
       live = false;
     };
-  }, [slug, supplierId]);
+  }, [slug, supplierId, writableKey]);
 
   async function addOrder(orderId: string) {
     try {
       const order = await unwrap(purchasingApi().orders[":id"].$get({ param: { slug, id: orderId } }));
       if (!supplierId) setSupplierId(order.supplier.id);
+      setFacilityId(order.facilityId);
       // Each line comes in at what was received and not yet invoiced on approved invoices; lines with
       // nothing left to invoice are left out (add them by hand from another order pick if needed).
       const have = new Set(lines.flatMap((l) => (l.kind === "order" ? [l.orderLineId] : [])));
@@ -184,6 +211,17 @@ export function InvoiceDialog({
       (p.line.kind === "order" && p.unitPrice < 0) ||
       (p.line.kind === "charge" && !p.line.description.trim()),
   );
+  const hasOrderLines = lines.some((l) => l.kind === "order");
+  const eligibleOrders = hasOrderLines
+    ? facilityId
+      ? orders.filter((o) => o.facilityId === facilityId)
+      : []
+    : revision && invoice
+      ? invoice.facilityId
+        ? orders.filter((o) => o.facilityId === invoice.facilityId)
+        : []
+      : orders;
+  const needsFacility = !hasOrderLines && !facilityAccess.all && pickerFacilities.length > 0 && !facilityId;
   const net = parsed.reduce((sum, p) => sum + (p.quantity ?? 0) * (p.unitPrice ?? 0), 0);
   const vatValue = parseNumber(vat);
 
@@ -198,7 +236,13 @@ export function InvoiceDialog({
       description="A draft until a person with manage access approves it for payment. Quantities and prices are per the order line's unit; each line is matched against the order and what was received."
       submitLabel={invoice ? "Save draft" : "Save as draft"}
       disabled={
-        !supplierId || !invoiceNumber.trim() || !invoiceDate || invalid || vatValue === null || vatValue < 0
+        !supplierId ||
+        !invoiceNumber.trim() ||
+        !invoiceDate ||
+        needsFacility ||
+        invalid ||
+        vatValue === null ||
+        vatValue < 0
       }
       onClose={onClose}
       onSubmit={async () => {
@@ -207,6 +251,11 @@ export function InvoiceDialog({
           dueDate: dueDate || null,
           vat: vatValue ?? 0,
           notes: notes.trim() || null,
+          ...(!revision &&
+          !hasOrderLines &&
+          (invoice ? facilityId !== invoice.facilityId : facilityId !== null)
+            ? { facilityId }
+            : {}),
           lines: parsed.map(({ line, quantity, unitPrice }) =>
             line.kind === "order"
               ? {
@@ -301,6 +350,15 @@ export function InvoiceDialog({
             onChange={(e) => setDueDate(e.target.value)}
           />
         </Field>
+        <FacilityPicker
+          id="inv-facility"
+          facilities={pickerFacilities}
+          value={facilityId}
+          mode={facilityAccess.all && !hasOrderLines ? "optional" : "required"}
+          disabled={revision || hasOrderLines}
+          noun={facilityNoun}
+          onChange={setFacilityId}
+        />
       </div>
 
       <Field>
@@ -313,7 +371,7 @@ export function InvoiceDialog({
         <div className="flex flex-wrap gap-2">
           <Select
             value={pickedOrder}
-            disabled={!supplierId || orders.length === 0}
+            disabled={!supplierId || eligibleOrders.length === 0}
             onValueChange={(v) => {
               setPickedOrder(NONE);
               if (v !== NONE) void addOrder(v);
@@ -326,12 +384,12 @@ export function InvoiceDialog({
               <SelectGroup>
                 <SelectItem value={NONE} disabled>
                   {supplierId
-                    ? orders.length
+                    ? eligibleOrders.length
                       ? "Add an order's lines…"
                       : "No sent orders"
                     : "Choose a supplier first"}
                 </SelectItem>
-                {orders.map((o) => (
+                {eligibleOrders.map((o) => (
                   <SelectItem key={o.id} value={o.id}>
                     {o.reference}
                   </SelectItem>

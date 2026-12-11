@@ -27,6 +27,7 @@ import { Plus, SlidersHorizontal, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { InvoiceStatusBadge, MatchStatusBadge } from "@/components/invoice-badges";
 import { formatPrice } from "@/components/purchasing-badges";
@@ -55,6 +56,7 @@ export function InvoicesBoard({
   q,
   supplierId,
   orderId,
+  facility,
   page,
   suppliers,
   tolerances,
@@ -64,6 +66,7 @@ export function InvoicesBoard({
   q: string;
   supplierId: string | null;
   orderId: string | null;
+  facility?: string | undefined;
   page: { invoices: PurchaseInvoiceRow[]; total: number; limit: number; offset: number };
   suppliers: SupplierOption[];
   tolerances: InvoiceTolerances;
@@ -71,7 +74,12 @@ export function InvoicesBoard({
   const currency = useWorkspaceCurrency();
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { can, canInFacility, facilities, facilityAccess } = useWorkspace();
+  const canCreate = facilities.some(
+    (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
+  );
+  const canConfigure = facilityAccess.all && can("purchasing", "manage");
+  const showFacility = facilities.length > 1;
   const [dialog, setDialog] = useState<"create" | "tolerances" | null>(null);
   const [search, setSearch] = useState(q);
   const go = (next: {
@@ -84,6 +92,7 @@ export function InvoicesBoard({
     const s = next.status ?? status;
     const supplier = next.supplierId === undefined ? supplierId : next.supplierId;
     const order = next.orderId === undefined ? orderId : next.orderId;
+    if (facility) params.set("facility", facility);
     if (s !== "current") params.set("status", s);
     if (search.trim()) params.set("q", search.trim());
     if (supplier) params.set("supplier", supplier);
@@ -98,6 +107,7 @@ export function InvoicesBoard({
 
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Supplier invoices</h2>
@@ -108,12 +118,12 @@ export function InvoicesBoard({
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          {can("purchasing", "manage") && (
+          {canConfigure && (
             <Button variant="outline" onClick={() => setDialog("tolerances")}>
               <SlidersHorizontal data-icon="inline-start" /> Tolerances
             </Button>
           )}
-          {can("purchasing", "write") && (
+          {canCreate && (
             <Button onClick={() => setDialog("create")}>
               <Plus data-icon="inline-start" /> Enter invoice
             </Button>
@@ -194,12 +204,17 @@ export function InvoicesBoard({
               {invoices.map((i) => (
                 <TableRow key={i.id}>
                   <TableCell className="pl-4" data-primary>
-                    <Link
-                      href={`/${slug}/purchasing/invoices/${i.id}`}
-                      className="font-mono text-xs font-medium hover:underline"
-                    >
-                      {i.invoiceNumber}
-                    </Link>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Link
+                        href={`/${slug}/purchasing/invoices/${i.id}`}
+                        className="font-mono text-xs font-medium hover:underline"
+                      >
+                        {i.invoiceNumber}
+                      </Link>
+                      {showFacility && (
+                        <FacilityChip facilityId={i.facilityId} facilities={facilities} showGroup />
+                      )}
+                    </div>
                   </TableCell>
                   <TableCell data-label="Supplier">{i.supplier.name}</TableCell>
                   <TableCell data-label="Date">{formatLongDate(i.invoiceDate)}</TableCell>

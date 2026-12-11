@@ -600,7 +600,13 @@ export const getRecallTests = (slug: string, query: { includeVoided?: "true" }) 
 /** Purchasing module: one page of orders, newest first (see `purchaseOrderListQuerySchema`). */
 export const getPurchaseOrders = (
   slug: string,
-  query: { status?: PurchaseOrderListStatus; q?: string; supplierId?: string; offset?: string },
+  query: {
+    status?: PurchaseOrderListStatus;
+    q?: string;
+    supplierId?: string;
+    facilityIds?: string;
+    offset?: string;
+  },
 ) =>
   load((api) =>
     unwrap(ws(api).purchasing.orders.$get({ param: { slug }, query: { ...query, limit: "50" } })),
@@ -618,6 +624,7 @@ export const getPurchaseInvoices = (
     q?: string;
     supplierId?: string;
     purchaseOrderId?: string;
+    facilityIds?: string;
     offset?: string;
   },
 ) =>
@@ -654,6 +661,7 @@ export const getPurchaseCreditNotes = (
     q?: string;
     supplierId?: string;
     invoiceId?: string;
+    facilityIds?: string;
     offset?: string;
   },
 ) =>
@@ -669,7 +677,10 @@ export const getPurchaseCreditNote = (slug: string, id: string) =>
  * What to order from production's material shortfall, by suggested supplier. `unavailable` (with
  * the API's message) when production is off or the viewer can't read it.
  */
-export const getPurchaseSuggestions = (slug: string, query: { from?: string; to?: string }) =>
+export const getPurchaseSuggestions = (
+  slug: string,
+  query: { from?: string; to?: string; facilityIds?: string },
+) =>
   load(async (api) => {
     try {
       return {
@@ -723,8 +734,10 @@ export const getLabellingItems = (
   load((api) => unwrap(ws(api).labelling.items.$get({ param: { slug }, query: { ...query, limit: "200" } })));
 
 /** On time, in full and rejected deliveries per supplier (default the last 90 days). */
-export const getSupplierPerformance = (slug: string, query: { from?: string; to?: string }) =>
-  load((api) => unwrap(ws(api).purchasing["supplier-performance"].$get({ param: { slug }, query })));
+export const getSupplierPerformance = (
+  slug: string,
+  query: { from?: string; to?: string; facilityIds?: string },
+) => load((api) => unwrap(ws(api).purchasing["supplier-performance"].$get({ param: { slug }, query })));
 
 /** Costing module: batches with their headline cost, newest costing date first. */
 export const getBatchCosts = (

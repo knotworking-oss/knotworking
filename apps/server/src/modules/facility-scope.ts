@@ -40,6 +40,8 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
   // The costing CSVs: valuation, adjustments and batches filter to the visible facilities like
   // their JSON reports; the journal (the default kind) refuses a restricted caller in the handler.
   ["GET", /^\/costing\/export\.csv$/, "scoped"],
+  // Costing period closes are workspace-wide accounting sign-offs and frozen snapshots.
+  ["*", /^\/costing\/closes(?:\/[^/]+(?:\/reopen)?)?$/, "all_facilities"],
   // Production: lines and batches carry a facility; their records follow them. Lists and reports
   // filter to the visible facilities, a record at another facility is 404, and writes check every
   // facility they touch (the batch's, and the location of stock consumed or produced).
@@ -71,6 +73,32 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
     "scoped",
   ],
   ["DELETE", /^\/production\/(calendar\/[^/]+|lines\/[^/]+\/recipes\/[^/]+)$/, "scoped"],
+  // Purchasing: orders and supplier invoices carry a facility; lines, receipts, emails and credit
+  // notes follow them. Settings affect the whole workspace (all_facilities to write); supplier
+  // price lists are shared master data (unscoped).
+  ["GET", /^\/purchasing\/(orders|orders\/[^/]+|suggestions|supplier-performance)$/, "scoped"],
+  ["POST", /^\/purchasing\/(orders|suggestions)$/, "scoped"],
+  [
+    "POST",
+    /^\/purchasing\/orders\/[^/]+\/(receipts|approve|send|email|close|cancel|receipts\/[^/]+\/void)$/,
+    "scoped",
+  ],
+  ["PATCH", /^\/purchasing\/orders\/[^/]+$/, "scoped"],
+  ["DELETE", /^\/purchasing\/orders\/[^/]+$/, "scoped"],
+  ["GET", /^\/purchasing\/(settings|invoice-settings|prices)$/, "unscoped"],
+  ["PUT", /^\/purchasing\/(settings|invoice-settings)$/, "all_facilities"],
+  ["POST", /^\/purchasing\/prices$/, "unscoped"],
+  ["PATCH", /^\/purchasing\/prices\/[^/]+$/, "unscoped"],
+  ["DELETE", /^\/purchasing\/prices\/[^/]+$/, "unscoped"],
+  ["GET", /^\/purchasing\/(invoices|invoices\/[^/]+|credit-notes|credit-notes\/[^/]+)$/, "scoped"],
+  ["POST", /^\/purchasing\/(invoices|credit-notes)$/, "scoped"],
+  [
+    "POST",
+    /^\/purchasing\/(invoices\/[^/]+\/(?:revise|approve)|credit-notes\/[^/]+\/(?:approve|void))$/,
+    "scoped",
+  ],
+  ["PATCH", /^\/purchasing\/(invoices|credit-notes)\/[^/]+$/, "scoped"],
+  ["DELETE", /^\/purchasing\/(invoices|credit-notes)\/[^/]+$/, "scoped"],
   ["*", /^\/quality\/(recall-impact|recall-tests)(?:\/|$)/, "all_facilities"],
   ["GET", /^\/bi\/(snapshots|packs)\/[^/]+$/, "all_facilities"],
   // One rule per route, never a wildcard: a new facility route stays unclassified (and fails

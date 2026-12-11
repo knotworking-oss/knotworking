@@ -1,5 +1,6 @@
 import {
   ALL_FACILITIES,
+  canSeeFacility,
   type FacilityAccess,
   absorbConversion,
   absorptionRateOn,
@@ -140,12 +141,17 @@ async function inChunks<T>(ids: readonly string[], read: (chunk: string[]) => Pr
  * Per order line, its lines on approved invoices and which invoices, read in chunks (`inChunks`).
  * Order lines without an approved invoice are absent.
  */
-async function approvedInvoices(db: Executor, workspaceId: string, orderLineIds: readonly string[]) {
+async function approvedInvoices(
+  db: Executor,
+  workspaceId: string,
+  orderLineIds: readonly string[],
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await inChunks([...new Set(orderLineIds)], (ids) =>
-    approvedInvoiceLines(db, workspaceId, ids),
+    approvedInvoiceLines(db, workspaceId, ids, access),
   );
   const credits = await inChunks([...new Set(orderLineIds)], (ids) =>
-    approvedCreditLines(db, workspaceId, ids),
+    approvedCreditLines(db, workspaceId, ids, access),
   );
   const creditsByLine = new Map<string, typeof credits>();
   for (const c of credits)
@@ -185,7 +191,12 @@ const receiptInvoicePrice = (
 };
 
 /** Net quantity per batch, lot, item and kind (reversals cancel what they reverse). */
-async function netFlows(db: Executor, where: SQL): Promise<CostingFlow[]> {
+async function netFlows(
+  db: Executor,
+  where: SQL,
+  access: FacilityAccess = ALL_FACILITIES,
+): Promise<CostingFlow[]> {
+  const fac = facilityPredicate(access, productionBatches.facilityId);
   const rows = await db
     .select({
       batchId: productionRecords.batchId,
@@ -195,7 +206,8 @@ async function netFlows(db: Executor, where: SQL): Promise<CostingFlow[]> {
       total: sql<string>`sum(${productionRecords.quantity})`,
     })
     .from(productionRecords)
-    .where(where)
+    .innerJoin(productionBatches, eq(productionBatches.id, productionRecords.batchId))
+    .where(fac ? and(where, fac) : where)
     .groupBy(
       productionRecords.batchId,
       productionRecords.lotId,
@@ -237,6 +249,7 @@ export async function loadGraph(
   workspaceId: string,
   batchIds: string[],
   lotIds: string[] = [],
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const timeZone = await workspaceTimeZone(db, workspaceId);
   const batches = new Map<string, BatchRow>();
@@ -256,11 +269,17 @@ export async function loadGraph(
       db
         .select()
         .from(productionBatches)
-        .where(and(eq(productionBatches.workspaceId, workspaceId), inArray(productionBatches.id, ids))),
+        .where(
+          and(
+            eq(productionBatches.workspaceId, workspaceId),
+            inArray(productionBatches.id, ids),
+            facilityPredicate(access, productionBatches.facilityId),
+          ),
+        ),
     );
     for (const row of rows) batches.set(row.id, row);
     const loaded = await inChunks(batchFrontier, (ids) =>
-      netFlows(db, inArray(productionRecords.batchId, ids)),
+      netFlows(db, inArray(productionRecords.batchId, ids), access),
     );
     addFlows(loaded);
     for (const f of loaded) if (f.kind === "consumption" && !lots.has(f.lotId)) lotFrontier.push(f.lotId);
@@ -286,14 +305,24 @@ export async function loadGraph(
           reversalId: reversal.id,
         })
         .from(purchaseReceipts)
+        .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
         .leftJoin(reversal, eq(reversal.reversesMovementId, purchaseReceipts.stockMovementId))
-        .where(and(inArray(purchaseReceipts.lotId, ids), eq(purchaseReceipts.outcome, "accepted"))),
+        .where(
+          and(
+            inArray(purchaseReceipts.lotId, ids),
+            eq(purchaseReceipts.outcome, "accepted"),
+            eq(purchaseOrders.workspaceId, workspaceId),
+            isNull(purchaseOrders.deletedAt),
+            facilityPredicate(access, purchaseOrders.facilityId),
+          ),
+        ),
     );
     // Approved supplier invoices take over from the receipt's (order) price.
     const invoiced = await approvedInvoices(
       db,
       workspaceId,
       receiptRows.map((r) => r.lineId),
+      access,
     );
     for (const r of receiptRows) {
       const list = receipts.get(r.lotId!) ?? [];
@@ -308,7 +337,7 @@ export async function loadGraph(
       receipts.set(r.lotId!, list);
     }
     const producers = await inChunks(wanted, (ids) =>
-      netFlows(db, and(inArray(productionRecords.lotId, ids), eq(productionRecords.kind, "output"))!),
+      netFlows(db, and(inArray(productionRecords.lotId, ids), eq(productionRecords.kind, "output"))!, access),
     );
     addFlows(producers);
     batchFrontier = [...new Set(producers.map((f) => f.batchId))].filter((id) => !batches.has(id));
@@ -509,10 +538,11 @@ export async function getBatchCost(
   id: string,
   options: { operations?: boolean; access?: FacilityAccess } = {},
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const row = await findBatch(db, workspaceId, id);
   // A batch at a facility the caller can't see is 404, as on the production routes.
-  assertFacilityAccess(options.access ?? ALL_FACILITIES, row.facilityId, "read", "Batch");
-  const loaded = await loadGraph(db, workspaceId, [id]);
+  assertFacilityAccess(access, row.facilityId, "read", "Batch");
+  const loaded = await loadGraph(db, workspaceId, [id], [], access);
   const output = loaded.items.get(row.outputItemId)!;
   const header = await batchHeaders(db, [row], await workspaceTimeZone(db, workspaceId));
   const cost = loaded.engine.batchCost(id);
@@ -581,6 +611,8 @@ export async function listBatchCosts(
     db,
     workspaceId,
     batchRows.map((b) => b.id),
+    [],
+    access,
   );
   const header = await batchHeaders(db, batchRows, timeZone);
   return {
@@ -602,9 +634,14 @@ export async function listBatchCosts(
  * What a lot costs per unit and why: its purchase receipts (with the order reference), or the
  * batch that made it, or the standard cost it falls back to.
  */
-export async function getLotCost(db: Executor, workspaceId: string, lotId: string) {
+export async function getLotCost(
+  db: Executor,
+  workspaceId: string,
+  lotId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const { lot } = await findLot(db, workspaceId, lotId);
-  const loaded = await loadGraph(db, workspaceId, [], [lot.id]);
+  const loaded = await loadGraph(db, workspaceId, [], [lot.id], access);
   const cost = loaded.engine.lotCost(lot.id)!;
   const item = loaded.items.get(lot.itemId)!;
   const receiptRows = await db
@@ -616,7 +653,15 @@ export async function getLotCost(db: Executor, workspaceId: string, lotId: strin
     .from(purchaseReceipts)
     .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
     .leftJoin(reversal, eq(reversal.reversesMovementId, purchaseReceipts.stockMovementId))
-    .where(and(eq(purchaseReceipts.lotId, lot.id), eq(purchaseReceipts.outcome, "accepted")))
+    .where(
+      and(
+        eq(purchaseReceipts.lotId, lot.id),
+        eq(purchaseReceipts.outcome, "accepted"),
+        eq(purchaseOrders.workspaceId, workspaceId),
+        isNull(purchaseOrders.deletedAt),
+        facilityPredicate(access, purchaseOrders.facilityId),
+      ),
+    )
     .orderBy(asc(purchaseReceipts.receivedOn), asc(purchaseReceipts.id));
   const perItemUnit = (price: number | null) =>
     price === null ? null : convertUnitPrice(price, itemBaseUnit(item), item.unit, item, UNIT_COST_DECIMALS);
@@ -624,13 +669,18 @@ export async function getLotCost(db: Executor, workspaceId: string, lotId: strin
     db,
     workspaceId,
     receiptRows.map((r) => r.receipt.lineId),
+    access,
   );
+  const sourceBatch = cost.batchId ? loaded.batches.get(cost.batchId) : undefined;
+  const visibleSourceBatch =
+    sourceBatch && canSeeFacility(access, sourceBatch.facilityId) ? sourceBatch : undefined;
   return {
     lot: { id: lot.id, lotCode: lot.lotCode, status: lot.status, receivedOn: lot.receivedOn },
     item: itemSummary(item),
     standardCost: item.standardCost,
     ...cost,
-    sourceBatch: batchRef(cost.batchId ? loaded.batches.get(cost.batchId) : undefined),
+    batchId: visibleSourceBatch ? cost.batchId : null,
+    sourceBatch: batchRef(visibleSourceBatch),
     receipts: receiptRows.map(({ receipt, reference, reversalId }) => {
       const price = receiptInvoicePrice(invoiced, receipt);
       return {

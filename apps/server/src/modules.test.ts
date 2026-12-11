@@ -41,8 +41,11 @@ describe("module route table", () => {
     expect(moduleOfRoute("/facilities")).toBe("platform");
     expect(moduleOfRoute("/facilities/:id")).toBe("platform");
     expect(moduleOfRoute("/members/:userId/facility-access")).toBe("platform");
-    // No module declares facility-scoped entities yet (docs/plans/multi-site.md, Phase 1).
-    expect(facilityScopedEntities()).toEqual([]);
+    // Stock is the first module to scope its records (docs/plans/multi-site.md, Phase 2).
+    expect(facilityScopedEntities()).toEqual([
+      { module: "stock", entity: "stock_location", cls: "required" },
+      { module: "stock", entity: "stock_movement", cls: "derived:stock_location" },
+    ]);
     expect(facilityScopeOf("facility")).toBe("required");
   });
 });

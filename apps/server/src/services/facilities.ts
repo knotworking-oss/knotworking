@@ -324,30 +324,12 @@ export async function facilityProductionReport(
   to: string,
   offset: number,
 ) {
-  const rows = await db
-    .select({
-      facility: facilityFields,
-      id: productionBatches.id,
-      code: productionBatches.batchCode,
-      lineName: productionLines.name,
-      itemName: items.name,
-      itemCode: items.code,
-      unit: items.unit,
-      plannedOn: productionBatches.plannedOn,
-      plannedQuantity: productionBatches.plannedQuantity,
-      status: productionBatches.status,
-    })
+  // The page first, from batches and facilities alone (the batch facility index); names after,
+  // for that page only.
+  const page = await db
+    .select({ id: productionBatches.id })
     .from(productionBatches)
     .innerJoin(facilities, eq(facilities.id, productionBatches.facilityId))
-    .leftJoin(productionLines, eq(productionLines.id, productionBatches.lineId))
-    .innerJoin(
-      items,
-      and(
-        eq(items.id, productionBatches.outputItemId),
-        eq(items.workspaceId, workspaceId),
-        isNull(items.deletedAt),
-      ),
-    )
     .where(
       and(
         eq(productionBatches.workspaceId, workspaceId),
@@ -363,12 +345,34 @@ export async function facilityProductionReport(
     .orderBy(productionBatches.plannedOn, facilities.code, productionBatches.batchCode, productionBatches.id)
     .limit(facilityPageSize + 1)
     .offset(offset);
+  const ids = page.slice(0, facilityPageSize).map((r) => r.id);
+  const details = ids.length
+    ? await db
+        .select({
+          facility: facilityFields,
+          id: productionBatches.id,
+          code: productionBatches.batchCode,
+          lineName: productionLines.name,
+          itemName: items.name,
+          itemCode: items.code,
+          unit: items.unit,
+          plannedOn: productionBatches.plannedOn,
+          plannedQuantity: productionBatches.plannedQuantity,
+          status: productionBatches.status,
+        })
+        .from(productionBatches)
+        .innerJoin(facilities, eq(facilities.id, productionBatches.facilityId))
+        .leftJoin(productionLines, eq(productionLines.id, productionBatches.lineId))
+        .innerJoin(items, eq(items.id, productionBatches.outputItemId))
+        .where(and(eq(productionBatches.workspaceId, workspaceId), inArray(productionBatches.id, ids)))
+    : [];
+  const byId = new Map(details.map((row) => [row.id, row]));
   return {
     from,
     to,
-    nextOffset: rows.length > facilityPageSize ? offset + facilityPageSize : null,
-    rows: rows
-      .slice(0, facilityPageSize)
+    nextOffset: page.length > facilityPageSize ? offset + facilityPageSize : null,
+    rows: ids
+      .map((id) => byId.get(id)!)
       .map(({ unit, ...row }) => ({ ...row, unit: baseUnits[unitDimension(unit)] })),
   };
 }

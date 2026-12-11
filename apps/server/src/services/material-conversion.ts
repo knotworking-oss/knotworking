@@ -8,8 +8,14 @@ import {
   type MaterialConversionLineage,
   type MaterialSelection,
 } from "@knotworking/core";
-import { materialConversions, productionBatches, purchaseOrders, type Database } from "@knotworking/db";
-import { and, desc, eq, isNull, or } from "drizzle-orm";
+import {
+  materialConversions,
+  productionBatches,
+  purchaseOrders,
+  type Database,
+  type Executor,
+} from "@knotworking/db";
+import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { ApiError, badRequest } from "../errors";
 import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { executeLedgerCommand } from "./ledger-command";
@@ -30,6 +36,89 @@ const stalePlan = () =>
     "material_plan_stale",
     "Material requirements changed. Refresh and review the plan again.",
   );
+
+/**
+ * Strips lineage source entries pointing at production batches or earlier conversions the viewer
+ * can't see, so stored conversion history and commandId replays never leak hidden facilities.
+ */
+async function scrubLineage<T extends { lineage: MaterialConversionLineage[] }>(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess,
+  rows: readonly T[],
+): Promise<T[]> {
+  if (access.all || rows.length === 0) return [...rows];
+  const batchIds = new Set<string>();
+  const originIds = new Set<string>();
+  for (const row of rows) {
+    for (const entry of row.lineage) {
+      for (const src of entry.sources) {
+        if (src.source === "batch" && src.referenceId) batchIds.add(src.referenceId);
+        if (src.originConversionId) originIds.add(src.originConversionId);
+      }
+    }
+  }
+  const [visibleBatches, visibleOrigins] = await Promise.all([
+    batchIds.size
+      ? db
+          .select({ id: productionBatches.id })
+          .from(productionBatches)
+          .where(
+            and(
+              eq(productionBatches.workspaceId, workspaceId),
+              inArray(productionBatches.id, [...batchIds]),
+              isNull(productionBatches.deletedAt),
+              facilityPredicate(access, productionBatches.facilityId),
+            ),
+          )
+      : [],
+    originIds.size
+      ? db
+          .select({ id: materialConversions.id })
+          .from(materialConversions)
+          .leftJoin(
+            purchaseOrders,
+            and(
+              eq(purchaseOrders.id, materialConversions.destinationId),
+              eq(purchaseOrders.workspaceId, workspaceId),
+              isNull(purchaseOrders.deletedAt),
+            ),
+          )
+          .leftJoin(
+            productionBatches,
+            and(
+              eq(productionBatches.id, materialConversions.destinationId),
+              eq(productionBatches.workspaceId, workspaceId),
+              isNull(productionBatches.deletedAt),
+            ),
+          )
+          .where(
+            and(
+              eq(materialConversions.workspaceId, workspaceId),
+              inArray(materialConversions.id, [...originIds]),
+              or(
+                facilityPredicate(access, purchaseOrders.facilityId),
+                facilityPredicate(access, productionBatches.facilityId),
+              ),
+            ),
+          )
+      : [],
+  ]);
+  const visibleBatchSet = new Set(visibleBatches.map((b) => b.id));
+  const visibleOriginSet = new Set(visibleOrigins.map((o) => o.id));
+  return rows.map((row) => ({
+    ...row,
+    lineage: row.lineage.map((entry) => ({
+      ...entry,
+      sources: entry.sources.filter((src) => {
+        if (src.source === "batch" && (!src.referenceId || !visibleBatchSet.has(src.referenceId)))
+          return false;
+        if (src.originConversionId && !visibleOriginSet.has(src.originConversionId)) return false;
+        return true;
+      }),
+    })),
+  }));
+}
 
 export async function listMaterialConversions(
   db: Database,
@@ -83,7 +172,8 @@ export async function listMaterialConversions(
     .orderBy(desc(materialConversions.createdAt), desc(materialConversions.id))
     .limit(pageSize + 1)
     .offset(offset);
-  return { conversions: conversions.slice(0, pageSize), offset, hasMore: conversions.length > pageSize };
+  const page = await scrubLineage(db, workspaceId, access, conversions.slice(0, pageSize));
+  return { conversions: page, offset, hasMore: conversions.length > pageSize };
 }
 
 export async function convertMaterialProposals(
@@ -280,5 +370,8 @@ export async function convertMaterialProposals(
     },
   );
   void deliverNotifications(db, notified);
-  return result;
+  return {
+    ...result,
+    conversions: await scrubLineage(db, workspaceId, access, result.conversions),
+  };
 }

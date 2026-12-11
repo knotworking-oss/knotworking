@@ -107,12 +107,12 @@ export function InvoiceDialog({
   const writableKey = writableFacilities.map((f) => f.id).join(",");
   const initialFacility = invoice
     ? invoice.facilityId
-    : facilityAccess.all
-      ? null
-      : defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
-        ? defaultFacilityId
-        : writableFacilities.length === 1
-          ? writableFacilities[0]!.id
+    : writableFacilities.length === 1
+      ? writableFacilities[0]!.id
+      : facilityAccess.all
+        ? null
+        : defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
+          ? defaultFacilityId
           : null;
   const [supplierId, setSupplierId] = useState(invoice?.supplierId ?? "");
   const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
@@ -212,12 +212,15 @@ export function InvoiceDialog({
       (p.line.kind === "charge" && !p.line.description.trim()),
   );
   const hasOrderLines = lines.some((l) => l.kind === "order");
-  const eligibleOrders =
-    hasOrderLines && facilityId
+  const eligibleOrders = hasOrderLines
+    ? facilityId
       ? orders.filter((o) => o.facilityId === facilityId)
-      : revision && invoice
+      : []
+    : revision && invoice
+      ? invoice.facilityId
         ? orders.filter((o) => o.facilityId === invoice.facilityId)
-        : orders;
+        : []
+      : orders;
   const needsFacility = !hasOrderLines && !facilityAccess.all && pickerFacilities.length > 0 && !facilityId;
   const net = parsed.reduce((sum, p) => sum + (p.quantity ?? 0) * (p.unitPrice ?? 0), 0);
   const vatValue = parseNumber(vat);

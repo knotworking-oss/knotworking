@@ -35,7 +35,7 @@ import { getPlanningProduction, getPlanningRecipes } from "./ports/production";
 import { planningSalesCommitments } from "./ports/sales";
 import { itemSummary, pickCandidates } from "./ports/stock";
 import { planningPurchaseSupply } from "./purchasing";
-import { reservedByLot, reservedByLotLocation } from "./reservations-core";
+import { reservedVisible } from "./reservations-core";
 import { workspaceToday } from "./time-zone";
 
 export const materialPlanModules = ["sales", "stock", "production", "recipes", "purchasing"] as const;
@@ -150,7 +150,7 @@ export async function projectMaterialPlan(
         ),
       ),
     planningSalesCommitments(tx, workspaceId, to),
-    getPlanningProduction(tx, workspaceId, today, to, [...batchLinks.keys()]),
+    getPlanningProduction(tx, workspaceId, today, to, [...batchLinks.keys()], access),
     getPlanningRecipes(tx, workspaceId),
   ]);
   const forecastItems = new Set(forecasts.map((line) => line.itemId));
@@ -168,18 +168,19 @@ export async function projectMaterialPlan(
   }
   const itemIds = [...relevantItems];
   const opts = { itemIds, today };
-  const [itemRows, candidates, held, locationHeld, purchases] = await Promise.all([
+  const [itemRows, candidates, reservations, purchases] = await Promise.all([
     itemIds.length
       ? tx
           .select()
           .from(items)
           .where(and(eq(items.workspaceId, workspaceId), inArray(items.id, itemIds)))
       : [],
-    pickCandidates(tx, workspaceId, itemIds),
-    reservedByLot(tx, workspaceId, opts),
-    reservedByLotLocation(tx, workspaceId, opts),
+    pickCandidates(tx, workspaceId, itemIds, access),
+    reservedVisible(tx, workspaceId, opts, access),
     planningPurchaseSupply(tx, workspaceId, itemIds, [...poLinks.keys()], access),
   ]);
+  const held = reservations.byLot;
+  const locationHeld = reservations.byLotLocation;
   const itemById = new Map(itemRows.map((item) => [item.id, item]));
   const planItem = (itemId: string) => {
     const item = itemById.get(itemId)!;

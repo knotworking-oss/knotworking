@@ -3,6 +3,7 @@ import { despatchReturns } from "@knotworking/db";
 import { assertNoIncidentHold } from "./incident-holds";
 import { executeLedgerCommand } from "./ledger-command";
 import {
+  canSeeFacility,
   facilityCap,
   ALL_FACILITIES,
   type FacilityAccess,
@@ -50,6 +51,8 @@ import {
   items,
   lockWorkspaceLog,
   lotReleaseExceptionRequests,
+  purchaseOrders,
+  purchaseReceipts,
   recordChanges,
   stockBalances,
   stockLocations,
@@ -618,6 +621,49 @@ function movementQuery(db: Executor) {
     .leftJoin(users, eq(users.id, stockMovements.actorId));
 }
 
+/**
+ * Redacts the stored purchase-order reference on receipt movements whose purchase order is at a
+ * facility the caller can't see (covering pre-upgrade cross-site receipts and post-close location
+ * reassignments). Zero extra queries for all-facilities viewers.
+ */
+async function redactHiddenOrderReferences(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess,
+  rows: MovementJoin[],
+): Promise<MovementJoin[]> {
+  if (access.all) return rows;
+  const receiptMovementIds = rows.filter((r) => r.movement.type === "receipt").map((r) => r.movement.id);
+  if (receiptMovementIds.length === 0) return rows;
+  const links = await db
+    .select({
+      movementId: purchaseReceipts.stockMovementId,
+      deliveryReference: purchaseReceipts.deliveryReference,
+      orderFacilityId: purchaseOrders.facilityId,
+    })
+    .from(purchaseReceipts)
+    .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
+    .where(
+      and(
+        eq(purchaseReceipts.workspaceId, workspaceId),
+        eq(purchaseOrders.workspaceId, workspaceId),
+        inArray(purchaseReceipts.stockMovementId, receiptMovementIds),
+      ),
+    );
+  const redacted = new Map<string, string | null>();
+  for (const link of links) {
+    if (link.movementId && !canSeeFacility(access, link.orderFacilityId)) {
+      redacted.set(link.movementId, link.deliveryReference ?? null);
+    }
+  }
+  if (redacted.size === 0) return rows;
+  return rows.map((row) =>
+    redacted.has(row.movement.id)
+      ? { ...row, movement: { ...row.movement, reference: redacted.get(row.movement.id) ?? null } }
+      : row,
+  );
+}
+
 /** The ledger, newest first. */
 export async function listMovements(
   db: Database,
@@ -647,8 +693,9 @@ export async function listMovements(
       .from(stockMovements)
       .where(and(...where)),
   ]);
+  const safeRows = await redactHiddenOrderReferences(db, workspaceId, access, rows);
   return {
-    movements: rows.map(movementView),
+    movements: safeRows.map(movementView),
     total: total?.n ?? 0,
     limit: query.limit,
     offset: query.offset,
@@ -687,7 +734,8 @@ export async function getLot(
       ),
     )
     .orderBy(asc(stockMovements.occurredAt), asc(stockMovements.id));
-  const reversed = new Set(movements.map((m) => m.movement.reversesMovementId).filter(Boolean));
+  const safeMovements = await redactHiddenOrderReferences(db, workspaceId, access, movements);
+  const reversed = new Set(safeMovements.map((m) => m.movement.reversesMovementId).filter(Boolean));
   const [origin] = await db
     .select({ originalLotId: despatchReturns.originalLotId })
     .from(despatchReturns)
@@ -705,7 +753,7 @@ export async function getLot(
       item,
     ),
     balances: balances.map(({ quantity, ...b }) => ({ ...b, amount: stockAmount(quantity, item) })),
-    movements: movements.map((m) => ({ ...movementView(m), reversed: reversed.has(m.movement.id) })),
+    movements: safeMovements.map((m) => ({ ...movementView(m), reversed: reversed.has(m.movement.id) })),
   };
 }
 

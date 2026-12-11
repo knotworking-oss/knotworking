@@ -694,6 +694,11 @@ async function lineValues(
   supplierId: string,
   input: readonly PurchaseInvoiceLineInput[],
   access: FacilityAccess,
+  /**
+   * For a legacy mixed-facility group-only invoice (`facilityId === null`), existing order line
+   * IDs may be kept while editing notes/dates/quantities/charges without adding new cross-site mixes.
+   */
+  allowExistingMixedOrderLineIds?: ReadonlySet<string>,
 ) {
   const ids = input.flatMap((l) => (l.kind === "order" ? [l.orderLineId] : []));
   const orderLines = await orderLinesWithOrders(tx, workspaceId, ids);
@@ -745,11 +750,18 @@ async function lineValues(
     };
   });
   if (orderFacilities.size > 1) {
-    throw new ApiError(
-      400,
-      "facility_mismatch",
-      "A supplier invoice can only match purchase orders from one facility",
-    );
+    const keepingLegacyMix =
+      access.all &&
+      allowExistingMixedOrderLineIds &&
+      ids.every((orderLineId) => allowExistingMixedOrderLineIds.has(orderLineId));
+    if (!keepingLegacyMix) {
+      throw new ApiError(
+        400,
+        "facility_mismatch",
+        "A supplier invoice can only match purchase orders from one facility",
+      );
+    }
+    return { values, orderFacilityId: null };
   }
   return { values, orderFacilityId: [...orderFacilities][0] ?? null };
 }
@@ -905,8 +917,12 @@ export async function updateInvoice(
                 },
           )
         : undefined);
+    const existingOrderLineIds =
+      current.facilityId === null
+        ? new Set(existing.flatMap((l) => (l.kind === "order" && l.orderLineId ? [l.orderLineId] : [])))
+        : undefined;
     const checkedReplacement = replacement
-      ? await lineValues(tx, workspaceId, supplierId, replacement, access)
+      ? await lineValues(tx, workspaceId, supplierId, replacement, access, existingOrderLineIds)
       : null;
     let nextFacilityId = current.facilityId;
     if (checkedReplacement) {

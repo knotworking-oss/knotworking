@@ -571,5 +571,26 @@ describe("purchasing facility access", () => {
     const afterMove = await ok(req("GET", "/notifications?limit=50", undefined, member));
     expect(JSON.stringify(afterMove)).not.toContain(movable.id);
     await ok(req("PUT", "/purchasing/settings", { sendApprovalThreshold: null }));
+
+    // 8. Costing period closes require all-facilities access.
+    expect((await req("GET", "/costing/closes", undefined, member)).status).toBe(403);
+    expect(
+      (await req("POST", "/costing/closes", { from: day, to: day, note: "Attempt" }, member)).status,
+    ).toBe(403);
+
+    // 9. Deleting an attachment on a group-only invoice emits no attachment tombstone to restricted /sync.
+    const groupInv = await ok(
+      req("POST", "/purchasing/invoices", {
+        supplierId,
+        invoiceNumber: "INV-GROUP-ATT-1",
+        invoiceDate: day,
+        lines: [{ kind: "charge", description: "Group audit", quantity: 1, unitPrice: 10 }],
+      }),
+      201,
+    );
+    const groupFile = await upload("purchase_invoice", groupInv.id);
+    await ok(req("DELETE", `/attachments/${groupFile}`), 204);
+    const syncRestricted = await ok(req("GET", "/sync?after=0&limit=1000", undefined, member));
+    expect(JSON.stringify(syncRestricted)).not.toContain(groupFile);
   });
 });

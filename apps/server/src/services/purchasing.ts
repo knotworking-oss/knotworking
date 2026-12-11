@@ -52,6 +52,7 @@ import {
 import {
   itemSuppliers,
   items,
+  ledgerCommands,
   lockWorkspaceLog,
   notifications,
   purchaseInvoiceLines,
@@ -1870,12 +1871,55 @@ export async function receiveOrder(
       assertFacilityAccess(access, order.facilityId, "write", "Purchase order");
       const lines = new Map((await liveLines(tx, [id])).map((l) => [l.id, l]));
       const locIds = new Set<string>();
+      let needsStock = false;
       for (const entry of input.lines) {
-        if (entry.outcome !== "accepted") continue;
         const line = lines.get(entry.lineId);
         if (line?.kind === "stock") {
-          const locId = entry.locationId ?? order.deliveryLocationId;
-          if (locId) locIds.add(locId);
+          needsStock = true;
+          if (entry.outcome === "accepted") {
+            const locId = entry.locationId ?? order.deliveryLocationId;
+            if (locId) locIds.add(locId);
+          }
+        }
+      }
+      if (needsStock) stock();
+      // On replay of an earlier commandId, also authorize the actual stock locations the original
+      // receipt posted into (even if the order's default delivery location changed since).
+      if (input.commandId) {
+        const [previous] = await tx
+          .select({ operation: ledgerCommands.operation, result: ledgerCommands.result })
+          .from(ledgerCommands)
+          .where(
+            and(
+              eq(ledgerCommands.workspaceId, workspaceId),
+              eq(ledgerCommands.actorId, actorId),
+              eq(ledgerCommands.commandId, input.commandId),
+            ),
+          );
+        if (previous && previous.operation === "receiveOrder") {
+          const prevReceipts =
+            (previous.result as { receipts?: { stockMovementId?: string | null }[] } | null)?.receipts ?? [];
+          const movementIds = prevReceipts
+            .map((r) => r.stockMovementId)
+            .filter((m): m is string => typeof m === "string");
+          if (movementIds.length) {
+            stock();
+            const moved = await tx
+              .select({ locationId: stockMovements.locationId, facilityId: stockLocations.facilityId })
+              .from(stockMovements)
+              .innerJoin(stockLocations, eq(stockLocations.id, stockMovements.locationId))
+              .where(
+                and(
+                  eq(stockMovements.workspaceId, workspaceId),
+                  inArray(stockMovements.id, movementIds),
+                  isNull(stockLocations.deletedAt),
+                ),
+              );
+            if (moved.length !== movementIds.length) throw notFound("Location");
+            for (const row of moved) {
+              assertFacilityAccess(access, row.facilityId, "write", "Location");
+            }
+          }
         }
       }
       for (const locId of locIds) {

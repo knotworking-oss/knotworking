@@ -51,6 +51,26 @@ const candidateFileChange = (entityType: string | null | undefined, entityId: st
     ? ({ entity: "recruitment_candidate", entityId, action: "upsert", data: { id: entityId } } as const)
     : null;
 
+/**
+ * Files on a group-only supplier invoice (`facilityId === null`) advance the invoice instead of
+ * writing a null-stamped `attachment` entry/tombstone, so restricted viewers never receive the
+ * attachment UUID through `/sync`.
+ */
+const groupInvoiceFileChange = (
+  entityType: string | null | undefined,
+  entityId: string | null | undefined,
+  facilityId: string | null,
+) =>
+  entityType === "purchase_invoice" && entityId && facilityId === null
+    ? ({
+        entity: "purchase_invoice",
+        entityId,
+        action: "upsert",
+        facilityId: null,
+        data: { id: entityId },
+      } as const)
+    : null;
+
 /** Wire format (and sync-log payload). The storage key and workspace id stay on the server. */
 export function serializeAttachment(row: AttachmentRow): Attachment {
   return {
@@ -245,7 +265,8 @@ export async function insertAttachment(
   await recordChanges(tx, workspaceId, actorId, [
     parentChange ??
       // A candidate's files advance the candidate instead (its sync entry reaches managers only).
-      candidateFileChange(fields.entityType, fields.entityId) ?? {
+      candidateFileChange(fields.entityType, fields.entityId) ??
+      groupInvoiceFileChange(fields.entityType, fields.entityId, facilityId) ?? {
         entity: "attachment",
         entityId: row!.id,
         action: "upsert",
@@ -356,7 +377,8 @@ export async function deleteAttachment(
     await recordChanges(tx, workspaceId, actor.id, [
       claim
         ? expenseClaimChange(claim)
-        : (candidateFileChange(row.entityType, row.entityId) ?? {
+        : (candidateFileChange(row.entityType, row.entityId) ??
+          groupInvoiceFileChange(row.entityType, row.entityId, facilityId) ?? {
             entity: "attachment",
             entityId: id,
             action: "delete",
@@ -424,7 +446,9 @@ export async function replaceAttachment(
         })
         .returning();
       const attachment = serializeAttachment(row!);
-      const privateFile = candidateFileChange(old.entityType, old.entityId);
+      const privateFile =
+        candidateFileChange(old.entityType, old.entityId) ??
+        groupInvoiceFileChange(old.entityType, old.entityId, facilityId);
       const changes: Parameters<typeof recordChanges>[3] = [
         claim
           ? expenseClaimChange(claim)

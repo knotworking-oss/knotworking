@@ -644,8 +644,15 @@ export function mountFakeProduction(
     const weeks = weeksInRange(range.from, range.to);
     const demandItemOf = (id: string): any =>
       [...deps.demand.products, ...deps.items].find((i) => i.id === id);
+    const facIds = parsed.data.facilityIds ? new Set(parsed.data.facilityIds) : null;
     const live = deps.demand.lines
-      .filter((l) => !l.deletedAt && l.periodStart >= range.from && l.periodStart <= range.to)
+      .filter(
+        (l) =>
+          !l.deletedAt &&
+          l.periodStart >= range.from &&
+          l.periodStart <= range.to &&
+          (!facIds || (l.facilityId && facIds.has(l.facilityId))),
+      )
       .sort((a, b) => demandItemOf(a.itemId).code.localeCompare(demandItemOf(b.itemId).code));
     const itemIds = [...new Set(live.map((l) => l.itemId))];
     const items = new Map(itemIds.map((id) => [id, demandItemOf(id)]));

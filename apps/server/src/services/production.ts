@@ -68,7 +68,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, eq, gte, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
-import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { getDemandSummary } from "./ports/demand";
 import {
   assertActiveFacility,
@@ -750,10 +750,17 @@ export async function getPlanFromDemand(
   query: PlanFromDemandQuery,
   access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const summary = await getDemandSummary(db, workspaceId, {
-    ...(query.from ? { from: query.from } : {}),
-    ...(query.to ? { to: query.to } : {}),
-  });
+  const effective = narrowFacilityAccess(access, query.facilityIds);
+  const summary = await getDemandSummary(
+    db,
+    workspaceId,
+    {
+      ...(query.from ? { from: query.from } : {}),
+      ...(query.to ? { to: query.to } : {}),
+      ...(query.facilityIds ? { facilityIds: query.facilityIds } : {}),
+    },
+    access,
+  );
   const weeks = summary.weeks.map((w) => w.periodStart);
   const itemIds = summary.rows.map((r) => r.item.id);
   const itemMap = await itemsById(db, workspaceId, itemIds);
@@ -786,7 +793,7 @@ export async function getPlanFromDemand(
             eq(productionBatches.workspaceId, workspaceId),
             isNull(productionBatches.deletedAt),
             ne(productionBatches.status, "cancelled"),
-            facilityPredicate(access, productionBatches.facilityId),
+            facilityPredicate(effective, productionBatches.facilityId),
             inArray(productionBatches.outputItemId, itemIds),
             gte(productionBatches.plannedOn, summary.from),
             lte(productionBatches.plannedOn, addDays(summary.to, 6)),

@@ -82,8 +82,9 @@ export async function loadCalendar(
   workspaceId: string,
   from: string,
   to: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<WorkingCalendar> {
-  return workingCalendar((await listNonWorkingDays(db, workspaceId, { from, to })).days);
+  return workingCalendar((await listNonWorkingDays(db, workspaceId, { from, to }, access)).days);
 }
 
 /**

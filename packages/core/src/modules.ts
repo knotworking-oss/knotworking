@@ -573,6 +573,13 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["stock", "production"],
     defaultAccess: "none",
     defaultActive: true,
+    // Demand lines may carry an optional facility label for planning and filtering; labels never
+    // restrict row visibility or stamp sync changes.
+    facilityScope: {
+      demand_line: "label",
+      demand_import: "never",
+      demand_pack_unit: "never",
+    },
     syncEntities: ["demand_line", "demand_import", "demand_pack_unit"],
   },
   production: {

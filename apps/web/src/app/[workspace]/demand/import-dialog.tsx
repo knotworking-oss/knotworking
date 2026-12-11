@@ -29,8 +29,10 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
 import { DemandRowErrors } from "@/components/demand-badges";
+import { FacilityChip } from "@/components/facilities";
 import { formatAmount } from "@/components/stock-badges";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
 
 type ImportResult = Awaited<ReturnType<typeof runImport>>;
 
@@ -57,6 +59,7 @@ const actionLabels = { create: "New", update: "Change", remove: "Remove" } as co
  */
 export function ImportDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
   const router = useRouter();
+  const { facilities } = useWorkspace();
   const [csv, setCsv] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [replaceHorizon, setReplaceHorizon] = useState(false);
@@ -137,8 +140,9 @@ export function ImportDialog({ slug, onClose }: { slug: string; onClose: () => v
             <FieldDescription>
               Columns: <code>item</code> (stock code), <code>period</code> (a date such as 09/11/2026 or
               2026-11-09, or a week such as 2026-W46), <code>quantity</code>; optional <code>unit</code>{" "}
-              (default: the product&apos;s unit), <code>customer</code>, <code>note</code>,{" "}
-              <code>reference</code>. Other columns are ignored. Up to {DEMAND_IMPORT_MAX_ROWS} rows.{" "}
+              (default: the product&apos;s unit), <code>customer</code>, <code>facility</code> (code),{" "}
+              <code>note</code>, <code>reference</code>. Other columns are ignored. Up to{" "}
+              {DEMAND_IMPORT_MAX_ROWS} rows.{" "}
               <button type="button" className="underline underline-offset-2" onClick={downloadTemplate}>
                 Download a template
               </button>
@@ -212,49 +216,62 @@ export function ImportDialog({ slug, onClose }: { slug: string; onClose: () => v
                 )}
               </Alert>
             )}
-            {result.changes.length > 0 && (
-              <div className="max-h-64 overflow-y-auto rounded-lg border">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead className="w-14 pl-3">Row</TableHead>
-                      <TableHead>Change</TableHead>
-                      <TableHead>Product</TableHead>
-                      <TableHead>Week</TableHead>
-                      <TableHead>Customer</TableHead>
-                      <TableHead className="text-right">Was</TableHead>
-                      <TableHead className="pr-3 text-right">Becomes</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {[...result.changes]
-                      .sort((a, b) => Number(b.action === "remove") - Number(a.action === "remove"))
-                      .slice(0, 200)
-                      .map((c, i) => (
-                        <TableRow key={i} className={c.action === "remove" ? "text-destructive" : undefined}>
-                          <TableCell className="pl-3 tabular-nums">{c.row || "—"}</TableCell>
-                          <TableCell>
-                            {actionLabels[c.action as keyof typeof actionLabels] ?? c.action}
-                          </TableCell>
-                          <TableCell>
-                            <span className="font-mono text-xs">{c.item.code}</span> {c.item.name}
-                          </TableCell>
-                          <TableCell className="tabular-nums">{c.week}</TableCell>
-                          <TableCell className={c.customer ? "" : "text-muted-foreground"}>
-                            {c.customer ?? "Any"}
-                          </TableCell>
-                          <TableCell className="text-right text-muted-foreground tabular-nums">
-                            {c.previous ? formatAmount(c.previous) : "—"}
-                          </TableCell>
-                          <TableCell className="pr-3 text-right tabular-nums">
-                            {c.amount ? formatAmount(c.amount) : "—"}
-                          </TableCell>
+            {result.changes.length > 0 &&
+              (() => {
+                const showFacility = result.changes.some((c) => c.facilityId !== null);
+                return (
+                  <div className="max-h-64 overflow-y-auto rounded-lg border">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="w-14 pl-3">Row</TableHead>
+                          <TableHead>Change</TableHead>
+                          <TableHead>Product</TableHead>
+                          <TableHead>Week</TableHead>
+                          <TableHead>Customer</TableHead>
+                          {showFacility && <TableHead>Facility</TableHead>}
+                          <TableHead className="text-right">Was</TableHead>
+                          <TableHead className="pr-3 text-right">Becomes</TableHead>
                         </TableRow>
-                      ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
+                      </TableHeader>
+                      <TableBody>
+                        {[...result.changes]
+                          .sort((a, b) => Number(b.action === "remove") - Number(a.action === "remove"))
+                          .slice(0, 200)
+                          .map((c, i) => (
+                            <TableRow
+                              key={i}
+                              className={c.action === "remove" ? "text-destructive" : undefined}
+                            >
+                              <TableCell className="pl-3 tabular-nums">{c.row || "—"}</TableCell>
+                              <TableCell>
+                                {actionLabels[c.action as keyof typeof actionLabels] ?? c.action}
+                              </TableCell>
+                              <TableCell>
+                                <span className="font-mono text-xs">{c.item.code}</span> {c.item.name}
+                              </TableCell>
+                              <TableCell className="tabular-nums">{c.week}</TableCell>
+                              <TableCell className={c.customer ? "" : "text-muted-foreground"}>
+                                {c.customer ?? "Any"}
+                              </TableCell>
+                              {showFacility && (
+                                <TableCell>
+                                  <FacilityChip facilityId={c.facilityId} facilities={facilities} />
+                                </TableCell>
+                              )}
+                              <TableCell className="text-right text-muted-foreground tabular-nums">
+                                {c.previous ? formatAmount(c.previous) : "—"}
+                              </TableCell>
+                              <TableCell className="pr-3 text-right tabular-nums">
+                                {c.amount ? formatAmount(c.amount) : "—"}
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+                );
+              })()}
           </div>
         )}
 

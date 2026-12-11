@@ -30,7 +30,7 @@ import {
 import { and, eq, gt, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import type { z } from "zod";
 import { badRequest } from "../errors";
-import { facilityPredicate } from "../middleware/facilities";
+import { facilityPredicate, labelFacilityFilter, narrowFacilityAccess } from "../middleware/facilities";
 import { getPlanningProduction, getPlanningRecipes } from "./ports/production";
 import { planningSalesCommitments } from "./ports/sales";
 import { itemSummary, pickCandidates } from "./ports/stock";
@@ -74,8 +74,9 @@ export async function projectMaterialPlan(
   const to = query.to ?? addDays(today, 55);
   if (to < today || to > addDays(today, 365)) throw badRequest("Choose an end date within 365 days of today");
 
-  const poFac = facilityPredicate(access, purchaseOrders.facilityId);
-  const batchFac = facilityPredicate(access, productionBatches.facilityId);
+  const effective = narrowFacilityAccess(access, query.facilityIds);
+  const poFac = facilityPredicate(effective, purchaseOrders.facilityId);
+  const batchFac = facilityPredicate(effective, productionBatches.facilityId);
   const links = await tx
     .select({
       id: materialConversions.id,
@@ -147,10 +148,11 @@ export async function projectMaterialPlan(
           gte(demandLines.periodStart, weekStart(today)),
           lte(demandLines.periodStart, to),
           gt(demandLines.quantity, 0),
+          labelFacilityFilter(access, query.facilityIds, demandLines.facilityId),
         ),
       ),
     planningSalesCommitments(tx, workspaceId, to),
-    getPlanningProduction(tx, workspaceId, today, to, [...batchLinks.keys()], access),
+    getPlanningProduction(tx, workspaceId, today, to, [...batchLinks.keys()], effective),
     getPlanningRecipes(tx, workspaceId),
   ]);
   const forecastItems = new Set(forecasts.map((line) => line.itemId));
@@ -175,9 +177,9 @@ export async function projectMaterialPlan(
           .from(items)
           .where(and(eq(items.workspaceId, workspaceId), inArray(items.id, itemIds)))
       : [],
-    pickCandidates(tx, workspaceId, itemIds, access),
-    reservedVisible(tx, workspaceId, opts, access),
-    planningPurchaseSupply(tx, workspaceId, itemIds, [...poLinks.keys()], access),
+    pickCandidates(tx, workspaceId, itemIds, effective),
+    reservedVisible(tx, workspaceId, opts, effective),
+    planningPurchaseSupply(tx, workspaceId, itemIds, [...poLinks.keys()], effective),
   ]);
   const held = reservations.byLot;
   const locationHeld = reservations.byLotLocation;

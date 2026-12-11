@@ -58,6 +58,27 @@ export function narrowFacilityAccess(access: FacilityAccess, ids?: readonly stri
   );
 }
 
+/**
+ * Filters a `label` facility column (e.g. `demand_lines.facility_id`) when the caller selects
+ * specific facilities (`facilityIds`). Without a selection, no filter is applied (a label never
+ * restricts row visibility). With a selection, only facilities the caller can see are matched so
+ * invisible facility ids cannot be probed through filtering.
+ */
+export function labelFacilityFilter(
+  access: FacilityAccess,
+  facilityIds: readonly string[] | undefined,
+  column: AnyPgColumn | SQL,
+): SQL | undefined {
+  if (!facilityIds) return undefined;
+  const visible = facilityIds.filter((id) => canSeeFacility(access, id));
+  if (visible.length === 0) return sql`false`;
+  return sql`${column} = any(${uuidArray(visible)})`;
+}
+
+/** Masks a label/reference facility id to `null` when the viewer can't see that facility. */
+export const visibleFacilityRef = (access: FacilityAccess, facilityId: string | null): string | null =>
+  facilityId !== null && canSeeFacility(access, facilityId) ? facilityId : null;
+
 /** `facilityPredicate` for the caller of a workspace route. */
 export const facilityFilter = (
   c: Context<WorkspaceEnv>,
@@ -183,13 +204,15 @@ export function filterChangesByFacility(
 }
 
 /**
- * Facility ids that unscoped sync changes carry as a reference: the workspace's primary facility
- * and a team's facility label. Those changes reach every viewer, so the reference is cleared when
- * the viewer can't see it, as the bootstrap does: an invisible facility's id never leaves the server.
+ * Facility ids that unscoped sync changes carry as a reference: the workspace's primary facility,
+ * a team's facility label and a demand line's facility label. Those changes reach every viewer, so
+ * the reference is cleared when the viewer can't see it, as API responses and the bootstrap do: an
+ * invisible facility's id never leaves the server.
  */
 const facilityRefFields: Readonly<Partial<Record<string, string>>> = {
   workspace: "primaryFacilityId",
   team: "facilityId",
+  demand_line: "facilityId",
 };
 
 /** Clears facility references (`facilityRefFields`) the viewer can't see in sync changes. */

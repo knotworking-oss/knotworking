@@ -1,6 +1,6 @@
 "use client";
 
-import { demandSourceLabels, demandSources, type DemandSource } from "@knotworking/core";
+import { demandSourceLabels, demandSources, facilityNounLabel, type DemandSource } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@knotworking/ui/components/card";
 import {
@@ -34,6 +34,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { DemandSourceBadge, weekLabel } from "@/components/demand-badges";
+import { FacilityChip } from "@/components/facilities";
 import { formatAmount } from "@/components/stock-badges";
 import type { DemandImport, DemandLine } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
@@ -61,6 +62,7 @@ export function DemandLines({
   limit,
   imports,
   filters,
+  facility,
 }: {
   slug: string;
   lines: DemandLine[];
@@ -69,11 +71,13 @@ export function DemandLines({
   limit: number;
   imports: DemandImport[];
   filters: Filters;
+  facility?: string | undefined;
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { can, facilities, facilityNoun } = useWorkspace();
   const canWrite = can("demand", "write");
+  const showFacilityColumn = facilities.length > 1;
   const [draft, setDraft] = useState({
     q: filters.q ?? "",
     customer: filters.customer ?? "",
@@ -86,6 +90,7 @@ export function DemandLines({
   function navigate(next: Partial<Filters>, nextOffset = 0) {
     const merged = { ...filters, ...next };
     const params = new URLSearchParams();
+    if (facility) params.set("facility", facility);
     for (const [key, value] of Object.entries(merged)) if (value) params.set(key, value);
     if (nextOffset) params.set("offset", String(nextOffset));
     router.replace(params.size ? `${pathname}?${params}` : pathname);
@@ -112,7 +117,7 @@ export function DemandLines({
   return (
     <div className="workspace-content flex flex-col gap-4 py-8">
       <div className="flex flex-col gap-2">
-        <DemandNav slug={slug} current="lines" />
+        <DemandNav slug={slug} current="lines" facility={facility} />
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Demand lines</h2>
           <p className="text-sm text-muted-foreground">
@@ -184,7 +189,13 @@ export function DemandLines({
           Filter
         </Button>
         {filtered && (
-          <Button type="button" variant="ghost" onClick={() => router.replace(pathname)}>
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() =>
+              router.replace(facility ? `${pathname}?facility=${encodeURIComponent(facility)}` : pathname)
+            }
+          >
             Clear
           </Button>
         )}
@@ -204,6 +215,7 @@ export function DemandLines({
                 <TableHead className="pl-4">Week</TableHead>
                 <TableHead>Product</TableHead>
                 <TableHead>Customer</TableHead>
+                {showFacilityColumn && <TableHead>{facilityNounLabel(facilityNoun)}</TableHead>}
                 <TableHead className="text-right">Quantity</TableHead>
                 <TableHead>Source</TableHead>
                 <TableHead>Note</TableHead>
@@ -224,6 +236,11 @@ export function DemandLines({
                   <TableCell className={line.customer ? "" : "text-muted-foreground"}>
                     {line.customer ?? "Any"}
                   </TableCell>
+                  {showFacilityColumn && (
+                    <TableCell>
+                      <FacilityChip facilityId={line.facilityId} facilities={facilities} />
+                    </TableCell>
+                  )}
                   <TableCell className="text-right tabular-nums">
                     {formatAmount(line.amount)}
                     {line.enteredUnit && line.enteredQuantity !== null && (
@@ -302,7 +319,7 @@ export function DemandLines({
               {imports.map((i) => (
                 <li key={i.id} className="flex flex-wrap items-center gap-x-4 gap-y-1 py-2">
                   <Link
-                    href={`/${slug}/demand/lines?importId=${i.id}`}
+                    href={`/${slug}/demand/lines?importId=${i.id}${facility ? `&facility=${encodeURIComponent(facility)}` : ""}`}
                     className="font-medium hover:underline"
                   >
                     {i.fileName ?? "Pasted CSV"}
@@ -334,6 +351,7 @@ const historyLabels = { create: "Set", update: "Changed", remove: "Removed" } as
 
 /** Every change to one product, week and customer: what it was and became, who, how and when. */
 function HistoryDialog({ slug, line, onClose }: { slug: string; line: DemandLine; onClose: () => void }) {
+  const { facilities } = useWorkspace();
   const [data, setData] = useState<HistoryData | null>(null);
   useEffect(() => {
     let live = true;
@@ -349,9 +367,12 @@ function HistoryDialog({ slug, line, onClose }: { slug: string; line: DemandLine
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="sm:max-w-2xl">
         <DialogHeader>
-          <DialogTitle>
-            {line.item.code} · {line.week}
-            {line.customer ? ` · ${line.customer}` : ""}
+          <DialogTitle className="flex flex-wrap items-center gap-2">
+            <span>
+              {line.item.code} · {line.week}
+              {line.customer ? ` · ${line.customer}` : ""}
+            </span>
+            <FacilityChip facilityId={line.facilityId} facilities={facilities} />
           </DialogTitle>
           <DialogDescription>
             {line.item.name}, {weekLabel(line.periodStart)}. Every change is kept.

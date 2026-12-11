@@ -12,6 +12,7 @@ import {
   demandLineListQuerySchema,
   demandLinesSetSchema,
   demandSummaryQuerySchema,
+  facilityIdsQuery,
 } from "@knotworking/core";
 import { Hono, type Context } from "hono";
 import { z } from "zod";
@@ -38,7 +39,10 @@ import { convertMaterialProposals, listMaterialConversions } from "../services/m
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
-const conversionListQuery = z.object({ offset: z.coerce.number().int().min(0).max(1_000_000).default(0) });
+const conversionListQuery = z.object({
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  facilityIds: facilityIdsQuery,
+});
 
 /** A person in the app sets demand by hand; an API token is the sales system's feed or an agent. */
 const sourceOf = (c: Context<WorkspaceEnv>) => (c.var.credential.kind === "token" ? "api" : "manual");
@@ -54,19 +58,32 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
   .get("/demand/summary", validate("query", demandSummaryQuerySchema), async (c) => {
     const { itemId, ...query } = c.req.valid("query");
     return c.json(
-      await getDemandSummary(c.var.db, c.var.workspace.id, {
-        ...query,
-        ...(itemId ? { itemIds: [itemId] } : {}),
-      }),
+      await getDemandSummary(
+        c.var.db,
+        c.var.workspace.id,
+        {
+          ...query,
+          ...(itemId ? { itemIds: [itemId] } : {}),
+        },
+        c.var.facilities,
+      ),
     );
   })
   // A simple forecast per item (and customer) from past demand.
   .get("/demand/forecast", validate("query", demandForecastQuerySchema), async (c) =>
-    c.json(await getDemandForecast(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await getDemandForecast(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   // Copies the forecast into demand lines (source `forecast`); only empty weeks unless `overwrite`.
   .post("/demand/forecast/apply", validate("json", demandForecastApplySchema), async (c) =>
-    c.json(await applyDemandForecast(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"))),
+    c.json(
+      await applyDemandForecast(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+    ),
   )
   .get("/demand/material-plan", validate("query", materialPlanQuerySchema), async (c) => {
     const missing = materialPlanModules.filter(
@@ -82,13 +99,9 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
   })
   .get("/demand/material-conversions", validate("query", conversionListQuery), async (c) => {
     for (const module of materialPlanModules) assertModule(c, module, "read");
+    const { offset, facilityIds } = c.req.valid("query");
     return c.json(
-      await listMaterialConversions(
-        c.var.db,
-        c.var.workspace.id,
-        c.req.valid("query").offset,
-        c.var.facilities,
-      ),
+      await listMaterialConversions(c.var.db, c.var.workspace.id, offset, c.var.facilities, facilityIds),
     );
   })
   .post("/demand/material-conversions", validate("json", materialConversionSchema), async (c) => {
@@ -108,6 +121,7 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
       await getDemandCoverage(c.var.db, c.var.workspace.id, c.req.valid("query"), {
         stock: c.var.activeModules.includes("stock") && canRead(c, "stock"),
         production: c.var.activeModules.includes("production") && canRead(c, "production"),
+        facilities: c.var.facilities,
       }),
     ),
   )
@@ -118,6 +132,7 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
       await getDemandCapacity(c.var.db, c.var.workspace.id, c.req.valid("query"), {
         stock: c.var.activeModules.includes("stock") && canRead(c, "stock"),
         production: c.var.activeModules.includes("production") && canRead(c, "production"),
+        facilities: c.var.facilities,
       }),
     ),
   )
@@ -133,16 +148,25 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
     return c.body(null, 204);
   })
   .get("/demand/lines", validate("query", demandLineListQuerySchema), async (c) =>
-    c.json(await listDemandLines(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listDemandLines(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   // Create, replace or remove (`quantity: null`) many lines at once; idempotent per key.
   .put("/demand/lines", validate("json", demandLinesSetSchema), async (c) =>
     c.json(
-      await setDemandLines(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), sourceOf(c)),
+      await setDemandLines(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        sourceOf(c),
+        c.var.facilities,
+      ),
     ),
   )
   .get("/demand/lines/:id/history", validate("param", idParam), async (c) =>
-    c.json(await getDemandLineHistory(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(
+      await getDemandLineHistory(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+    ),
   )
   .delete("/demand/lines/:id", validate("param", idParam), async (c) => {
     await deleteDemandLine(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id, sourceOf(c));
@@ -154,6 +178,12 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
   // CSV import: `dryRun` checks and previews; otherwise all rows or none.
   .post("/demand/imports", validate("json", demandImportSchema), async (c) => {
     const input = c.req.valid("json");
-    const result = await importDemandCsv(c.var.db, c.var.workspace.id, c.var.user.id, input);
+    const result = await importDemandCsv(
+      c.var.db,
+      c.var.workspace.id,
+      c.var.user.id,
+      input,
+      c.var.facilities,
+    );
     return c.json(result, input.dryRun ? 200 : 201);
   });

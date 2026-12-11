@@ -23,7 +23,7 @@ import {
   type DayPlanLine,
 } from "@knotworking/core";
 import { lotBalances, visibleLocationFilter } from "./stock-ledger";
-import { facilityPredicate } from "../middleware/facilities";
+import { facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import {
   items,
   stockBalances,
@@ -402,6 +402,7 @@ export async function getDailyDemand(
     }
   }
 
+  const effective = narrowFacilityAccess(facilities, query.facilityIds);
   // Planned output: open batches whose date has passed count on today.
   const planned = new Map<string, Map<string, number>>();
   const late = new Map<string, number>();
@@ -418,7 +419,7 @@ export async function getDailyDemand(
         isNull(productionBatches.deletedAt),
         inArray(productionBatches.status, ["planned", "in_progress"]),
         lte(productionBatches.plannedOn, last),
-        facilityPredicate(facilities, productionBatches.facilityId),
+        facilityPredicate(effective, productionBatches.facilityId),
         query.itemId ? eq(productionBatches.outputItemId, query.itemId) : undefined,
       ),
     );
@@ -442,7 +443,7 @@ export async function getDailyDemand(
     if (itemIds.length) {
       // Stock at the caller's facilities: planned output there runs against it.
       const perLot = lotBalances(db, ws, {
-        locationFilter: visibleLocationFilter(db, ws, facilities, stockBalances.locationId),
+        locationFilter: visibleLocationFilter(db, ws, effective, stockBalances.locationId),
       });
       const rows = await db
         .select({ lotId: stockLots.id, itemId: stockLots.itemId, total: perLot.qty })
@@ -485,11 +486,17 @@ export async function getDailyDemand(
 
   const weekly = new Map<string, { periodStart: string; week: string; quantity: number }[]>();
   if (access.demand && itemIds.length) {
-    const summary = await getDemandSummary(db, ws, {
-      from: weekStart(today),
-      to: weekStart(last),
-      itemIds,
-    });
+    const summary = await getDemandSummary(
+      db,
+      ws,
+      {
+        from: weekStart(today),
+        to: weekStart(last),
+        itemIds,
+        ...(query.facilityIds ? { facilityIds: query.facilityIds } : {}),
+      },
+      facilities,
+    );
     for (const row of summary.rows)
       weekly.set(
         row.item.id,

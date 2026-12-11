@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildMaterialPlan,
   consumeMaterialForecasts,
+  groupMaterialPurchases,
   type MaterialNeed,
   type PlanningRecipe,
 } from "./material-planning";
@@ -167,5 +168,44 @@ describe("sales-driven material planning", () => {
       proposal: { action: "review", reason: "recipe_cycle", quantity: 1 },
     });
     expect(rows.find((row) => row.itemId === "d")?.periods[0]?.proposal?.reason).toBe("recipe_cycle");
+  });
+
+  it("keeps purchase conversion groups separated by facility when delivery location is omitted", () => {
+    const groups = groupMaterialPurchases([
+      {
+        selection: {
+          action: "buy",
+          itemId: "i1",
+          dueOn: today,
+          requiredOn: today,
+          supplierId: "s1",
+          locationId: null,
+          facilityId: "fac-a",
+        },
+      },
+      {
+        selection: {
+          action: "buy",
+          itemId: "i2",
+          dueOn: today,
+          requiredOn: today,
+          supplierId: "s1",
+          locationId: null,
+          facilityId: "fac-a",
+        },
+      },
+      {
+        selection: {
+          action: "buy",
+          itemId: "i3",
+          dueOn: today,
+          requiredOn: today,
+          supplierId: "s1",
+          locationId: null,
+          facilityId: "fac-b",
+        },
+      },
+    ]);
+    expect(groups.map((g) => g.map((x) => x.selection.itemId))).toEqual([["i1", "i2"], ["i3"]]);
   });
 });

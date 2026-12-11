@@ -1,4 +1,5 @@
 import {
+  ALL_FACILITIES,
   addWeeks,
   buildCoverage,
   buildDemandForecast,
@@ -24,6 +25,7 @@ import {
   STORED_QUANTITY_LIMIT,
   type DemandAction,
   type DemandEntry,
+  type DemandFacility,
   type DemandImportInput,
   type DemandImportListQuery,
   type DemandItem,
@@ -33,6 +35,7 @@ import {
   type DemandRowError,
   type DemandSource,
   type DemandSummary,
+  type FacilityAccess,
   type PackUnit,
   type PackUnitInput,
   type PackUnitListQuery,
@@ -44,16 +47,18 @@ import {
   type DemandForecastQuery,
   type ResolvedDemandEntry,
 } from "@knotworking/core";
-import { lotBalances } from "./stock-ledger";
+import { lotBalances, visibleLocationFilter } from "./stock-ledger";
 import {
   demandHistory,
   demandImports,
   demandLines,
   demandPackUnits,
+  facilities,
   items,
   lockWorkspaceLog,
   productionBatches,
   recordChanges,
+  stockBalances,
   stockLots,
   users,
   type ChangeInput,
@@ -78,6 +83,13 @@ import {
 } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { ApiError, badRequest, notFound } from "../errors";
+import {
+  assertFacilityAccess,
+  facilityPredicate,
+  labelFacilityFilter,
+  narrowFacilityAccess,
+  visibleFacilityRef,
+} from "../middleware/facilities";
 import { itemSummary, num } from "./ports/stock";
 import { workspaceToday } from "./time-zone";
 
@@ -128,8 +140,9 @@ const lineChange = (row: LineRow): ChangeInput =>
     ? { entity: "demand_line", entityId: row.id, action: "delete" }
     : { entity: "demand_line", entityId: row.id, action: "upsert", data: serializeLine(row) };
 
-const lineView = (row: LineRow, item: ItemRow) => ({
+const lineView = (row: LineRow, item: ItemRow, access: FacilityAccess = ALL_FACILITIES) => ({
   ...serializeLine(row),
+  facilityId: visibleFacilityRef(access, row.facilityId),
   week: formatWeek(row.periodStart),
   amount: stockAmount(row.quantity, item),
   item: itemSummary(item),
@@ -191,6 +204,90 @@ async function itemLookup(db: Executor, workspaceId: string, entries: readonly D
   };
 }
 
+/**
+ * Visible facilities a batch names (by id or code, case-insensitive). Invisible facilities are
+ * excluded so naming one fails identically to a nonexistent facility without leaking its existence.
+ */
+async function facilityLookup(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess,
+  entries: readonly DemandEntry[],
+) {
+  const ids = [...new Set(entries.flatMap((e) => (e.facilityId ? [e.facilityId.toLowerCase()] : [])))];
+  const codes = [...new Set(entries.flatMap((e) => (e.facilityCode ? [e.facilityCode.toLowerCase()] : [])))];
+  const rows: DemandFacility[] = [];
+  for (const [idChunk = [], codeChunk = []] of zipChunks(ids, codes)) {
+    const match = or(
+      idChunk.length ? inArray(facilities.id, idChunk) : undefined,
+      codeChunk.length ? inArray(sql`lower(${facilities.code})`, codeChunk) : undefined,
+    );
+    if (!match) continue;
+    rows.push(
+      ...(await db
+        .select({ id: facilities.id, code: facilities.code, status: facilities.status })
+        .from(facilities)
+        .where(
+          and(
+            eq(facilities.workspaceId, workspaceId),
+            isNull(facilities.deletedAt),
+            facilityPredicate(access, facilities.id),
+            match,
+          ),
+        )),
+    );
+  }
+  const byId = new Map(rows.map((r) => [r.id.toLowerCase(), r]));
+  const byCode = new Map(rows.map((r) => [r.code.toLowerCase(), r]));
+  return ({
+    facilityId,
+    facilityCode,
+  }: {
+    facilityId?: string | undefined;
+    facilityCode?: string | undefined;
+  }) =>
+    facilityId
+      ? byId.get(facilityId.toLowerCase())
+      : facilityCode
+        ? byCode.get(facilityCode.toLowerCase())
+        : undefined;
+}
+
+/** Active facility check for single-facility operations (e.g. applying a forecast to a facility). */
+async function assertActiveVisibleFacility(
+  tx: Transaction,
+  workspaceId: string,
+  access: FacilityAccess,
+  facilityId: string | null | undefined,
+) {
+  if (!facilityId) return;
+  assertFacilityAccess(access, facilityId, "read", "Facility");
+  const [facility] = await tx
+    .select({ status: facilities.status })
+    .from(facilities)
+    .where(
+      and(
+        eq(facilities.id, facilityId),
+        eq(facilities.workspaceId, workspaceId),
+        isNull(facilities.deletedAt),
+      ),
+    );
+  if (!facility) throw notFound("Facility");
+  if (facility.status !== "active") {
+    throw new ApiError(409, "facility_archived", "An archived facility can't be chosen for new demand");
+  }
+}
+
+/** New demand lines cannot be labelled with an archived facility; existing ones may be updated or removed. */
+const archivedFacilityErrors = (plan: readonly PlannedEntry[]): DemandRowError[] =>
+  plan
+    .filter((p) => p.action === "create" && p.entry.facilityStatus === "archived")
+    .map((p) => ({
+      row: p.entry.row,
+      column: "facility" as const,
+      message: `${p.entry.facilityCode ?? "That facility"} is archived; an archived facility can't be chosen for new demand`,
+    }));
+
 /** Live pack units per item, by name. */
 async function packUnitsByItem(db: Executor, workspaceId: string, itemIds: readonly string[]) {
   const byItem = new Map<string, PackUnit[]>();
@@ -246,20 +343,21 @@ async function planEntries(
           inArray(demandLines.periodStart, periods),
         ),
       );
-    for (const row of rows) current.set(demandKey(row.itemId, row.periodStart, row.customer), row);
+    for (const row of rows)
+      current.set(demandKey(row.itemId, row.periodStart, row.customer, row.facilityId), row);
   }
   return resolved.map((entry) => {
-    const line = current.get(demandKey(entry.item.id, entry.periodStart, entry.customer));
+    const line = current.get(demandKey(entry.item.id, entry.periodStart, entry.customer, entry.facilityId));
     return { entry, current: line, action: demandAction(entry, line) };
   });
 }
 
 /**
  * `replaceHorizon`: the live lines in the file's weeks (first to last, every item) for the
- * customers the file names (case-insensitively; a blank customer is its own one) that no row of
- * the file names, as removals. Other customers' demand is left alone, so one retailer's forecast
- * file never wipes another's. Their items are added to `itemRows` so the preview
- * can describe them.
+ * `(customer, facility)` pairs the file names (customer case-insensitively; blank customer or
+ * unlabelled facility counts as its own scope) that no row of the file names, as removals. Other
+ * customers' and facilities' demand is left alone, so one retailer's or site's forecast file never
+ * wipes another's. Their items are added to `itemRows` so the preview can describe them.
  */
 async function planHorizonRemovals(
   db: Executor,
@@ -268,8 +366,10 @@ async function planHorizonRemovals(
   plan: readonly PlannedEntry[],
   itemRows: Map<string, ItemRow>,
 ): Promise<PlannedEntry[]> {
-  const inFile = new Set(plan.map((p) => demandKey(p.entry.item.id, p.entry.periodStart, p.entry.customer)));
-  const customers = new Set(plan.map((p) => customerKey(p.entry.customer)));
+  const inFile = new Set(
+    plan.map((p) => demandKey(p.entry.item.id, p.entry.periodStart, p.entry.customer, p.entry.facilityId)),
+  );
+  const scopes = new Set(plan.map((p) => `${customerKey(p.entry.customer)}|${p.entry.facilityId ?? ""}`));
   const rows = await db
     .select({ line: demandLines, item: items })
     .from(demandLines)
@@ -285,8 +385,8 @@ async function planHorizonRemovals(
     .orderBy(demandLines.periodStart, items.code, demandLines.customer);
   const removals: PlannedEntry[] = [];
   for (const { line, item } of rows) {
-    if (!customers.has(customerKey(line.customer))) continue;
-    if (inFile.has(demandKey(line.itemId, line.periodStart, line.customer))) continue;
+    if (!scopes.has(`${customerKey(line.customer)}|${line.facilityId ?? ""}`)) continue;
+    if (inFile.has(demandKey(line.itemId, line.periodStart, line.customer, line.facilityId))) continue;
     if (!itemRows.has(item.id)) itemRows.set(item.id, item);
     removals.push({
       entry: {
@@ -294,6 +394,7 @@ async function planHorizonRemovals(
         item: { id: line.itemId } as DemandItem,
         periodStart: line.periodStart,
         customer: line.customer,
+        facilityId: line.facilityId,
         quantity: null,
         entered: null,
       },
@@ -335,6 +436,7 @@ async function applyPlan(
           itemId: entry.item.id,
           periodStart: entry.periodStart,
           customer: entry.customer,
+          facilityId: entry.facilityId,
           quantity: entry.quantity!,
           enteredQuantity: entry.entered?.quantity ?? null,
           enteredUnit: entry.entered?.unit ?? null,
@@ -403,6 +505,7 @@ async function applyPlan(
         itemId: row.itemId,
         periodStart: row.periodStart,
         customer: row.customer,
+        facilityId: row.facilityId,
         action,
         previousQuantity: previous,
         quantity: action === "remove" ? null : row.quantity,
@@ -439,10 +542,11 @@ export async function setDemandLines(
   actorId: string,
   input: DemandLinesSetInput,
   source: Exclude<DemandSource, "import">,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    return writeDemandLines(tx, workspaceId, actorId, input, source);
+    return writeDemandLines(tx, workspaceId, actorId, input, source, access);
   });
 }
 
@@ -453,15 +557,21 @@ async function writeDemandLines(
   actorId: string,
   input: DemandLinesSetInput,
   source: Exclude<DemandSource, "import">,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const entries = demandEntriesFromInput(input);
-  const lookup = await itemLookup(tx, workspaceId, entries);
-  const { resolved, errors } = resolveDemandEntries(entries, lookup.find);
+  const [lookup, findFacility] = await Promise.all([
+    itemLookup(tx, workspaceId, entries),
+    facilityLookup(tx, workspaceId, access, entries),
+  ]);
+  const { resolved, errors } = resolveDemandEntries(entries, lookup.find, findFacility);
   if (errors.length) throw invalidRows(errors, "line");
   const plan = await planEntries(tx, workspaceId, resolved);
+  const archived = archivedFacilityErrors(plan);
+  if (archived.length) throw invalidRows(archived, "line");
   const written = await applyPlan(tx, workspaceId, actorId, plan, { source, importId: null });
   const byKey = new Map(
-    written.map((w) => [demandKey(w.row.itemId, w.row.periodStart, w.row.customer), w.row]),
+    written.map((w) => [demandKey(w.row.itemId, w.row.periodStart, w.row.customer, w.row.facilityId), w.row]),
   );
   const counts = countActions(plan);
   return {
@@ -471,11 +581,12 @@ async function writeDemandLines(
     unchanged: counts.unchanged,
     /** One per request line, in order: the line as it now is (`null` once removed, or never there). */
     lines: plan.map(({ entry, current, action }) => {
-      const line = byKey.get(demandKey(entry.item.id, entry.periodStart, entry.customer)) ?? current;
+      const line =
+        byKey.get(demandKey(entry.item.id, entry.periodStart, entry.customer, entry.facilityId)) ?? current;
       return {
         row: entry.row,
         action,
-        line: line && !line.deletedAt ? lineView(line, lookup.rows.get(entry.item.id)!) : null,
+        line: line && !line.deletedAt ? lineView(line, lookup.rows.get(entry.item.id)!, access) : null,
       };
     }),
   };
@@ -509,6 +620,7 @@ export async function deleteDemandLine(
             item: { id: current.itemId } as DemandItem,
             periodStart: current.periodStart,
             customer: current.customer,
+            facilityId: current.facilityId,
             quantity: null,
             entered: null,
           },
@@ -534,15 +646,26 @@ export async function importDemandCsv(
   workspaceId: string,
   actorId: string,
   input: DemandImportInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const parsed = parseDemandCsv(input.csv);
   const fileName = input.fileName ?? null;
 
   const check = async (tx: Executor) => {
-    const lookup = await itemLookup(tx, workspaceId, parsed.entries);
-    const { resolved, errors } = resolveDemandEntries(parsed.entries, lookup.find);
-    const allErrors = [...parsed.errors, ...errors].sort((a, b) => a.row - b.row);
+    const [lookup, findFacility] = await Promise.all([
+      itemLookup(tx, workspaceId, parsed.entries),
+      facilityLookup(tx, workspaceId, access, parsed.entries),
+    ]);
+    const { resolved, errors } = resolveDemandEntries(parsed.entries, lookup.find, findFacility);
+    let allErrors = [...parsed.errors, ...errors].sort((a, b) => a.row - b.row);
     let plan = allErrors.length ? [] : await planEntries(tx, workspaceId, resolved);
+    if (plan.length) {
+      const archived = archivedFacilityErrors(plan);
+      if (archived.length) {
+        allErrors = [...allErrors, ...archived].sort((a, b) => a.row - b.row);
+        plan = [];
+      }
+    }
     let horizon: { from: string; to: string } | null = null;
     if (input.replaceHorizon && plan.length) {
       horizon = {
@@ -599,6 +722,7 @@ export async function importDemandCsv(
           periodStart: entry.periodStart,
           week: formatWeek(entry.periodStart),
           customer: entry.customer,
+          facilityId: visibleFacilityRef(access, entry.facilityId),
           amount: entry.quantity === null ? null : stockAmount(entry.quantity, item),
           previous: current ? stockAmount(current.quantity, item) : null,
         };
@@ -667,7 +791,12 @@ const createdByUser = alias(users, "created_by_user");
 const updatedByUser = alias(users, "updated_by_user");
 
 /** Live lines, by week, item code and customer. */
-export async function listDemandLines(db: Database, workspaceId: string, query: DemandLineListQuery) {
+export async function listDemandLines(
+  db: Database,
+  workspaceId: string,
+  query: DemandLineListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(demandLines.workspaceId, workspaceId),
     isNull(demandLines.deletedAt),
@@ -678,6 +807,7 @@ export async function listDemandLines(db: Database, workspaceId: string, query: 
     query.customer ? sql`lower(${demandLines.customer}) = ${customerKey(query.customer)}` : undefined,
     query.source ? eq(demandLines.source, query.source) : undefined,
     query.importId ? eq(demandLines.importId, query.importId) : undefined,
+    labelFacilityFilter(access, query.facilityIds, demandLines.facilityId),
     query.q
       ? or(
           sql`${items.name} ilike ${like(query.q)} escape '!'`,
@@ -714,7 +844,7 @@ export async function listDemandLines(db: Database, workspaceId: string, query: 
   ]);
   return {
     lines: rows.map(({ line, item, createdByName, updatedByName }) => ({
-      ...lineView(line, item),
+      ...lineView(line, item, access),
       createdByName,
       updatedByName,
     })),
@@ -725,11 +855,16 @@ export async function listDemandLines(db: Database, workspaceId: string, query: 
 }
 
 /**
- * The history of a line's key (item, week and customer), newest first: every create, change and
- * removal with the quantities before and after, who and how. Includes earlier lines with the same
- * key that were removed and set again.
+ * The history of a line's key (item, week, customer and facility), newest first: every create,
+ * change and removal with the quantities before and after, who and how. Includes earlier lines
+ * with the same key that were removed and set again.
  */
-export async function getDemandLineHistory(db: Database, workspaceId: string, id: string) {
+export async function getDemandLineHistory(
+  db: Database,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [found] = await db
     .select({ line: demandLines, item: items })
     .from(demandLines)
@@ -747,11 +882,12 @@ export async function getDemandLineHistory(db: Database, workspaceId: string, id
         eq(demandHistory.itemId, line.itemId),
         eq(demandHistory.periodStart, line.periodStart),
         sql`lower(coalesce(${demandHistory.customer}, '')) = ${customerKey(line.customer)}`,
+        line.facilityId ? eq(demandHistory.facilityId, line.facilityId) : isNull(demandHistory.facilityId),
       ),
     )
     .orderBy(desc(demandHistory.createdAt), desc(demandHistory.id));
   return {
-    line: { ...lineView(line, item), removed: line.deletedAt !== null },
+    line: { ...lineView(line, item, access), removed: line.deletedAt !== null },
     history: rows.map(({ change, actorName }) => ({
       id: change.id,
       lineId: change.lineId,
@@ -781,6 +917,8 @@ export interface DemandSummaryOptions {
   itemType?: DemandItemType | undefined;
   /** One row per item and customer instead of one per item. */
   byCustomer?: boolean | undefined;
+  /** Only lines labelled with these visible facilities. */
+  facilityIds?: readonly string[] | undefined;
 }
 
 /**
@@ -792,6 +930,7 @@ export async function getDemandSummary(
   db: Executor,
   workspaceId: string,
   options: DemandSummaryOptions = {},
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<DemandSummary> {
   const range = demandRange(options, await workspaceToday(db, workspaceId));
   if (!range) {
@@ -821,6 +960,7 @@ export async function getDemandSummary(
         options.itemIds ? inArray(demandLines.itemId, [...options.itemIds]) : undefined,
         options.itemCode ? sql`lower(${items.code}) = ${options.itemCode.toLowerCase()}` : undefined,
         options.itemType ? eq(items.type, options.itemType) : undefined,
+        labelFacilityFilter(access, options.facilityIds, demandLines.facilityId),
       ),
     )
     .groupBy(items.id, demandLines.periodStart, ...(byCustomer ? [demandLines.customer] : []));
@@ -1063,6 +1203,7 @@ export async function getDemandForecast(
     window?: number | undefined;
     seasonal?: boolean | undefined;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<DemandForecast> {
   const today = await workspaceToday(db, workspaceId);
   const range = demandRange(
@@ -1100,6 +1241,7 @@ export async function getDemandForecast(
         inArray(items.type, options.itemType ? [options.itemType] : [...demandItemTypes]),
         options.itemId ? eq(items.id, options.itemId) : undefined,
         options.itemCode ? sql`lower(${items.code}) = ${options.itemCode.toLowerCase()}` : undefined,
+        labelFacilityFilter(access, options.facilityIds, demandLines.facilityId),
       ),
     )
     .groupBy(items.id, demandLines.periodStart, demandLines.customer);
@@ -1138,10 +1280,11 @@ export async function applyDemandForecast(
   workspaceId: string,
   actorId: string,
   input: DemandForecastApplyInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    return writeDemandForecast(tx, workspaceId, actorId, input);
+    return writeDemandForecast(tx, workspaceId, actorId, input, access);
   });
 }
 
@@ -1150,8 +1293,16 @@ async function writeDemandForecast(
   workspaceId: string,
   actorId: string,
   input: DemandForecastApplyInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const forecast = await getDemandForecast(tx, workspaceId, input);
+  const facilityId = input.facilityId ?? null;
+  await assertActiveVisibleFacility(tx, workspaceId, access, facilityId);
+  const forecast = await getDemandForecast(
+    tx,
+    workspaceId,
+    { ...input, ...(facilityId ? { facilityIds: [facilityId] } : {}) },
+    access,
+  );
   const lines: DemandLinesSetInput["lines"] = [];
   const skipped: { item: string; week: string; customer: string | null; reason: string }[] = [];
   if (forecast.rows.length) {
@@ -1169,6 +1320,7 @@ async function writeDemandForecast(
           gte(demandLines.periodStart, forecast.from),
           lte(demandLines.periodStart, forecast.to),
           inArray(demandLines.itemId, [...new Set(forecast.rows.map((r) => r.item.id))]),
+          facilityId ? eq(demandLines.facilityId, facilityId) : isNull(demandLines.facilityId),
         ),
       );
     const byItemWeek = new Map<string, (typeof existing)[number][]>();
@@ -1217,6 +1369,7 @@ async function writeDemandForecast(
           quantity: p.quantity.base,
           unit: itemBaseUnit(row.item),
           ...(row.customer ? { customer: row.customer } : {}),
+          ...(facilityId ? { facilityId } : {}),
         });
       }
     }
@@ -1224,7 +1377,7 @@ async function writeDemandForecast(
   if (lines.length === 0) {
     return { created: 0, updated: 0, removed: 0, unchanged: 0, lines: [], skipped };
   }
-  const result = await writeDemandLines(tx, workspaceId, actorId, { lines }, "forecast");
+  const result = await writeDemandLines(tx, workspaceId, actorId, { lines }, "forecast", access);
   return { ...result, skipped };
 }
 
@@ -1241,24 +1394,34 @@ export async function getDemandCoverage(
   db: Database,
   workspaceId: string,
   query: DemandCoverageQuery,
-  access: { stock: boolean; production: boolean },
+  access: { stock: boolean; production: boolean; facilities?: FacilityAccess },
 ): Promise<DemandCoverage> {
+  const facilitiesAccess = access.facilities ?? ALL_FACILITIES;
+  const effective = narrowFacilityAccess(facilitiesAccess, query.facilityIds);
   const today = await workspaceToday(db, workspaceId);
   const thisWeek = weekStart(today);
   const from = query.from && query.from > thisWeek ? query.from : thisWeek;
-  const summary = await getDemandSummary(db, workspaceId, {
-    from,
-    to: query.to,
-    itemIds: query.itemId ? [query.itemId] : undefined,
-    itemCode: query.itemCode,
-    itemType: query.itemType,
-  });
+  const summary = await getDemandSummary(
+    db,
+    workspaceId,
+    {
+      from,
+      to: query.to,
+      itemIds: query.itemId ? [query.itemId] : undefined,
+      itemCode: query.itemCode,
+      itemType: query.itemType,
+      facilityIds: query.facilityIds,
+    },
+    facilitiesAccess,
+  );
   const itemIds = summary.rows.map((r) => r.item.id);
   let stock: Map<string, number> | null = null;
   if (access.stock) {
     stock = new Map();
     if (itemIds.length) {
-      const perLot = lotBalances(db, workspaceId);
+      const perLot = lotBalances(db, workspaceId, {
+        locationFilter: visibleLocationFilter(db, workspaceId, effective, stockBalances.locationId),
+      });
       const rows = await db
         .select({ itemId: stockLots.itemId, total: sql<string>`sum(${perLot.qty})` })
         .from(stockLots)
@@ -1292,6 +1455,7 @@ export async function getDemandCoverage(
             eq(productionBatches.workspaceId, workspaceId),
             isNull(productionBatches.deletedAt),
             inArray(productionBatches.status, ["planned", "in_progress"]),
+            facilityPredicate(effective, productionBatches.facilityId),
             inArray(productionBatches.outputItemId, itemIds),
             lte(productionBatches.plannedOn, addWeeks(summary.to, 1)),
           ),

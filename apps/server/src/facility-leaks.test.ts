@@ -920,7 +920,7 @@ describe("facility leak suite", () => {
     restrictedId = boot.users.find((u: { email: string }) => u.email === "marcus@knotworking.dev").id;
     for (const email of ["marcus@knotworking.dev", "priya@knotworking.dev"]) {
       const id = boot.users.find((u: { email: string }) => u.email === email).id;
-      for (const module of ["items", "stock", "bi", "customers"])
+      for (const module of ["items", "stock", "bi", "customers", "demand"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "write" }));
       for (const module of [
         "recipes",
@@ -1097,10 +1097,25 @@ describe("facility leak suite", () => {
     expect(new Set(await accessChanges("everyone"))).toEqual(new Set([everyoneId]));
   });
 
-  it("never sends B's id as a reference: the primary facility and a team's label", async () => {
+  it("never sends B's id as a reference: the primary facility, a team's label and a demand line's label", async () => {
     const boot = await okJson(h.req("owner", "GET", "/bootstrap"));
     const primary = boot.workspace.primaryFacilityId as string;
     const team = boot.teams[0] as { id: string; facilityId: string | null };
+    const demandProduct = await okJson(
+      h.req("owner", "POST", "/items", {
+        code: "LEAK-DEM-1",
+        name: "Leak check cake",
+        type: "finished",
+        unit: "each",
+      }),
+      201,
+    );
+    const demandPut = await okJson(
+      h.req("owner", "PUT", "/demand/lines", {
+        lines: [{ itemId: demandProduct.id, period: "2026-W46", quantity: 12, facilityId: b }],
+      }),
+    );
+    const demandLineId = demandPut.lines[0].line.id as string;
     await okJson(h.req("owner", "PATCH", "/facilities/settings", { primaryFacilityId: b }));
     await okJson(h.req("owner", "PATCH", `/teams/${team.id}`, { facilityId: b }));
     try {
@@ -1112,8 +1127,14 @@ describe("facility leak suite", () => {
         expect(snapshot.workspace.primaryFacilityId, viewer).toBeNull();
         expect(snapshot.teams.find((t: { id: string }) => t.id === team.id).facilityId, viewer).toBeNull();
         expect(JSON.stringify(snapshot), viewer).not.toContain(b);
+        const demandLinesRes = await okJson(h.req(viewer, "GET", `/demand/lines?itemId=${demandProduct.id}`));
+        expect(demandLinesRes.lines, viewer).toHaveLength(1);
+        expect(demandLinesRes.lines[0].id, viewer).toBe(demandLineId);
+        expect(demandLinesRes.lines[0].facilityId, viewer).toBeNull();
+        expect(JSON.stringify(demandLinesRes), viewer).not.toContain(b);
         const changes = (await okJson(h.req(viewer, "GET", "/sync?after=0&limit=1000"))).changes as {
           entity: string;
+          entityId: string;
           data: Record<string, unknown> | null;
         }[];
         expect(
@@ -1124,6 +1145,10 @@ describe("facility leak suite", () => {
           changes.some((c) => c.entity === "workspace"),
           viewer,
         ).toBe(true);
+        expect(
+          changes.some((c) => c.entity === "demand_line" && c.entityId === demandLineId),
+          viewer,
+        ).toBe(true);
         expect(JSON.stringify(changes), viewer).not.toContain(b);
       }
       // The everyone viewer sees B, so the references arrive intact.
@@ -1131,9 +1156,14 @@ describe("facility leak suite", () => {
       const snapshot = await okJson(h.req("everyone", "GET", "/bootstrap"));
       expect(snapshot.workspace.primaryFacilityId).toBe(b);
       expect(snapshot.teams.find((t: { id: string }) => t.id === team.id).facilityId).toBe(b);
+      const everyoneDemand = await okJson(
+        h.req("everyone", "GET", `/demand/lines?itemId=${demandProduct.id}`),
+      );
+      expect(everyoneDemand.lines[0].facilityId).toBe(b);
     } finally {
       await okJson(h.req("owner", "PATCH", "/facilities/settings", { primaryFacilityId: primary }));
       await okJson(h.req("owner", "PATCH", `/teams/${team.id}`, { facilityId: team.facilityId }));
+      await h.req("owner", "DELETE", `/demand/lines/${demandLineId}`);
     }
   });
 

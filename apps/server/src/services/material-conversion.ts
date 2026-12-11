@@ -1,5 +1,6 @@
 import {
   ALL_FACILITIES,
+  canSeeFacility,
   type FacilityAccess,
   groupMaterialPurchases,
   purchaseOrderCreateSchema,
@@ -17,7 +18,7 @@ import {
 } from "@knotworking/db";
 import { and, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { ApiError, badRequest } from "../errors";
-import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { executeLedgerCommand } from "./ledger-command";
 import { projectMaterialPlan } from "./material-planning";
 import { deliverNotifications, type NotificationRow } from "./notifications";
@@ -125,7 +126,9 @@ export async function listMaterialConversions(
   workspaceId: string,
   offset: number,
   access: FacilityAccess = ALL_FACILITIES,
+  facilityIds?: readonly string[],
 ) {
+  const effective = narrowFacilityAccess(access, facilityIds);
   const pageSize = 50;
   const baseQuery = db
     .select({
@@ -140,7 +143,7 @@ export async function listMaterialConversions(
     })
     .from(materialConversions);
   const conversions = await (
-    access.all
+    effective.all
       ? baseQuery.where(eq(materialConversions.workspaceId, workspaceId))
       : baseQuery
           .leftJoin(
@@ -163,8 +166,8 @@ export async function listMaterialConversions(
             and(
               eq(materialConversions.workspaceId, workspaceId),
               or(
-                facilityPredicate(access, purchaseOrders.facilityId),
-                facilityPredicate(access, productionBatches.facilityId),
+                facilityPredicate(effective, purchaseOrders.facilityId),
+                facilityPredicate(effective, productionBatches.facilityId),
               ),
             ),
           )
@@ -172,7 +175,7 @@ export async function listMaterialConversions(
     .orderBy(desc(materialConversions.createdAt), desc(materialConversions.id))
     .limit(pageSize + 1)
     .offset(offset);
-  const page = await scrubLineage(db, workspaceId, access, conversions.slice(0, pageSize));
+  const page = await scrubLineage(db, workspaceId, effective, conversions.slice(0, pageSize));
   return { conversions: page, offset, hasMore: conversions.length > pageSize };
 }
 
@@ -245,16 +248,22 @@ export async function convertMaterialProposals(
         };
       }
 
+      const singleQueryFacility =
+        input.query.facilityIds?.length === 1 && canSeeFacility(access, input.query.facilityIds[0]!)
+          ? input.query.facilityIds[0]!
+          : undefined;
       const buys = input.selections.filter((entry) => entry.action === "buy").map((entry) => selected(entry));
       const makes = input.selections
         .filter((entry) => entry.action === "make")
         .map((entry) => selected(entry));
       const links: (typeof materialConversions.$inferInsert)[] = [];
       for (const group of groupMaterialPurchases(buys)) {
-        const { supplierId, locationId, requiredOn } = group[0]!.selection;
+        const { supplierId, locationId, requiredOn, facilityId } = group[0]!.selection;
+        const targetFacility = facilityId ?? (locationId ? undefined : singleQueryFacility);
         const parsed = purchaseOrderCreateSchema.safeParse({
           supplierId,
           deliveryLocationId: locationId,
+          ...(targetFacility ? { facilityId: targetFacility } : {}),
           expectedOn: requiredOn,
           lines: group.map(({ item, proposal }) => ({
             itemId: item.id,
@@ -292,12 +301,16 @@ export async function convertMaterialProposals(
       }
       for (const { selection, proposal, item, lineage: sources } of makes) {
         const recipe = proposal.recipe!;
+        const targetFacility =
+          selection.facilityId ??
+          (selection.lineId || selection.locationId ? undefined : singleQueryFacility);
         const parsed = productionBatchCreateSchema.safeParse({
           recipeId: recipe.id,
           batches: recipe.batches,
           plannedOn: selection.requiredOn,
           lineId: selection.lineId,
           outputLocationId: selection.locationId,
+          ...(targetFacility ? { facilityId: targetFacility } : {}),
         });
         if (!parsed.success) throw badRequest("The proposed batch exceeds the production sizing limits");
         const batch = await insertBatch(tx, workspaceId, actorId, parsed.data, access);

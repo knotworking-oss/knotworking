@@ -9,8 +9,20 @@ import type {
   MaterialSelection,
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { date, index, integer, jsonb, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  numeric,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { items } from "./items";
 
@@ -63,8 +75,9 @@ export const demandPackUnits = pgTable(
 
 /**
  * Demand for one item in one ISO week (`period_start` is its Monday), optionally for one customer
- * or channel. One live line per item, week and customer (case-insensitive): writing the same key
- * again replaces the quantity. The quantity is in the item's base unit (g, ml or each).
+ * or channel and/or facility label. One live line per item, week, customer (case-insensitive) and
+ * facility label: writing the same key again replaces the quantity. The quantity is in the item's
+ * base unit (g, ml or each).
  */
 export const demandLines = pgTable(
   "demand_lines",
@@ -77,6 +90,8 @@ export const demandLines = pgTable(
     periodStart: date("period_start").notNull(),
     /** Customer or channel; `null` for demand not split by customer. */
     customer: text("customer"),
+    /** Optional facility label for planning and filtering. Never restricts row visibility. */
+    facilityId: uuid("facility_id"),
     quantity: numeric("quantity", { precision: 18, scale: 4, mode: "number" }).notNull(),
     /** What was typed when it was in a pack unit (`5`), with the pack's name (`case`); else null. */
     enteredQuantity: numeric("entered_quantity", { precision: 18, scale: 4, mode: "number" }),
@@ -93,10 +108,22 @@ export const demandLines = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "demand_lines_workspace_facility_fk",
+    }),
     uniqueIndex("demand_lines_key")
-      .on(t.workspaceId, t.itemId, t.periodStart, sql`lower(coalesce(${t.customer}, ''))`)
+      .on(
+        t.workspaceId,
+        t.itemId,
+        t.periodStart,
+        sql`lower(coalesce(${t.customer}, ''))`,
+        sql`coalesce(${t.facilityId}, '00000000-0000-0000-0000-000000000000'::uuid)`,
+      )
       .where(sql`${t.deletedAt} is null`),
     index("demand_lines_workspace_period_idx").on(t.workspaceId, t.periodStart),
+    index("demand_lines_workspace_facility_period_idx").on(t.workspaceId, t.facilityId, t.periodStart),
     index("demand_lines_item_period_idx").on(t.itemId, t.periodStart),
   ],
 );
@@ -119,6 +146,7 @@ export const demandHistory = pgTable(
       .references(() => items.id),
     periodStart: date("period_start").notNull(),
     customer: text("customer"),
+    facilityId: uuid("facility_id"),
     action: text("action").$type<Exclude<DemandAction, "unchanged">>().notNull(),
     previousQuantity: numeric("previous_quantity", { precision: 18, scale: 4, mode: "number" }),
     quantity: numeric("quantity", { precision: 18, scale: 4, mode: "number" }),
@@ -131,6 +159,11 @@ export const demandHistory = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "demand_history_workspace_facility_fk",
+    }),
     index("demand_history_line_idx").on(t.lineId, t.createdAt),
     index("demand_history_workspace_item_idx").on(t.workspaceId, t.itemId, t.periodStart),
   ],

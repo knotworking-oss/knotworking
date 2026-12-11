@@ -130,6 +130,14 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
     /^\/despatch\/[^/]+\/(?:confirm|void|allocate|unallocate|pack|load-check|proof|returns|returns\/[^/]+\/void)$/,
     "scoped",
   ],
+  // Demand lines carry an optional facility label (never restricting row visibility); material
+  // planning, conversions, coverage and capacity apply facility scope to stock, batches and POs.
+  ["GET", /^\/demand\/(material-plan|material-conversions|coverage|capacity)$/, "scoped"],
+  ["POST", /^\/demand\/material-conversions$/, "scoped"],
+  ["GET", /^\/demand\/(summary|forecast|pack-units|lines|lines\/[^/]+\/history|imports)$/, "unscoped"],
+  ["POST", /^\/demand\/(forecast\/apply|imports)$/, "unscoped"],
+  ["PUT", /^\/demand\/(pack-units|lines)$/, "unscoped"],
+  ["DELETE", /^\/demand\/(pack-units|lines)\/[^/]+$/, "unscoped"],
   ["*", /^\/quality\/(recall-impact|recall-tests|incidents)(?:\/|$)/, "all_facilities"],
   ["GET", /^\/bi\/(snapshots|packs)\/[^/]+$/, "all_facilities"],
   // One rule per route, never a wildcard: a new facility route stays unclassified (and fails

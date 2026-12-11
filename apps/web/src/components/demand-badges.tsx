@@ -58,6 +58,7 @@ const columnLabels: Record<DemandCsvColumn, string> = {
   quantity: "Quantity",
   unit: "Unit",
   customer: "Customer",
+  facility: "Facility",
   note: "Note",
   reference: "Reference",
 };

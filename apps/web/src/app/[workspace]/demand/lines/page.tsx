@@ -1,7 +1,8 @@
-import { demandSources, parsePeriod, type DemandSource } from "@knotworking/core";
+import { demandSources, parseFacilityParam, parsePeriod, type DemandSource } from "@knotworking/core";
 import type { Metadata } from "next";
+import { SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
-import { getDemandImports, getDemandLines } from "@/lib/api";
+import { getDemandImports, getDemandLines, getFacilities } from "@/lib/api";
 import { DemandLines } from "./demand-lines";
 
 export const metadata: Metadata = { title: "Demand lines" };
@@ -18,10 +19,18 @@ export default async function DemandLinesPage({
     from?: string;
     to?: string;
     importId?: string;
+    facility?: string;
     offset?: string;
   }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const register = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
   const filters = {
     q: search.q?.trim() || undefined,
     customer: search.customer?.trim() || undefined,
@@ -34,12 +43,14 @@ export default async function DemandLinesPage({
   const [page, { imports }] = await Promise.all([
     getDemandLines(slug, {
       ...Object.fromEntries(Object.entries(filters).filter(([, v]) => v !== undefined)),
+      ...(facilityIds ? { facilityIds } : {}),
       offset: String(offset),
     }),
     getDemandImports(slug),
   ]);
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Demand lines</h1>
       </PageHeader>
@@ -52,6 +63,7 @@ export default async function DemandLinesPage({
           limit={page.limit}
           imports={imports}
           filters={filters}
+          facility={search.facility}
         />
       </div>
     </>

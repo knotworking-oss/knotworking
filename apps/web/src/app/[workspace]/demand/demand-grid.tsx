@@ -40,6 +40,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useMemo, useState, useTransition, type FormEvent } from "react";
 import { toast } from "sonner";
 import { WeekHeading } from "@/components/demand-badges";
+import { FacilityChip } from "@/components/facilities";
 import type { DemandForecastData, DemandPackUnit, DemandSummaryData, Item } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
@@ -84,6 +85,9 @@ export function DemandGrid({
   packUnits,
   from,
   weeks,
+  facility,
+  facilityIds,
+  selectedFacilityId,
 }: {
   slug: string;
   summary: DemandSummaryData;
@@ -91,10 +95,13 @@ export function DemandGrid({
   packUnits: DemandPackUnit[];
   from: string;
   weeks: GridRange;
+  facility?: string | undefined;
+  facilityIds?: string | undefined;
+  selectedFacilityId?: string | null;
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { can, facilities } = useWorkspace();
   const canWrite = can("demand", "write");
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [added, setAdded] = useState<GridRow[]>([]);
@@ -157,6 +164,7 @@ export function DemandGrid({
 
   function go(nextFrom: string, nextWeeks: GridRange = weeks) {
     const params = new URLSearchParams({ from: formatWeek(nextFrom), weeks: String(nextWeeks) });
+    if (facility) params.set("facility", facility);
     router.push(`${pathname}?${params}`);
   }
 
@@ -176,7 +184,12 @@ export function DemandGrid({
         await unwrap(
           browserApi().v1.workspaces[":slug"].demand.forecast.$get({
             param: { slug },
-            query: { from, to: addWeeks(from, weeks - 1), byCustomer: "true" },
+            query: {
+              from,
+              to: addWeeks(from, weeks - 1),
+              byCustomer: "true",
+              ...(facilityIds ? { facilityIds } : {}),
+            },
           }),
         ),
       );
@@ -193,7 +206,12 @@ export function DemandGrid({
       const res = await unwrap(
         browserApi().v1.workspaces[":slug"].demand.forecast.apply.$post({
           param: { slug },
-          json: { from, to: addWeeks(from, weeks - 1), byCustomer: true },
+          json: {
+            from,
+            to: addWeeks(from, weeks - 1),
+            byCustomer: true,
+            ...(selectedFacilityId ? { facilityId: selectedFacilityId } : {}),
+          },
         }),
       );
       toast.success(
@@ -243,8 +261,8 @@ export function DemandGrid({
       period: string;
       quantity: number | null;
       unit?: string;
-
       customer?: string;
+      facilityId?: string | null;
     }[] = [];
     const bad: string[] = [];
     for (const row of rows) {
@@ -256,6 +274,7 @@ export function DemandGrid({
           itemId: row.item.id,
           period: periodStart,
           ...(row.customer ? { customer: row.customer } : {}),
+          ...(selectedFacilityId ? { facilityId: selectedFacilityId } : {}),
         };
         if (text.trim() === "") {
           if (original !== undefined) lines.push({ ...base, quantity: null });
@@ -308,8 +327,11 @@ export function DemandGrid({
     <div className="workspace-content flex flex-col gap-4 py-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div className="flex flex-col gap-2">
-          <DemandNav slug={slug} current="plan" />
-          <h2 className="text-xl font-semibold tracking-tight">Demand plan</h2>
+          <DemandNav slug={slug} current="plan" facility={facility} />
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-xl font-semibold tracking-tight">Demand plan</h2>
+            {selectedFacilityId && <FacilityChip facilityId={selectedFacilityId} facilities={facilities} />}
+          </div>
         </div>
         {canWrite && (
           <div className="flex gap-2">

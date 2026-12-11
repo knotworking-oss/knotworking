@@ -11,6 +11,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import type { ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -377,6 +378,7 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: z
           .string()
           .max(20)
@@ -396,13 +398,15 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const recipeIds = a.recipes?.length
-        ? await Promise.all(a.recipes.map((r) => resolveRecipeId(api, slug, r)))
-        : [];
+      const [facility, recipeIds] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
+        a.recipes?.length ? Promise.all(a.recipes.map((r) => resolveRecipeId(api, slug, r))) : [],
+      ]);
       const res = await api.call(
         ws(api).production["plan-from-demand"].$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...(recipeIds.length ? { recipeIds: recipeIds.join(",") } : {}),
@@ -473,6 +477,7 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: z.iso.date().describe("YYYY-MM-DD."),
         to: z.iso.date().describe("YYYY-MM-DD."),
         shortfalls_only: z.boolean().optional().describe("Only ingredients that are short."),
@@ -480,8 +485,16 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
-        ws(api).production.requirements.$get({ param: { slug }, query: { from: a.from, to: a.to } }),
+        ws(api).production.requirements.$get({
+          param: { slug },
+          query: {
+            from: a.from,
+            to: a.to,
+            ...(facility ? { facilityIds: facility.id } : {}),
+          },
+        }),
       );
       const rows = a.shortfalls_only
         ? res.requirements.filter((r) => r.shortfall.base > 0 || r.incomplete)
@@ -829,17 +842,22 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         days: z.number().int().min(1).max(31).optional().describe("Days from today (default 14)."),
         item: z.string().min(1).max(200).optional().describe("Item id or stock code (only this product)."),
       },
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const itemId = a.item ? await resolveItemId(api, slug, a.item) : undefined;
+      const [facility, itemId] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
+        a.item ? resolveItemId(api, slug, a.item) : undefined,
+      ]);
       return api.call(
         ws(api).production["daily-demand"].$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.days ? { days: String(a.days) } : {}),
             ...(itemId ? { itemId } : {}),
           },

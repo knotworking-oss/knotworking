@@ -369,11 +369,17 @@ export const productionRoutes = new Hono<WorkspaceEnv>()
       );
     },
   )
-  .get("/production/requirements", validate("query", materialRequirementsQuerySchema), async (c) =>
-    c.json(
-      await getMaterialRequirements(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities),
-    ),
-  )
+  .get("/production/requirements", validate("query", materialRequirementsQuerySchema), async (c) => {
+    const query = c.req.valid("query");
+    return c.json(
+      await getMaterialRequirements(
+        c.var.db,
+        c.var.workspace.id,
+        query,
+        narrowFacilityAccess(c.var.facilities, query.facilityIds),
+      ),
+    );
+  })
   // Batches proposed from demand: demand, what is planned, the gap and whole batches per item and
   // week. Computed on read from the demand module, a soft dependency of production: only for
   // callers who can read Demand (`404 module_inactive` / `403 module_forbidden` otherwise).

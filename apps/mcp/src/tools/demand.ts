@@ -10,6 +10,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import type { Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import type { ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -41,6 +42,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: z.string().max(20).optional(),
         to: z.string().max(20).optional(),
         item: z.string().max(200).optional().describe("Item id or exact stock code."),
@@ -50,10 +52,12 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
         ws(api).demand.summary.$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...itemFilter(a.item),
@@ -86,6 +90,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         item: z.string().max(200).optional().describe("Item id or exact stock code."),
         from: z.string().max(20).optional(),
         to: z.string().max(20).optional(),
@@ -98,10 +103,12 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
         ws(api).demand.lines.$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...itemFilter(a.item),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
@@ -120,6 +127,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
           week: l.week,
           periodStart: l.periodStart,
           customer: l.customer,
+          facilityId: l.facilityId,
           quantity: l.amount,
           ...(l.enteredUnit ? { entered: { quantity: l.enteredQuantity, unit: l.enteredUnit } } : {}),
           note: l.note,
@@ -141,7 +149,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     {
       module: "demand",
       title: "Set demand",
-      description: `Set demand for products by week: each line names an item (id or stock code), a week (${PERIOD_HELP}), a quantity (in \`unit\`; ${UNIT_HELP}) and optionally a customer. There is one line per item, week and customer: setting it again replaces the quantity (sending the same values again changes nothing), and \`quantity: null\` removes it. Only active finished goods and work in progress can have demand. All lines are checked first; if any is wrong nothing is saved and the error lists each problem by line number. Up to ${DEMAND_SET_MAX_LINES} lines per call.`,
+      description: `Set demand for products by week: each line names an item (id or stock code), a week (${PERIOD_HELP}), a quantity (in \`unit\`; ${UNIT_HELP}), optionally a customer and optionally a facility label (code or id from list_facilities; omit for unlabelled demand). There is one line per item, week, customer and facility: setting it again replaces the quantity (sending the same values again changes nothing), and \`quantity: null\` removes it. Only active finished goods and work in progress can have demand. All lines are checked first; if any is wrong nothing is saved and the error lists each problem by line number. Up to ${DEMAND_SET_MAX_LINES} lines per call.`,
       annotations: REPLACE,
       input: {
         workspace: workspaceParam,
@@ -153,6 +161,9 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
               quantity: z.number().min(0).nullable().describe("null removes the line."),
               unit: z.string().min(1).max(40).optional().describe(UNIT_HELP),
               customer: z.string().max(120).optional().describe("Customer or channel; leave out for none."),
+              facility: facilityParam.describe(
+                "Optional facility code (e.g. LEEDS) or id from list_facilities as a planning label; leave out for unlabelled demand.",
+              ),
               note: z.string().max(500).optional(),
               external_ref: z.string().max(120).optional().describe("The sales system's reference."),
             }),
@@ -163,20 +174,25 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const resolvedLines = await Promise.all(
+        a.lines.map(async (l) => {
+          const site = l.facility ? await resolveFacility(api, slug, l.facility, "filter") : null;
+          return {
+            ...(UUID.test(l.item.trim()) ? { itemId: l.item.trim() } : { itemCode: l.item.trim() }),
+            period: l.week,
+            quantity: l.quantity,
+            ...(l.unit ? { unit: l.unit } : {}),
+            ...(l.customer ? { customer: l.customer } : {}),
+            ...(site ? { facilityId: site.id } : {}),
+            ...(l.note !== undefined ? { note: l.note } : {}),
+            ...(l.external_ref !== undefined ? { externalRef: l.external_ref } : {}),
+          };
+        }),
+      );
       const res = await api.call(
         ws(api).demand.lines.$put({
           param: { slug },
-          json: {
-            lines: a.lines.map((l) => ({
-              ...(UUID.test(l.item.trim()) ? { itemId: l.item.trim() } : { itemCode: l.item.trim() }),
-              period: l.week,
-              quantity: l.quantity,
-              ...(l.unit ? { unit: l.unit } : {}),
-              ...(l.customer ? { customer: l.customer } : {}),
-              ...(l.note !== undefined ? { note: l.note } : {}),
-              ...(l.external_ref !== undefined ? { externalRef: l.external_ref } : {}),
-            })),
-          },
+          json: { lines: resolvedLines },
         }),
       );
       return {
@@ -192,6 +208,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
                 item: r.line.item.code,
                 week: r.line.week,
                 customer: r.line.customer,
+                ...(r.line.facilityId ? { facilityId: r.line.facilityId } : {}),
                 quantity: r.line.amount,
               }
             : {}),
@@ -205,7 +222,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     {
       module: "demand",
       title: "Import demand from CSV",
-      description: `Import demand from CSV text with a header row. Columns (any order): item (stock code), period (${PERIOD_HELP} UK dates such as 09/11/2026 also work), quantity (0 or more); optional unit, customer, note and reference. Other columns are ignored. Use \`dry_run: true\` first: it checks every row and reports what would be created, updated or left unchanged, writing nothing. A real import writes every row in one go, or nothing if any row has a problem (each listed with its row number). A file never removes lines unless you pass \`replace_horizon: true\`: then every live demand line (any product, but only for the customers the file names; a blank customer counts as one) in the weeks from the file's first to its last that the file doesn't have is removed (kept in the history), and the result lists them as \`remove\` changes. This is destructive: run it with \`dry_run: true\` first and check the removals with the person.`,
+      description: `Import demand from CSV text with a header row. Columns (any order): item (stock code), period (${PERIOD_HELP} UK dates such as 09/11/2026 also work), quantity (0 or more); optional unit, customer, facility (facility code), note and reference. Other columns are ignored. Use \`dry_run: true\` first: it checks every row and reports what would be created, updated or left unchanged, writing nothing. A real import writes every row in one go, or nothing if any row has a problem (each listed with its row number). A file never removes lines unless you pass \`replace_horizon: true\`: then every live demand line (any product, but only for the customer/facility combinations the file names; a blank customer or facility counts as one) in the weeks from the file's first to its last that the file doesn't have is removed (kept in the history), and the result lists them as \`remove\` changes. This is destructive: run it with \`dry_run: true\` first and check the removals with the person.`,
       annotations: REPLACE,
       input: {
         workspace: workspaceParam,
@@ -331,6 +348,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
 
   const forecastInput = {
     workspace: workspaceParam,
+    facility: facilityParam,
     from: z
       .string()
       .max(20)
@@ -365,10 +383,12 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
         ws(api).demand.forecast.$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...itemFilter(a.item),
@@ -406,10 +426,12 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "write") : null;
       const res = await api.call(
         ws(api).demand.forecast.apply.$post({
           param: { slug },
           json: {
+            ...(facility ? { facilityId: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...(a.item
@@ -443,6 +465,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: z.string().max(20).optional(),
         to: z.string().max(20).optional(),
         item: z.string().max(200).optional().describe("Item id or exact stock code."),
@@ -451,10 +474,12 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
         ws(api).demand.capacity.$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...itemFilter(a.item),
@@ -504,6 +529,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         from: z.string().max(20).optional(),
         to: z.string().max(20).optional(),
         item: z.string().max(200).optional().describe("Item id or exact stock code."),
@@ -513,10 +539,12 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
       const res = await api.call(
         ws(api).demand.coverage.$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.from ? { from: a.from } : {}),
             ...(a.to ? { to: a.to } : {}),
             ...itemFilter(a.item),

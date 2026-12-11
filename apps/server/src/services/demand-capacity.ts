@@ -1,4 +1,5 @@
 import {
+  ALL_FACILITIES,
   buildCapacityComparison,
   unavailableCapacity,
   weekStart,
@@ -6,6 +7,7 @@ import {
   type CapacityBatch,
   type DemandCapacity,
   type DemandCapacityQuery,
+  type FacilityAccess,
   type ItemRate,
 } from "@knotworking/core";
 import {
@@ -16,6 +18,7 @@ import {
   type Database,
 } from "@knotworking/db";
 import { and, eq, gte, inArray, isNull, lte, ne, or } from "drizzle-orm";
+import { facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { getDemandCoverage } from "./ports/demand";
 import { loadCalendar } from "./production-calendar";
 import { shiftsOf } from "./production-lines";
@@ -30,10 +33,11 @@ export async function getDemandCapacity(
   db: Database,
   workspaceId: string,
   query: DemandCapacityQuery,
-  access: { stock: boolean; production: boolean },
+  access: { stock: boolean; production: boolean; facilities?: FacilityAccess },
 ): Promise<DemandCapacity> {
   const coverage = await getDemandCoverage(db, workspaceId, { ...query, shortOnly: false }, access);
   if (!access.production) return unavailableCapacity(coverage);
+  const effective = narrowFacilityAccess(access.facilities ?? ALL_FACILITIES, query.facilityIds);
 
   const lines = await db
     .select()
@@ -43,6 +47,7 @@ export async function getDemandCapacity(
         eq(productionLines.workspaceId, workspaceId),
         isNull(productionLines.deletedAt),
         eq(productionLines.active, true),
+        facilityPredicate(effective, productionLines.facilityId),
       ),
     );
   const lineIds = lines.map((l) => l.id);
@@ -88,6 +93,7 @@ export async function getDemandCapacity(
         eq(productionBatches.workspaceId, workspaceId),
         isNull(productionBatches.deletedAt),
         ne(productionBatches.status, "cancelled"),
+        facilityPredicate(effective, productionBatches.facilityId),
         lte(productionBatches.plannedOn, rangeEnd),
         // Finished batches before the range are history; open ones that are overdue still need the time.
         or(
@@ -105,7 +111,7 @@ export async function getDemandCapacity(
     plannedQuantity: b.plannedQuantity,
     status: b.status,
   }));
-  const calendar = await loadCalendar(db, workspaceId, coverage.from, rangeEnd);
+  const calendar = await loadCalendar(db, workspaceId, coverage.from, rangeEnd, effective);
   const shifts = await shiftsOf(db, lineIds);
   return buildCapacityComparison({
     coverage,

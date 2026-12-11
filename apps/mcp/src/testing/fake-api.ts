@@ -1252,7 +1252,7 @@ export function createFakeApi() {
   const hseModule = mountFakeHse(app, ws);
   mountFakeSales(app, ws);
   mountFakeDespatch(app, ws, facilities);
-  const demandModule = mountFakeDemand(app, ws, itemsModule);
+  const demandModule = mountFakeDemand(app, ws, itemsModule, facilities);
   const productionModule = mountFakeProduction(app, ws, {
     items: itemsModule.items,
     recipes: recipesModule.recipes,

@@ -97,7 +97,7 @@ export function BatchJobCardsPanel({
         </CardHeader>
         <CardContent className="space-y-3">
           {data.jobCards.length === 0 ? (
-            data.approvedOperations.length > 0 ? (
+            canMake && data.approvedOperations.length > 0 ? (
               <div className="grid gap-3 sm:grid-cols-2">
                 {data.approvedOperations.map((op) => (
                   <SelectField
@@ -116,7 +116,9 @@ export function BatchJobCardsPanel({
               </div>
             ) : (
               <p className="text-sm text-muted-foreground">
-                This batch&apos;s bill of materials has no active routing with an approved version.
+                {data.approvedOperations.length > 0
+                  ? "No job cards made yet."
+                  : "This batch's bill of materials has no active routing with an approved version."}
               </p>
             )
           ) : (

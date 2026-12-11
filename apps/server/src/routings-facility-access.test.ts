@@ -359,4 +359,16 @@ describe("Routings facilities", () => {
     await setAccess([{ facilityId: south }]);
     for (const command of commands) await read(send(command), 404);
   });
+
+  it("allows archiving a work centre at an archived facility, while refusing reactivation there", async () => {
+    const temp = (
+      await read(request("POST", "/facilities", { code: "ARCH-WC", name: "Archived WC Site" }), 201)
+    ).id;
+    const wc = (await centre("ARCH-CELL", temp, 20)).id;
+    await read(request("PATCH", `/facilities/${temp}`, { status: "archived" }));
+    const archived = await read(request("PATCH", centrePath(wc), { status: "archived" }));
+    expect(archived.status).toBe("archived");
+    const restored = await request("PATCH", centrePath(wc), { status: "active" });
+    expect(restored.status).toBe(409);
+  });
 });

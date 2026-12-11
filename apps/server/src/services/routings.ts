@@ -307,8 +307,8 @@ export async function updateWorkCentre(
     assertFacilityAccess(access, current.facilityId, "write", "Work centre");
     const { facilityId = current.facilityId } = patch;
     assertFacilityAccess(access, facilityId, "write", "Facility");
-    await assertActiveFacility(tx, workspaceId, facilityId);
     const moving = current.facilityId !== facilityId;
+    if (moving || patch.status === "active") await assertActiveFacility(tx, workspaceId, facilityId);
     if (moving) {
       const [openCard] = await tx
         .select({ id: jobCards.id })

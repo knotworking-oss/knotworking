@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  facilityNounLabel,
   newId,
   retailInputSchema,
   units,
@@ -17,8 +18,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { FacilityChip, FacilityPicker } from "@/components/facilities";
 import type { getRetailHistory, Item, StockLocation, StockLot } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useWritableFacilities } from "@/lib/facilities";
+import { useWorkspace } from "@/lib/workspace-store";
 
 type History = Awaited<ReturnType<typeof getRetailHistory>>;
 type Totals = ReturnType<typeof retailItemTotals>;
@@ -159,6 +163,8 @@ export function RetailWorkspace({
   locations,
   history,
   offset,
+  facility,
+  selectedFacilityId,
   stockEnabled,
   canWrite,
   canWriteStock,
@@ -171,6 +177,8 @@ export function RetailWorkspace({
   locations: StockLocation[];
   history: History;
   offset: number;
+  facility?: string;
+  selectedFacilityId?: string | null;
   stockEnabled: boolean;
   canWrite: boolean;
   canWriteStock: boolean;
@@ -178,6 +186,22 @@ export function RetailWorkspace({
   canManage: boolean;
 }) {
   const router = useRouter();
+  const { facilities, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
+  const moduleId = kind === "count" ? "stock" : kind;
+  const writeLevel = kind === "count" ? "manage" : "write";
+  const moduleWritable = useWritableFacilities(moduleId, writeLevel);
+  const writableFacilities =
+    kind === "pos_import" && stockEnabled
+      ? moduleWritable.filter((f) => canInFacility("stock", "write", f.id))
+      : moduleWritable;
+  const defaultTarget =
+    (selectedFacilityId && writableFacilities.some((f) => f.id === selectedFacilityId)
+      ? selectedFacilityId
+      : null) ??
+    (defaultFacilityId && writableFacilities.some((f) => f.id === defaultFacilityId)
+      ? defaultFacilityId
+      : null) ??
+    (writableFacilities.length === 1 ? writableFacilities[0]!.id : null);
   const workspace = browserApi().v1.workspaces[":slug"];
   const route =
     kind === "count"
@@ -188,6 +212,7 @@ export function RetailWorkspace({
   const [draft, setDraft] = useState<{ input: RetailInput; preview: Preview; commandId: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [facilityId, setFacilityId] = useState<string | null>(defaultTarget);
   const [itemId, setItemId] = useState("");
   const [locationId, setLocationId] = useState("");
   const [lots, setLots] = useState<StockLot[]>([]);
@@ -195,11 +220,25 @@ export function RetailWorkspace({
   const [lotSearch, setLotSearch] = useState("");
   const [csv, setCsv] = useState("");
   const [mappings, setMappings] = useState<{ key: string; sku: string; itemId: string }[]>([]);
+  const activeFacilityId = facilityId ?? (writableFacilities.length === 1 ? writableFacilities[0]!.id : null);
+  const scopedLocations = activeFacilityId
+    ? locations.filter((l) => {
+        if (l.facilityId !== activeFacilityId) return false;
+        if (kind === "count") return canInFacility("stock", "manage", l.facilityId);
+        if (kind === "pos_import") return canInFacility("stock", "write", l.facilityId);
+        return canInFacility("stock", "read", l.facilityId);
+      })
+    : [];
   const item = items.find((row) => row.id === itemId);
   const lot = lots.find((row) => row.id === lotId);
   const unitItem = item ?? lot?.item;
-  const needsLot = kind === "count" || (kind === "waste" && canWriteStock && Boolean(locationId && item));
-  const canEnter = canWrite && (kind !== "pos_import" || !stockEnabled || canWriteStock);
+  const canWriteStockAt = Boolean(
+    canWriteStock && activeFacilityId && canInFacility("stock", "write", activeFacilityId),
+  );
+  const needsLot = kind === "count" || (kind === "waste" && canWriteStockAt && Boolean(locationId && item));
+  const canEnter =
+    canWrite && (kind !== "pos_import" || !stockEnabled || canWriteStock) && writableFacilities.length > 0;
+  const nounLower = facilityNounLabel(facilityNoun, { lower: true });
 
   async function run(action: () => Promise<void>) {
     setBusy(true);
@@ -221,6 +260,10 @@ export function RetailWorkspace({
 
   function preview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!activeFacilityId) {
+      setError(`Choose a ${nounLower}`);
+      return;
+    }
     const form = new FormData(event.currentTarget);
     const location = locationId || undefined;
     const text = (name: string) => String(form.get(name) ?? "").trim();
@@ -231,15 +274,17 @@ export function RetailWorkspace({
       kind === "pos_import"
         ? {
             kind,
+            facilityId: activeFacilityId,
             csv,
             locationId: location,
             source: text("source"),
             mapping: mappings.map(({ sku, itemId }) => ({ sku, itemId })),
           }
         : kind === "count"
-          ? { kind, lotId, locationId: location, quantity, unit, reason }
+          ? { kind, facilityId: activeFacilityId, lotId, locationId: location, quantity, unit, reason }
           : {
               kind,
+              facilityId: activeFacilityId,
               itemId,
               lotId: lotId || undefined,
               locationId: location,
@@ -277,7 +322,11 @@ export function RetailWorkspace({
   return (
     <div className="mx-auto max-w-6xl space-y-6 p-4 sm:p-6">
       {canWrite && !canEnter && (
-        <p className="text-sm">Applying till sales requires Stock write access while Stock is enabled.</p>
+        <p className="text-sm">
+          {kind === "pos_import" && stockEnabled && !canWriteStock
+            ? "Applying till sales requires Stock write access while Stock is enabled."
+            : `You don't have write access to any active ${nounLower}.`}
+        </p>
       )}
       {error && (
         <p className="text-sm text-destructive" role="alert">
@@ -295,6 +344,19 @@ export function RetailWorkspace({
           </h2>
           <form onSubmit={preview} onChange={() => setDraft(undefined)}>
             <fieldset disabled={busy} className="space-y-4">
+              <FacilityPicker
+                id="retail-facility"
+                mode="required"
+                facilities={writableFacilities}
+                value={activeFacilityId}
+                noun={facilityNoun}
+                onChange={(next) => {
+                  setFacilityId(next);
+                  setLocationId("");
+                  resetLots();
+                  setDraft(undefined);
+                }}
+              />
               {kind === "waste" && (
                 <Field label="Item">
                   <select
@@ -315,7 +377,7 @@ export function RetailWorkspace({
                   </select>
                 </Field>
               )}
-              {stockEnabled && locations.length > 0 && (
+              {stockEnabled && scopedLocations.length > 0 && (
                 <Field label="Stock location">
                   <select
                     className={selectStyle}
@@ -327,7 +389,7 @@ export function RetailWorkspace({
                     }}
                   >
                     <option value="">{kind === "waste" ? "No stock location" : "Choose a location"}</option>
-                    {locations.map((location) => (
+                    {scopedLocations.map((location) => (
                       <option key={location.id} value={location.id}>
                         {location.name}
                       </option>
@@ -340,8 +402,8 @@ export function RetailWorkspace({
                   <Input name="locationLabel" maxLength={120} />
                 </Field>
               )}
-              {kind !== "waste" && stockEnabled && !locations.length && (
-                <p className="text-sm">Create an active stock location to continue.</p>
+              {kind !== "waste" && stockEnabled && activeFacilityId && !scopedLocations.length && (
+                <p className="text-sm">Create an active stock location at this {nounLower} to continue.</p>
               )}
               {needsLot && locationId && (
                 <div className="space-y-2">
@@ -550,6 +612,13 @@ export function RetailWorkspace({
             <summary className="cursor-pointer text-sm font-medium">
               {record.review.source ?? record.review.reason} · {record.appliedAt.slice(0, 10)}
               {record.reversedAt && " · Reversed"}
+              {facilities.length > 1 && (
+                <FacilityChip
+                  facilityId={record.facilityId}
+                  facilities={facilities}
+                  className="ml-1.5 align-middle"
+                />
+              )}
             </summary>
             {record.actorName && <p className="text-sm">Applied by {record.actorName}</p>}
             <Report data={record.review} totals={record.totals} />
@@ -559,34 +628,60 @@ export function RetailWorkspace({
                 {record.reversedByName && ` by ${record.reversedByName}`} · {record.reversalReason}
               </p>
             )}
-            {canManage && !record.reversedAt && (!record.stockAffected || canManageStock) && (
-              <form
-                className="flex flex-wrap items-end gap-2"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  const reason = String(new FormData(event.currentTarget).get("reason") ?? "");
-                  void run(async () => {
-                    await unwrap(
-                      route[":id"].reverse.$post({ param: { slug, id: record.id }, json: { reason } }),
-                    );
-                    toast.success("Record reversed");
-                    router.refresh();
-                  });
-                }}
-              >
-                <Field label="Reversal reason">
-                  <Input name="reason" required maxLength={240} />
-                </Field>
-                <Button disabled={busy} variant="outline" type="submit">
-                  Reverse record
-                </Button>
-              </form>
-            )}
+            {canManage &&
+              canInFacility(moduleId, "manage", record.facilityId) &&
+              !record.reversedAt &&
+              (!record.stockAffected ||
+                (canManageStock && canInFacility("stock", "manage", record.facilityId))) && (
+                <form
+                  className="flex flex-wrap items-end gap-2"
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    const reason = String(new FormData(event.currentTarget).get("reason") ?? "");
+                    void run(async () => {
+                      await unwrap(
+                        route[":id"].reverse.$post({ param: { slug, id: record.id }, json: { reason } }),
+                      );
+                      toast.success("Record reversed");
+                      router.refresh();
+                    });
+                  }}
+                >
+                  <Field label="Reversal reason">
+                    <Input name="reason" required maxLength={240} />
+                  </Field>
+                  <Button disabled={busy} variant="outline" type="submit">
+                    Reverse record
+                  </Button>
+                </form>
+              )}
           </details>
         ))}
         <nav aria-label="Record pages" className="flex gap-4 text-sm">
-          {offset > 0 && <Link href={`?offset=${Math.max(0, offset - 25)}`}>Previous</Link>}
-          {history.nextOffset !== null && <Link href={`?offset=${history.nextOffset}`}>Next</Link>}
+          {offset > 0 && (
+            <Link
+              href={(() => {
+                const params = new URLSearchParams();
+                const prev = Math.max(0, offset - 25);
+                if (prev > 0 || !facility) params.set("offset", String(prev));
+                if (facility) params.set("facility", facility);
+                return `?${params}`;
+              })()}
+            >
+              Previous
+            </Link>
+          )}
+          {history.nextOffset !== null && (
+            <Link
+              href={(() => {
+                const params = new URLSearchParams({ offset: String(history.nextOffset) });
+                if (facility) params.set("facility", facility);
+                return `?${params}`;
+              })()}
+            >
+              Next
+            </Link>
+          )}
         </nav>
       </section>
     </div>

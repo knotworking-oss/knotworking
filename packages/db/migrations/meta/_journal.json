@@ -1072,6 +1072,13 @@
       "when": 1797015220917,
       "tag": "0169_demand_facility_labels",
       "breakpoints": true
+    },
+    {
+      "idx": 153,
+      "version": "7",
+      "when": 1797018959902,
+      "tag": "0170_retail_record_facilities",
+      "breakpoints": true
     }
   ]
 }

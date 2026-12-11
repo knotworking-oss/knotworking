@@ -723,6 +723,32 @@ async function redactHiddenOrderReferences(
       }
     }
   }
+  const retailRefMap = new Map<string, string[]>();
+  const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  for (const r of rows) {
+    if (
+      (r.movement.type === "waste" || r.movement.type === "pos_sale" || r.movement.type === "stocktake") &&
+      r.movement.reference &&
+      uuidPattern.test(r.movement.reference)
+    ) {
+      const list = retailRefMap.get(r.movement.reference) ?? [];
+      list.push(r.movement.id);
+      retailRefMap.set(r.movement.reference, list);
+    }
+  }
+  if (retailRefMap.size > 0) {
+    const links = await db
+      .select({ id: retailRecords.id, facilityId: retailRecords.facilityId })
+      .from(retailRecords)
+      .where(
+        and(eq(retailRecords.workspaceId, workspaceId), inArray(retailRecords.id, [...retailRefMap.keys()])),
+      );
+    for (const link of links) {
+      if (!canSeeFacility(access, link.facilityId)) {
+        for (const movementId of retailRefMap.get(link.id) ?? []) redacted.set(movementId, null);
+      }
+    }
+  }
   if (redacted.size === 0) return rows;
   return rows.map((row) =>
     redacted.has(row.movement.id)

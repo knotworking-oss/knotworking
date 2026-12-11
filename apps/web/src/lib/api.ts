@@ -870,7 +870,7 @@ export const getStockLots = (
 export const getStockLot = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).stock.lots[":id"].$get({ param: { slug, id } })));
 
-export const getRetailHistory = (slug: string, kind: RetailKind, offset: number) =>
+export const getRetailHistory = (slug: string, kind: RetailKind, offset: number, facilityIds?: string) =>
   load((api) => {
     const workspace = ws(api);
     const route =
@@ -879,7 +879,12 @@ export const getRetailHistory = (slug: string, kind: RetailKind, offset: number)
         : kind === "waste"
           ? workspace.waste
           : workspace["pos-import"];
-    return unwrap(route.$get({ param: { slug }, query: { offset: String(offset) } }));
+    return unwrap(
+      route.$get({
+        param: { slug },
+        query: { offset: String(offset), ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    );
   });
 
 /** Demand module: totals per item (and customer) per ISO week (see `demandSummaryQuerySchema`). */

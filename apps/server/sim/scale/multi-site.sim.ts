@@ -4,7 +4,7 @@ import { gzipSync } from "node:zlib";
 import { addDays, moduleIds, moduleOfEntity, newId, type SyncEntityType } from "@knotworking/core";
 import {
   accounts,
-  facilityProductionLines,
+  productionLines,
   stockLocations,
   memberModuleAccess,
   users,
@@ -275,7 +275,7 @@ describe("multi-site baseline", () => {
     }
     const assigned = await exec<{ locations: number; lines: number }>(sql`
       select (select count(*)::int from ${stockLocations}) as locations,
-             (select count(*)::int from ${facilityProductionLines}) as lines`);
+             (select count(*)::int from ${productionLines}) as lines`);
     expect(assigned[0]).toEqual({
       locations: FACILITIES * LOCATIONS_PER_FACILITY + Object.keys(master.locations).length,
       lines: FACILITIES * LINES_PER_FACILITY,
@@ -396,6 +396,7 @@ describe("multi-site baseline", () => {
         'id', gen_random_uuid(),
         'batch_code', 'MS-' || l.n || '-' || d || '-' || k,
         'line_id', l.id,
+        'facility_id', null,
         'sequence', k,
         'planned_on', (${END}::date + d),
         'output_location_id', (${uuidArray(locationIds)})[1 + ((l.n - 1) / ${LINES_PER_FACILITY}::int) * ${LOCATIONS_PER_FACILITY}::int],

@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   absorptionRateOn,
   addDays,
   batchHours,
@@ -40,6 +42,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
 import { executeLedgerCommand } from "./ledger-command";
 import { findBatch, userNames } from "./ports/production";
 import { findItem, itemSummary, num, toBase } from "./ports/stock";
@@ -61,13 +64,16 @@ const strip = <T extends { workspaceId: string }>(row: T) => {
   const { workspaceId: _ws, ...rest } = row;
   return rest;
 };
+/** Downtime is at its line's facility, rejects and labour at their batch's. */
 const change = (
   entity: "production_downtime" | "production_reject" | "production_labour",
   row: { id: string; workspaceId: string },
+  facilityId: string,
 ): ChangeInput => ({
   entity,
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
 
@@ -127,7 +133,7 @@ export async function recordDowntime(
   opts: { canManage: boolean },
 ) {
   return executeLedgerCommand(db, ws, actor, "recordDowntime", input, input, async (tx) => {
-    await findLine(tx, ws, input.lineId);
+    const line = await findLine(tx, ws, input.lineId);
     if (input.batchId) {
       const batch = await findBatch(tx, ws, input.batchId);
       if (batch.lineId !== input.lineId) throw badRequest(`Batch ${batch.batchCode} is not on this line`);
@@ -146,7 +152,7 @@ export async function recordDowntime(
         recordedBy: actor,
       })
       .returning();
-    await recordChanges(tx, ws, actor, [change("production_downtime", row!)]);
+    await recordChanges(tx, ws, actor, [change("production_downtime", row!, line.facilityId)]);
     return downtimeView(row!);
   });
 }
@@ -175,13 +181,19 @@ export async function voidDowntime(
       .set(voidSet(actor, input))
       .where(eq(productionDowntime.id, id))
       .returning();
-    await recordChanges(tx, ws, actor, [change("production_downtime", updated!)]);
+    const line = await findLine(tx, ws, row.lineId);
+    await recordChanges(tx, ws, actor, [change("production_downtime", updated!, line.facilityId)]);
     return downtimeView(updated!);
   });
 }
 
 /** Downtime between two dates (voided records included, marked), newest day first. */
-export async function listDowntime(db: Executor, ws: string, q: PerformanceQuery) {
+export async function listDowntime(
+  db: Executor,
+  ws: string,
+  q: PerformanceQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await db
     .select({ row: productionDowntime, lineName: productionLines.name })
     .from(productionDowntime)
@@ -191,6 +203,7 @@ export async function listDowntime(db: Executor, ws: string, q: PerformanceQuery
         eq(productionDowntime.workspaceId, ws),
         gte(productionDowntime.occurredOn, q.from),
         lte(productionDowntime.occurredOn, q.to),
+        facilityPredicate(access, productionLines.facilityId),
         q.lineId ? eq(productionDowntime.lineId, q.lineId) : undefined,
       ),
     )
@@ -237,7 +250,7 @@ export async function recordReject(
         recordedBy: actor,
       })
       .returning();
-    await recordChanges(tx, ws, actor, [change("production_reject", row!)]);
+    await recordChanges(tx, ws, actor, [change("production_reject", row!, batch.facilityId)]);
     return {
       ...strip(row!),
       quantity: stockAmount(row!.quantity, output),
@@ -268,7 +281,7 @@ export async function recordLabour(
         recordedBy: actor,
       })
       .returning();
-    await recordChanges(tx, ws, actor, [change("production_labour", row!)]);
+    await recordChanges(tx, ws, actor, [change("production_labour", row!, batch.facilityId)]);
     return { ...strip(row!), personHours: roundQuantity((row!.people * row!.minutes) / 60, 2) };
   });
 }
@@ -288,13 +301,14 @@ export async function voidReject(
       .where(and(eq(productionRejects.id, id), eq(productionRejects.workspaceId, ws)));
     if (!row) throw notFound("Reject record");
     assertNotVoided(row);
-    assertCorrectable(await findBatch(tx, ws, row.batchId), opts.canManage);
+    const batch = await findBatch(tx, ws, row.batchId);
+    assertCorrectable(batch, opts.canManage);
     const [updated] = await tx
       .update(productionRejects)
       .set(voidSet(actor, input))
       .where(eq(productionRejects.id, id))
       .returning();
-    await recordChanges(tx, ws, actor, [change("production_reject", updated!)]);
+    await recordChanges(tx, ws, actor, [change("production_reject", updated!, batch.facilityId)]);
     return strip(updated!);
   });
 }
@@ -314,13 +328,14 @@ export async function voidLabour(
       .where(and(eq(productionLabour.id, id), eq(productionLabour.workspaceId, ws)));
     if (!row) throw notFound("Labour record");
     assertNotVoided(row);
-    assertCorrectable(await findBatch(tx, ws, row.batchId), opts.canManage);
+    const batch = await findBatch(tx, ws, row.batchId);
+    assertCorrectable(batch, opts.canManage);
     const [updated] = await tx
       .update(productionLabour)
       .set(voidSet(actor, input))
       .where(eq(productionLabour.id, id))
       .returning();
-    await recordChanges(tx, ws, actor, [change("production_labour", updated!)]);
+    await recordChanges(tx, ws, actor, [change("production_labour", updated!, batch.facilityId)]);
     return strip(updated!);
   });
 }
@@ -459,8 +474,9 @@ export async function getPerformance(
   db: Database,
   ws: string,
   q: PerformanceQuery,
-  access: { costing: boolean },
+  access: { costing: boolean; facilities?: FacilityAccess },
 ) {
+  const facilities = access.facilities ?? ALL_FACILITIES;
   const days: string[] = [];
   for (let d = q.from; d <= q.to; d = addDays(d, 1)) days.push(d);
   const lines = await db
@@ -470,6 +486,7 @@ export async function getPerformance(
       and(
         eq(productionLines.workspaceId, ws),
         isNull(productionLines.deletedAt),
+        facilityPredicate(facilities, productionLines.facilityId),
         q.lineId ? eq(productionLines.id, q.lineId) : undefined,
       ),
     )
@@ -489,6 +506,7 @@ export async function getPerformance(
             eq(productionBatches.workspaceId, ws),
             isNull(productionBatches.deletedAt),
             ne(productionBatches.status, "cancelled"),
+            facilityPredicate(facilities, productionBatches.facilityId),
             inArray(productionBatches.lineId, lineIds),
             gte(productionBatches.plannedOn, q.from),
             lte(productionBatches.plannedOn, q.to),

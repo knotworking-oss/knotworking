@@ -422,7 +422,11 @@ export type StocktakeInput = z.infer<typeof stocktakeSchema>;
 export const stockMovementReverseSchema = z.object({ reason: requiredText(500) });
 export type StockMovementReverseInput = z.infer<typeof stockMovementReverseSchema>;
 
-const facilityIdsQuery = z
+/**
+ * A `facilityIds` query parameter: comma-separated facility ids narrowing a server-side list or
+ * report to the switcher's selection. It can only narrow what the caller may see.
+ */
+export const facilityIdsQuery = z
   .string()
   .max(10000)
   .transform((value) => value.split(","))

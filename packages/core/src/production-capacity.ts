@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { facilityIdsQuery } from "./stock";
 import { roundQuantity, unitCodes } from "./items";
 import type { DayOff, WorkingCalendar } from "./production-calendar";
 import { lineCapacityHours, MINUTES_PER_DAY, type LineShift } from "./production-scheduling";
@@ -232,6 +233,8 @@ const hours = z
 
 export const productionLineCreateSchema = z.object({
   id: z.uuid().optional(),
+  /** Default: the caller's one writable facility (or default), else the workspace primary. */
+  facilityId: z.uuid().optional(),
   name: requiredText(80),
   hoursPerDay: hours.default(DEFAULT_HOURS_PER_DAY),
   notes: optionalText(2000).optional(),
@@ -266,7 +269,7 @@ export type ProductionLineRecipeInput = z.infer<typeof productionLineRecipeSchem
 export const SCHEDULE_MAX_DAYS = 62;
 
 export const productionScheduleQuerySchema = z
-  .object({ from: isoDate, to: isoDate })
+  .object({ from: isoDate, to: isoDate, facilityIds: facilityIdsQuery })
   .refine((v) => v.from <= v.to, { path: ["to"], message: "`to` is before `from`" })
   .refine((v) => Date.parse(v.to) - Date.parse(v.from) < SCHEDULE_MAX_DAYS * 86_400_000, {
     path: ["to"],

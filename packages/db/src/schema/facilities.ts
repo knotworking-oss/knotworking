@@ -80,6 +80,7 @@ export const facilityStockLocations = pgTable(
   (t) => [index("facility_stock_locations_facility_idx").on(t.facilityId)],
 );
 
+/** Compatibility mirror for installations upgrading from 0164. */
 export const facilityProductionLines = pgTable(
   "facility_production_lines",
   {

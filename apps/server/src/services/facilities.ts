@@ -10,7 +10,6 @@ import {
 import {
   facilities,
   lockWorkspaceLog,
-  facilityProductionLines,
   items,
   productionBatches,
   productionLines,
@@ -23,7 +22,6 @@ import {
   type Database,
   type Executor,
 } from "@knotworking/db";
-import { alias } from "drizzle-orm/pg-core";
 import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
 import { facilityPredicate } from "../middleware/facilities";
@@ -230,13 +228,13 @@ export function facilityLocations(db: Database, workspaceId: string) {
 
 export function facilityLines(db: Database, workspaceId: string) {
   return db
-    .select({ id: productionLines.id, name: productionLines.name, facilityId: facilities.id })
+    .select({
+      id: productionLines.id,
+      name: productionLines.name,
+      facilityId: productionLines.facilityId,
+      defaulted: productionLines.facilityDefaulted,
+    })
     .from(productionLines)
-    .leftJoin(facilityProductionLines, eq(facilityProductionLines.lineId, productionLines.id))
-    .leftJoin(
-      facilities,
-      and(eq(facilities.id, facilityProductionLines.facilityId), eq(facilities.workspaceId, workspaceId)),
-    )
     .where(and(eq(productionLines.workspaceId, workspaceId), isNull(productionLines.deletedAt)))
     .orderBy(productionLines.name, productionLines.id);
 }
@@ -313,6 +311,10 @@ export async function facilityStockReport(
   };
 }
 
+/**
+ * Planned and in-progress batches by the facility they are made at (`production_batches.facility_id`:
+ * their line's, or chosen for a batch on no line), with the line when there is one.
+ */
 export async function facilityProductionReport(
   db: Database,
   workspaceId: string,
@@ -322,7 +324,6 @@ export async function facilityProductionReport(
   to: string,
   offset: number,
 ) {
-  const outputLocation = alias(stockLocations, "facility_plan_output_location");
   const rows = await db
     .select({
       facility: facilityFields,
@@ -336,24 +337,9 @@ export async function facilityProductionReport(
       plannedQuantity: productionBatches.plannedQuantity,
       status: productionBatches.status,
     })
-    .from(facilities)
-    .innerJoin(facilityProductionLines, eq(facilityProductionLines.facilityId, facilities.id))
-    .innerJoin(
-      productionLines,
-      and(
-        eq(productionLines.id, facilityProductionLines.lineId),
-        eq(productionLines.workspaceId, workspaceId),
-        isNull(productionLines.deletedAt),
-      ),
-    )
-    .innerJoin(
-      productionBatches,
-      and(
-        eq(productionBatches.lineId, productionLines.id),
-        eq(productionBatches.workspaceId, workspaceId),
-        isNull(productionBatches.deletedAt),
-      ),
-    )
+    .from(productionBatches)
+    .innerJoin(facilities, eq(facilities.id, productionBatches.facilityId))
+    .leftJoin(productionLines, eq(productionLines.id, productionBatches.lineId))
     .innerJoin(
       items,
       and(
@@ -362,21 +348,16 @@ export async function facilityProductionReport(
         isNull(items.deletedAt),
       ),
     )
-    .leftJoin(
-      outputLocation,
-      and(
-        eq(outputLocation.id, productionBatches.outputLocationId),
-        eq(outputLocation.workspaceId, workspaceId),
-        isNull(outputLocation.deletedAt),
-      ),
-    )
     .where(
       and(
+        eq(productionBatches.workspaceId, workspaceId),
+        isNull(productionBatches.deletedAt),
+        facilityId ? eq(productionBatches.facilityId, facilityId) : undefined,
+        facilityPredicate(access, productionBatches.facilityId),
         facilityScope(workspaceId, access, facilityId),
         gte(productionBatches.plannedOn, from),
         lte(productionBatches.plannedOn, to),
         inArray(productionBatches.status, ["planned", "in_progress"]),
-        or(isNull(productionBatches.outputLocationId), eq(outputLocation.facilityId, facilities.id)),
       ),
     )
     .orderBy(productionBatches.plannedOn, facilities.code, productionBatches.batchCode, productionBatches.id)

@@ -1,6 +1,8 @@
 import { inheritIncidentHolds } from "./incident-holds";
 import { executeLedgerCommand } from "./ledger-command";
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   addDays,
   batchCodePrefix,
   batchFactor,
@@ -66,7 +68,15 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, eq, gte, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { getDemandSummary } from "./ports/demand";
+import {
+  assertActiveFacility,
+  assertBatchTargets,
+  batchFacility,
+  chooseNewFacility,
+  writableAccess,
+} from "./production-facilities";
 import {
   assertAvailable,
   createLot,
@@ -135,16 +145,19 @@ function serializeRecord(row: RecordRow) {
   return rest;
 }
 
-const batchChange = (row: BatchRow): ChangeInput => ({
+export const batchChange = (row: BatchRow): ChangeInput => ({
   entity: "production_batch",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityId,
   data: serializeBatch(row),
 });
-const recordChange = (row: RecordRow): ChangeInput => ({
+/** A record is at its batch's facility. */
+const recordChange = (row: RecordRow, facilityId: string): ChangeInput => ({
   entity: "production_record",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: serializeRecord(row),
 });
 
@@ -411,10 +424,16 @@ async function summarize(db: Executor, workspaceId: string, rows: BatchJoin[]) {
 }
 
 /** The schedule: batches by planned date, then code. */
-export async function listBatches(db: Database, workspaceId: string, query: ProductionBatchListQuery) {
+export async function listBatches(
+  db: Database,
+  workspaceId: string,
+  query: ProductionBatchListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(productionBatches.workspaceId, workspaceId),
     isNull(productionBatches.deletedAt),
+    facilityPredicate(access, productionBatches.facilityId),
   ];
   if (query.from) where.push(gte(productionBatches.plannedOn, query.from));
   if (query.to) where.push(lte(productionBatches.plannedOn, query.to));
@@ -642,10 +661,11 @@ export async function createBatch(
   workspaceId: string,
   actorId: string,
   input: ProductionBatchCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const row = await insertBatch(tx, workspaceId, actorId, input);
+    const row = await insertBatch(tx, workspaceId, actorId, input, access);
     return getBatch(tx, workspaceId, row.id);
   });
 }
@@ -660,6 +680,7 @@ export async function insertBatch(
   workspaceId: string,
   actorId: string,
   input: ProductionBatchCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const recipe = await findRecipe(tx, workspaceId, input.recipeId);
   if (recipe.status === "archived") {
@@ -675,8 +696,19 @@ export async function insertBatch(
   }
   const output = await findItem(tx, workspaceId, recipe.outputItemId);
   const plannedQuantity = plannedBase(version, output, input)!;
-  if (input.outputLocationId) await findActiveLocation(tx, workspaceId, input.outputLocationId);
-  if (input.lineId) await assertAssignableLine(tx, workspaceId, input.lineId);
+  const location = input.outputLocationId
+    ? await findActiveLocation(tx, workspaceId, input.outputLocationId)
+    : null;
+  const line = input.lineId ? await assertAssignableLine(tx, workspaceId, input.lineId) : null;
+  assertBatchTargets(access, line, location);
+  const facilityId = await chooseNewFacility(
+    tx,
+    workspaceId,
+    actorId,
+    access,
+    batchFacility(line?.facilityId, location?.facilityId, input.facilityId),
+    "batch",
+  );
   let batchCode = input.batchCode ?? null;
   if (batchCode) await assertBatchCodeFree(tx, workspaceId, batchCode);
   else batchCode = await nextBatchCode(tx, workspaceId, input.plannedOn);
@@ -692,6 +724,7 @@ export async function insertBatch(
       outputItemId: output.id,
       plannedOn: input.plannedOn,
       plannedQuantity,
+      facilityId,
       outputLocationId: input.outputLocationId ?? null,
       lineId: input.lineId ?? null,
       notes: input.notes ?? null,
@@ -710,7 +743,12 @@ export async function insertBatch(
  * against the batches already planned, in progress or made in each week, with the gap and the
  * whole batches of each item's recipe that cover it (`planFromDemand`). Nothing is stored.
  */
-export async function getPlanFromDemand(db: Database, workspaceId: string, query: PlanFromDemandQuery) {
+export async function getPlanFromDemand(
+  db: Database,
+  workspaceId: string,
+  query: PlanFromDemandQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const summary = await getDemandSummary(db, workspaceId, {
     ...(query.from ? { from: query.from } : {}),
     ...(query.to ? { to: query.to } : {}),
@@ -747,6 +785,7 @@ export async function getPlanFromDemand(db: Database, workspaceId: string, query
             eq(productionBatches.workspaceId, workspaceId),
             isNull(productionBatches.deletedAt),
             ne(productionBatches.status, "cancelled"),
+            facilityPredicate(access, productionBatches.facilityId),
             inArray(productionBatches.outputItemId, itemIds),
             gte(productionBatches.plannedOn, summary.from),
             lte(productionBatches.plannedOn, addDays(summary.to, 6)),
@@ -856,13 +895,14 @@ export async function planBatches(
   workspaceId: string,
   actorId: string,
   input: ProductionPlanBatchesInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const ids: string[] = [];
     for (const [index, entry] of input.batches.entries()) {
       try {
-        ids.push((await insertBatch(tx, workspaceId, actorId, entry)).id);
+        ids.push((await insertBatch(tx, workspaceId, actorId, entry, access)).id);
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         throw new ApiError(
@@ -897,10 +937,12 @@ export async function updateBatch(
   id: string,
   patch: ProductionBatchUpdateInput,
   hooks: BatchPlanHooks = {},
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, id);
+    assertFacilityAccess(access, batch.facilityId, "write", "Batch");
     assertStatus(batch, openBatchStatuses, "be changed");
     const planningChange =
       patch.plannedOn !== undefined ||
@@ -948,6 +990,36 @@ export async function updateBatch(
       if (patch.lineId && patch.lineId !== batch.lineId)
         await assertAssignableLine(tx, workspaceId, patch.lineId);
       set.lineId = patch.lineId;
+    }
+    if (patch.outputLocationId !== undefined || patch.lineId !== undefined) {
+      // A new line (or, on no line, a new output location) can move the batch to another facility:
+      // its records go with it, so the caller needs write access at both.
+      const lineId = set.lineId !== undefined ? set.lineId : batch.lineId;
+      const locationId = set.outputLocationId !== undefined ? set.outputLocationId : batch.outputLocationId;
+      const [line] = lineId
+        ? await tx
+            .select({ facilityId: productionLines.facilityId })
+            .from(productionLines)
+            .where(eq(productionLines.id, lineId))
+        : [];
+      const [location] = locationId
+        ? await tx
+            .select({ facilityId: stockLocations.facilityId })
+            .from(stockLocations)
+            .where(eq(stockLocations.id, locationId))
+        : [];
+      // Only what changed: a batch already pointing somewhere keeps working for its facility's staff.
+      assertBatchTargets(
+        access,
+        patch.lineId !== undefined ? line : null,
+        patch.outputLocationId !== undefined ? location : null,
+      );
+      const facilityId = batchFacility(line?.facilityId, location?.facilityId) ?? batch.facilityId;
+      if (facilityId !== batch.facilityId) {
+        assertFacilityAccess(access, facilityId, "write", "Facility");
+        await assertActiveFacility(tx, workspaceId, facilityId);
+        set.facilityId = facilityId;
+      }
     }
     if (patch.notes !== undefined) set.notes = patch.notes;
     // Moving to another line or day drops its place in the old day's order.
@@ -1049,6 +1121,7 @@ export async function recordConsumption(
   id: string,
   input: ProductionConsumptionInput,
   hooks: BatchRecordHooks = {},
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return executeLedgerCommand(
     db,
@@ -1060,6 +1133,7 @@ export async function recordConsumption(
     async (tx) => {
       await lockWorkspaceLog(tx, workspaceId);
       const batch = await findBatch(tx, workspaceId, id);
+      assertFacilityAccess(access, batch.facilityId, "write", "Batch");
       assertStatus(batch, ["in_progress"], "record consumption (start it first)");
       await hooks.beforePost?.(tx, batch);
       const ingredients = new Set(
@@ -1099,6 +1173,8 @@ export async function recordConsumption(
           );
         }
         const location = await findLocation(tx, workspaceId, line.locationId);
+        // Using stock kept at another facility needs write access there too.
+        assertFacilityAccess(access, location.facilityId, "write", "Location");
         const key = lotLocationKey(lot.id, location.id);
         if (consumedLocations.has(key)) throw badRequest("A lot is listed twice at the same location");
         consumedLocations.add(key);
@@ -1149,7 +1225,7 @@ export async function recordConsumption(
       const linked = (await hooks.onPosted?.(tx, batch, rows)) ?? [];
       await recordChanges(tx, workspaceId, actorId, [
         ...posted.map(movementChange),
-        ...rows.map(recordChange),
+        ...rows.map((row) => recordChange(row, batch.facilityId)),
         ...fulfilled,
         ...linked,
       ]);
@@ -1183,12 +1259,14 @@ export async function recordOutput(
   input: ProductionOutputInput,
   foodItems = false,
   hooks: BatchRecordHooks = {},
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const operation = hooks.operation ?? "recordOutput";
   const payload = hooks.scope ? { id, input, scope: hooks.scope } : { id, input };
   return executeLedgerCommand(db, workspaceId, actorId, operation, input, payload, async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, id);
+    assertFacilityAccess(access, batch.facilityId, "write", "Batch");
     assertStatus(batch, ["in_progress"], "record output (start it first)");
     await hooks.beforePost?.(tx, batch);
     const item = await findItem(tx, workspaceId, batch.outputItemId);
@@ -1196,6 +1274,7 @@ export async function recordOutput(
     const locationId = input.locationId ?? batch.outputLocationId;
     if (!locationId) throw badRequest("Choose the location the output goes to");
     const location = await findActiveLocation(tx, workspaceId, locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
     const now = new Date();
     const changes: ChangeInput[] = [];
 
@@ -1273,7 +1352,7 @@ export async function recordOutput(
       })
       .returning();
     await inheritIncidentHolds(tx, workspaceId, batch.id, lot.id, actorId);
-    changes.push(movementChange(posted[0]!), recordChange(row!));
+    changes.push(movementChange(posted[0]!), recordChange(row!, batch.facilityId));
     changes.push(...((await hooks.onPosted?.(tx, batch, [row!])) ?? []));
     await recordChanges(tx, workspaceId, actorId, changes);
     return getBatch(tx, workspaceId, id);
@@ -1293,11 +1372,13 @@ export async function reverseRecord(
   batchId: string,
   recordId: string,
   reason: string,
-  options: { canManage: boolean },
+  options: { canManage: boolean; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, batchId);
+    assertFacilityAccess(access, batch.facilityId, "write", "Batch");
     if (batch.status !== "in_progress" && !options.canManage) {
       throw new ApiError(
         403,
@@ -1321,6 +1402,7 @@ export async function reverseRecord(
 
     const { item } = await findLot(tx, workspaceId, record.lotId);
     const location = await findLocation(tx, workspaceId, record.locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
     // Reversing output takes stock back out of the produced lot: it must still be there.
     if (record.kind === "output") await assertAvailable(tx, record.lotId, location, item, record.quantity);
     const sign = record.kind === "consumption" ? 1 : -1;
@@ -1358,7 +1440,10 @@ export async function reverseRecord(
         occurredAt: now,
       })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [movementChange(posted[0]!), recordChange(row!)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      movementChange(posted[0]!),
+      recordChange(row!, batch.facilityId),
+    ]);
     return getBatch(tx, workspaceId, batchId);
   });
 }
@@ -1469,14 +1554,21 @@ export async function cancelBatch(
  * What to consume next: for each ingredient still outstanding, a first-expired-first-out
  * suggestion from released lots not past their use-by date. Reserves nothing.
  */
-export async function suggestBatchPick(db: Database, workspaceId: string, id: string) {
+export async function suggestBatchPick(
+  db: Database,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   // The batch already loaded its materials' items: reuse them rather than reading them again.
   const { detail, items: itemMap } = await loadBatch(db, workspaceId, id);
   const wanted = detail.materials.filter((m) => m.inRecipe && m.outstanding && m.outstanding.base > 0);
+  // Only stock the caller can consume (write access at its facility) is suggested.
   const candidates = await pickCandidates(
     db,
     workspaceId,
     wanted.map((m) => m.item.id),
+    writableAccess(access),
   );
   const day = await workspaceToday(db, workspaceId);
   // Stock held for any batch is not free; what this batch holds is offered to it first.
@@ -1576,12 +1668,14 @@ async function loadOpenRequirements(
   to: string,
   from?: string,
   linkedBatchIds: string[] = [],
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const rows = await batchQuery(db)
     .where(
       and(
         eq(productionBatches.workspaceId, workspaceId),
         isNull(productionBatches.deletedAt),
+        facilityPredicate(access, productionBatches.facilityId),
         inArray(productionBatches.status, [...openBatchStatuses]),
         from ? gte(productionBatches.plannedOn, from) : undefined,
         or(
@@ -1699,15 +1793,19 @@ export async function getMaterialRequirements(
   db: Database,
   workspaceId: string,
   query: MaterialRequirementsQuery,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
+  // A restricted caller plans their facilities' batches against their facilities' stock.
   const { rows, batches, requirementBatches } = await loadOpenRequirements(
     db,
     workspaceId,
     query.to,
     query.from,
+    [],
+    access,
   );
   const itemIds = [...new Set(requirementBatches.flatMap((b) => b.materials.map((m) => m.itemId)))];
-  const candidates = await pickCandidates(db, workspaceId, itemIds);
+  const candidates = await pickCandidates(db, workspaceId, itemIds, access);
   const day = await workspaceToday(db, workspaceId);
   const stock: Record<string, RequirementStock> = {};
   // Stock reserved for batches outside this range is not available to these batches.

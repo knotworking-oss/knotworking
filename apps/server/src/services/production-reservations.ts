@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   freeQuantity,
   isPickable,
   lotLocationKey,
@@ -30,6 +32,8 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { writableAccess } from "./production-facilities";
 import { assertStatus, findBatch, getBatch } from "./ports/production";
 import {
   balanceAt,
@@ -44,6 +48,7 @@ import {
   heldOf,
   releaseExpiredReservations,
   reservationChange,
+  reservationChanges,
   reservedByLot,
   reservedByLotLocation,
   serializeReservation,
@@ -73,10 +78,12 @@ export async function reserveForBatch(
   actorId: string,
   batchId: string,
   input: ProductionReserveInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, batchId);
+    assertFacilityAccess(access, batch.facilityId, "write", "Batch");
     assertStatus(batch, ["planned", "in_progress"], "reserve stock");
     const detail = await getBatch(tx, workspaceId, batchId);
     const material = new Map(detail.materials.filter((m) => m.inRecipe).map((m) => [m.item.id, m]));
@@ -89,7 +96,7 @@ export async function reserveForBatch(
     }[] = [];
     const changes: ChangeInput[] = [];
     // Holds whose last day has passed are let go first, so their stock counts as free below.
-    changes.push(...(await releaseExpiredReservations(tx, workspaceId, day)).map(reservationChange));
+    changes.push(...(await reservationChanges(tx, await releaseExpiredReservations(tx, workspaceId, day))));
 
     /**
      * Holds `quantity` of a lot (at a location, if given) for the batch, merged into the batch's
@@ -139,7 +146,7 @@ export async function reserveForBatch(
               createdBy: actorId,
             })
             .returning();
-      changes.push(reservationChange(row!));
+      changes.push(reservationChange(row!, batch.facilityId));
     }
 
     /** What the batch can still reserve of an item: outstanding less what it already holds. */
@@ -175,6 +182,8 @@ export async function reserveForBatch(
       const expiresOn = line.expiresOn ?? input.expiresOn ?? null;
       if (line.expiresOn) assertExpiryNotPast(line.expiresOn, day);
       const location = line.locationId ? await findActiveLocation(tx, workspaceId, line.locationId) : null;
+      // Holding stock kept at another facility needs write access there too.
+      if (location) assertFacilityAccess(access, location.facilityId, "write", "Location");
       if ("lotId" in line) {
         const { lot, item } = await findLot(tx, workspaceId, line.lotId);
         if (!material.has(item.id)) {
@@ -257,9 +266,9 @@ export async function reserveForBatch(
             { available: amount },
           );
         }
-        const candidates = (await pickCandidates(tx, workspaceId, [line.itemId])).filter(
-          (c) => !location || c.locationId === location.id,
-        );
+        const candidates = (
+          await pickCandidates(tx, workspaceId, [line.itemId], writableAccess(access))
+        ).filter((c) => !location || c.locationId === location.id);
         const free = netOfReservations(
           candidates,
           await reservedByLot(tx, workspaceId, { itemIds: [line.itemId], today: day }),
@@ -316,7 +325,7 @@ export async function releaseReservation(
       })
       .where(eq(productionReservations.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [reservationChange(updated!)]);
+    await recordChanges(tx, workspaceId, actorId, await reservationChanges(tx, [updated!]));
     return getBatch(tx, workspaceId, row.batchId);
   });
 }
@@ -352,13 +361,18 @@ export async function updateReservation(
       .set({ expiresOn: input.expiresOn })
       .where(eq(productionReservations.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [reservationChange(updated!)]);
+    await recordChanges(tx, workspaceId, actorId, await reservationChanges(tx, [updated!]));
     return getBatch(tx, workspaceId, row.batchId);
   });
 }
 
 /** Reservations, newest first: for a batch, a lot or an item (default: active ones). */
-export async function listReservations(db: Executor, workspaceId: string, query: ReservationListQuery) {
+export async function listReservations(
+  db: Executor,
+  workspaceId: string,
+  query: ReservationListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await db
     .select({
       r: productionReservations,
@@ -377,6 +391,7 @@ export async function listReservations(db: Executor, workspaceId: string, query:
     .where(
       and(
         eq(productionReservations.workspaceId, workspaceId),
+        facilityPredicate(access, productionBatches.facilityId),
         query.batchId ? eq(productionReservations.batchId, query.batchId) : undefined,
         query.lotId ? eq(productionReservations.lotId, query.lotId) : undefined,
         query.itemId ? eq(productionReservations.itemId, query.itemId) : undefined,
@@ -405,7 +420,12 @@ export async function listReservations(db: Executor, workspaceId: string, query:
  * Availability per item: what can be used today (released, not past use-by), what active
  * reservations hold of it, and what is free (per lot: on hand less reserved, never below zero).
  */
-export async function getAvailability(db: Executor, workspaceId: string, query: AvailabilityQuery) {
+export async function getAvailability(
+  db: Executor,
+  workspaceId: string,
+  query: AvailabilityQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const itemIds = query.itemIds;
   if (itemIds.length === 0) return { items: [] };
   const rows = await db
@@ -413,7 +433,8 @@ export async function getAvailability(db: Executor, workspaceId: string, query: 
     .from(items)
     .where(and(eq(items.workspaceId, workspaceId), inArray(items.id, itemIds), isNull(items.deletedAt)));
   const day = await workspaceToday(db, workspaceId);
-  const candidates = await pickCandidates(db, workspaceId, itemIds);
+  // Stock at the caller's facilities only.
+  const candidates = await pickCandidates(db, workspaceId, itemIds, access);
   const reserved = await reservedByLot(db, workspaceId, { itemIds });
   const reservedLeft = new Map(reserved);
   const perItem = new Map<string, { usable: number; free: number; reservedUsable: number }>();
@@ -457,7 +478,13 @@ export async function getAvailability(db: Executor, workspaceId: string, query: 
  * (case-insensitive; codes are unique per item), with whether it can be consumed by this batch and
  * where it is. Reads only.
  */
-export async function scanLotForBatch(db: Executor, workspaceId: string, batchId: string, code: string) {
+export async function scanLotForBatch(
+  db: Executor,
+  workspaceId: string,
+  batchId: string,
+  code: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const detail = await getBatch(db, workspaceId, batchId);
   const wanted = code.trim();
   const findLots = (lotCode: string) =>
@@ -479,10 +506,12 @@ export async function scanLotForBatch(db: Executor, workspaceId: string, batchId
     if (gs1?.lot) lots = await findLots(gs1.lot);
   }
   const day = await workspaceToday(db, workspaceId);
+  // Where the caller can see it: stock elsewhere shows as `no_stock`.
   const candidates = await pickCandidates(
     db,
     workspaceId,
     lots.map((l) => l.item.id),
+    access,
   );
   const reserved = await reservedByLot(db, workspaceId, { lotIds: lots.map((l) => l.lot.id) });
   return {

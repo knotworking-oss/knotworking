@@ -280,10 +280,12 @@ describe("scoping classes", () => {
     expect(facilityScopeManifestProblems([{ id: "plain", syncEntities: ["task"] }])).toEqual([]);
   });
 
-  it("classifies stock locations and movements in the manifest", () => {
+  it("classifies stock and production anchors and their records in the manifest", () => {
     expect(facilityScopedEntities().map((e) => e.entity)).toEqual(
-      expect.arrayContaining(["stock_location", "stock_movement"]),
+      expect.arrayContaining(["stock_location", "stock_movement", "production_line", "production_batch"]),
     );
+    expect(mustStampFacility(facilityScopeOf("production_packing_check"))).toBe(true);
+    expect(mustStampFacility(facilityScopeOf("production_device_reading"))).toBe(false);
     expect(facilityScopeManifestProblems(moduleList)).toEqual([]);
   });
 });

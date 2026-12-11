@@ -1037,6 +1037,13 @@
       "when": 1796988954884,
       "tag": "0164_stock_location_facilities",
       "breakpoints": true
+    },
+    {
+      "idx": 148,
+      "version": "7",
+      "when": 1796997662789,
+      "tag": "0165_production_line_facilities",
+      "breakpoints": true
     }
   ]
 }

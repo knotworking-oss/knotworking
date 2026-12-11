@@ -52,7 +52,7 @@ const runs: Record<string, MetricRun> = {
       db,
       ws.id,
       { from: range!.from, to: lastDay(range!) },
-      { costing: false },
+      { costing: false, facilities: ws.facilities },
     );
     return percent(performance.site.oee);
   },

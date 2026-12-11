@@ -22,6 +22,7 @@ describe("facility reports", () => {
   let itemId: string;
   let northLot: string;
   let localBatch: string;
+  let recipeId: string;
 
   const req = (method: string, path: string, json?: unknown, cookie = owner) =>
     ctx.req(ws + path, { method, cookie, json });
@@ -118,6 +119,7 @@ describe("facility reports", () => {
       201,
     );
     await ok(req("POST", `/recipes/${recipe.id}/draft/approve`));
+    recipeId = recipe.id;
     line = (await ok(req("POST", "/production/lines", { name: "North oven" }), 201)).id;
     const createBatch = (code: string, lineId?: string, outputLocationId?: string) =>
       ok(
@@ -139,7 +141,8 @@ describe("facility reports", () => {
     north = (await ok(req("POST", root, { code: "north", name: "North" }), 201)).id;
     south = (await ok(req("POST", root, { code: "south", name: "South" }), 201)).id;
     expect((await ok(req("GET", stock("all")))).rows[0].onHand).toBe("14000.0000");
-    expect((await ok(req("GET", plan("all")))).rows).toEqual([]);
+    // Lines and batches start at the primary facility (MAIN) until assigned.
+    expect((await ok(req("GET", plan("all")))).rows).toHaveLength(4);
     for (const site of [north, south]) {
       expect((await ok(req("GET", `${root}/${site}`))).status).toBe("active");
     }
@@ -179,12 +182,19 @@ describe("facility reports", () => {
     expect((await req("GET", "/stock/levels", undefined, member)).status).toBe(200);
   });
 
-  it("includes only open plans resolved to a single facility", async () => {
-    expect((await ok(req("GET", plan(north)))).rows).toEqual([
-      expect.objectContaining({ id: localBatch, code: "LOCAL", plannedQuantity: 4, unit: "each" }),
+  it("places each open plan at its batch's facility, which follows the batch's line", async () => {
+    const northPlan = (await ok(req("GET", plan(north)))).rows;
+    expect(northPlan.map((r: { code: string }) => r.code).sort()).toEqual([
+      "LOCAL",
+      "MIXED",
+      "UNKNOWN-OUTPUT",
     ]);
+    expect(northPlan).toContainEqual(
+      expect.objectContaining({ id: localBatch, code: "LOCAL", plannedQuantity: 4, unit: "each" }),
+    );
     expect((await ok(req("GET", plan(south)))).rows).toEqual([]);
-    expect((await ok(req("GET", plan("all")))).rows).toHaveLength(1);
+    // NO-LINE has no line, so it stays at the primary facility.
+    expect((await ok(req("GET", plan("all")))).rows).toHaveLength(4);
     expect((await req("GET", `${root}/all/production?from=${day}&to=2026-04-02`)).status).toBe(400);
   });
 
@@ -210,7 +220,7 @@ describe("facility reports", () => {
     expect((await ok(req("GET", stock("all"), undefined, member))).rows).toEqual([
       expect.objectContaining({ facility: expect.objectContaining({ id: north }) }),
     ]);
-    expect((await ok(req("GET", plan(north), undefined, member))).rows).toHaveLength(1);
+    expect((await ok(req("GET", plan(north), undefined, member))).rows).toHaveLength(3);
     await ok(access("production", null));
     expect((await req("GET", plan(north), undefined, member)).status).toBe(403);
     await ok(restrict([]));
@@ -389,6 +399,87 @@ describe("facility reports", () => {
     for (const module of costing) await ok(access(module, null));
   });
 
+  it("hides another facility's production, refuses writes there and consumes across facilities only with both", async () => {
+    for (const module of ["items", "recipes"]) await ok(access(module, "read"));
+    await ok(access("production", "manage"));
+    await ok(access("stock", "manage"));
+    const southLine = (
+      await ok(req("POST", "/production/lines", { name: "South oven", facilityId: south }), 201)
+    ).id;
+    const batch = (code: string, lineId: string, outputLocationId: string, cookie = owner) =>
+      req(
+        "POST",
+        "/production/batches",
+        { recipeId, batches: 1, plannedOn: day, batchCode: code, lineId, outputLocationId },
+        cookie,
+      );
+    const southBatch = (await ok(batch("SOUTH", southLine, locations[1]!), 201)).id;
+    expect((await ok(req("GET", `/production/batches/${southBatch}`))).facilityId).toBe(south);
+    const southLot = (
+      await ok(
+        req("POST", "/stock/receipts", {
+          locationId: locations[1],
+          itemId,
+          quantity: 1,
+          unit: "kg",
+          receivedOn: day,
+          lotCode: "SOUTH-FLOUR",
+        }),
+        201,
+      )
+    ).id;
+
+    await ok(restrict([north]));
+    const memberGet = async (path: string) => JSON.stringify(await ok(req("GET", path, undefined, member)));
+    for (const path of [
+      "/production/batches",
+      "/production/lines",
+      `/production/schedule?from=${day}&to=${day}`,
+      `/production/batches?facilityIds=${south}`,
+      "/sync?after=0",
+    ]) {
+      const body = await memberGet(path);
+      expect(body, path).not.toContain(southBatch);
+      expect(body, path).not.toContain(southLine);
+    }
+    expect(await memberGet("/production/batches")).toContain(localBatch);
+    expect((await req("GET", `/production/batches/${southBatch}`, undefined, member)).status).toBe(404);
+    expect((await req("POST", `/production/batches/${southBatch}/start`, {}, member)).status).toBe(404);
+    expect((await req("PATCH", `/production/lines/${southLine}`, { name: "Mine" }, member)).status).toBe(404);
+    expect((await batch("SNEAKY", southLine, locations[1]!, member)).status).toBe(404);
+    expect(
+      (await req("PATCH", `/production/batches/${localBatch}`, { lineId: southLine }, member)).status,
+    ).toBe(404);
+
+    // Read-only at South: visible, but not writable.
+    await ok(
+      req("PUT", `/members/${memberId}/facility-access`, {
+        scope: "selected",
+        facilities: [{ facilityId: north }, { facilityId: south, cap: "read" }],
+      }),
+    );
+    await ok(req("GET", `/production/batches/${southBatch}`, undefined, member));
+    expect((await req("POST", `/production/batches/${southBatch}/start`, {}, member)).status).toBe(403);
+
+    // Consuming South's flour into a North batch needs write access at both facilities.
+    await ok(req("POST", `/production/batches/${localBatch}/start`, {}, member));
+    const consume = () =>
+      req(
+        "POST",
+        `/production/batches/${localBatch}/consumption`,
+        { lines: [{ lotId: southLot, locationId: locations[1], quantity: 1, unit: "kg" }] },
+        member,
+      );
+    expect((await consume()).status).toBe(403);
+    await ok(restrict([north]));
+    expect((await consume()).status).toBe(404);
+    await ok(restrict([north, south]));
+    await ok(consume(), 201);
+
+    await ok(req("POST", `/production/batches/${southBatch}/cancel`, { reason: "Test only" }));
+    await ok(restrict([north]));
+  });
+
   it("reflects a workspace transfer and then moves the remaining balance with the location", async () => {
     await ok(
       req("POST", "/stock/transfers", {
@@ -405,6 +496,10 @@ describe("facility reports", () => {
     expect((await assign("stock", locations[0]!, null)).status).toBe(400);
     await ok(assign("stock", locations[0]!, south));
     expect((await ok(req("GET", stock(north)))).rows[0].onHand).toBe("1000.0000");
+    // Production lines always have a facility; moving one moves its batches.
+    expect((await assign("production", line, null)).status).toBe(400);
+    await ok(assign("production", line, south));
     expect((await ok(req("GET", plan(north)))).rows).toEqual([]);
+    expect((await ok(req("GET", plan(south)))).rows).toHaveLength(3);
   });
 });

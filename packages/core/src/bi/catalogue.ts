@@ -638,13 +638,14 @@ const salesOrders: BiDataset = {
 const productionBatches: BiDataset = {
   id: "production_batches",
   label: "Production batches",
-  description: "Batches on the production schedule with their line, product, status and dates.",
+  description: "Batches on the production schedule with their line, facility, product, status and dates.",
   grain: "one batch",
   module: "production",
   table: "production_batches",
   joins: {
     item: { table: "items", from: "output_item_id", kind: "lookup", module: "items" },
     line: { table: "production_lines", from: "line_id", kind: "lookup", module: "production" },
+    facility: { table: "facilities", from: "facility_id", kind: "lookup", module: "production" },
   },
   dimensions: [
     { id: "planned_on", label: "Planned", type: "date", column: "planned_on" },
@@ -657,6 +658,14 @@ const productionBatches: BiDataset = {
       values: productionBatchStatuses,
     },
     { id: "line", label: "Line", type: "reference", join: "line", column: "id", labelColumn: "name" },
+    {
+      id: "facility",
+      label: "Facility",
+      type: "reference",
+      join: "facility",
+      column: "id",
+      labelColumn: "name",
+    },
     ...itemDims(),
     baseUnitDim(),
   ],
@@ -1027,7 +1036,7 @@ export const biDatasets: readonly BiDataset[] = [
 ];
 
 /** The catalogue version: bumped whenever a dataset's meaning changes (board packs record it). */
-export const BI_CATALOGUE_VERSION = 6;
+export const BI_CATALOGUE_VERSION = 7;
 
 const byId = new Map(biDatasets.map((d) => [d.id, d]));
 export const biDataset = (id: string): BiDataset | undefined => byId.get(id);

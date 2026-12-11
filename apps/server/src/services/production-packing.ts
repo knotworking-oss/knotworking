@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   evaluatePackingCheck,
   packingCheckKinds,
   packingCheckLabels,
@@ -27,6 +29,8 @@ import {
 } from "@knotworking/db";
 import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
+import { batchFacilityOf } from "./production-facilities";
 import { executeLedgerCommand } from "./ledger-command";
 import { findBatch, userNames } from "./ports/production";
 
@@ -45,16 +49,19 @@ const strip = <T extends { workspaceId: string }>(row: T) => {
   const { workspaceId: _ws, ...rest } = row;
   return rest;
 };
-const runChange = (row: RunRow): ChangeInput => ({
+/** Packing runs and their checks are at their batch's facility. */
+const runChange = (row: RunRow, facilityId: string): ChangeInput => ({
   entity: "production_packing_run",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
-const checkChange = (row: CheckRow): ChangeInput => ({
+const checkChange = (row: CheckRow, facilityId: string): ChangeInput => ({
   entity: "production_packing_check",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
 
@@ -347,7 +354,7 @@ export async function openPackingRun(
         openedBy: actor,
       })
       .returning();
-    await recordChanges(tx, ws, actor, [runChange(run!)]);
+    await recordChanges(tx, ws, actor, [runChange(run!, batch.facilityId)]);
     return { id: run!.id };
   });
   return getBatchPacking(db, ws, batchId, access);
@@ -403,7 +410,7 @@ export async function insertPackingCheck(
       recordedBy: actor,
     })
     .returning();
-  await recordChanges(tx, ws, actor, [checkChange(row!)]);
+  await recordChanges(tx, ws, actor, [checkChange(row!, batch.facilityId)]);
   return { run, check: row! };
 }
 
@@ -457,7 +464,7 @@ export async function voidPackingCheck(
         .set({ voidedAt: new Date(), voidedBy: actor, voidReason: input.reason })
         .where(eq(productionPackingChecks.id, id))
         .returning();
-      await recordChanges(tx, ws, actor, [checkChange(updated!)]);
+      await recordChanges(tx, ws, actor, [checkChange(updated!, await batchFacilityOf(tx, ws, run.batchId))]);
       return run.batchId;
     },
   );
@@ -533,7 +540,7 @@ export async function closePackingRun(
         })
         .where(eq(productionPackingRuns.id, runId))
         .returning();
-      await recordChanges(tx, ws, actor, [runChange(updated!)]);
+      await recordChanges(tx, ws, actor, [runChange(updated!, await batchFacilityOf(tx, ws, run.batchId))]);
       return run.batchId;
     },
   );
@@ -544,7 +551,12 @@ export async function closePackingRun(
  * Which approved label and specification version a lot's packs carry: the packing runs of the
  * batches that produced the lot (net production records), each with its runs oldest first.
  */
-export async function getLotPacking(db: Executor, ws: string, lotId: string) {
+export async function getLotPacking(
+  db: Executor,
+  ws: string,
+  lotId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [lot] = await db
     .select()
     .from(stockLots)
@@ -567,7 +579,14 @@ export async function getLotPacking(db: Executor, ws: string, lotId: string) {
     ? await db
         .select()
         .from(productionBatches)
-        .where(and(eq(productionBatches.workspaceId, ws), inArray(productionBatches.id, batchIds)))
+        .where(
+          and(
+            eq(productionBatches.workspaceId, ws),
+            inArray(productionBatches.id, batchIds),
+            // Batches at the caller's facilities: a lot made at several shows only those.
+            facilityPredicate(access, productionBatches.facilityId),
+          ),
+        )
     : [];
   const runs = batchIds.length
     ? await db

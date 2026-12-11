@@ -4,6 +4,7 @@ import { demandPeriodSchema, weekStart } from "./demand";
 import { scaleFactor, type RecipeStatus, type RecipeYield } from "./recipes";
 import {
   expiryTypes,
+  facilityIdsQuery,
   itemBaseUnit,
   toBaseQuantity,
   type StockItemUnits,
@@ -556,6 +557,11 @@ export const productionBatchCreateSchema = z
     outputLocationId: z.uuid().nullable().optional(),
     /** The production line it is made on (capacity scheduling); optional. */
     lineId: z.uuid().nullable().optional(),
+    /**
+     * Where it is made. Default: the line's facility, else the output location's, else the caller's
+     * one writable facility (or default), else the primary. Line and location must agree with it.
+     */
+    facilityId: z.uuid().optional(),
     /** Generated (`B` + yymmdd + sequence) when left out. */
     batchCode: optionalText(60).optional(),
     notes: optionalText(2000).optional(),
@@ -603,6 +609,8 @@ export const productionBatchListQuerySchema = z
     outputItemId: z.uuid().optional(),
     /** Matches the batch code, the recipe's code or name. */
     q: z.string().trim().max(200).optional(),
+    /** Comma-separated facility ids: narrows to those the caller can see (the switcher's selection). */
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ["to"], message: "`to` is before `from`" });

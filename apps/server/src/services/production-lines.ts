@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   addDays,
   dayOffWarning,
   minutesToClock,
@@ -26,6 +28,8 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
+import { chooseNewFacility } from "./production-facilities";
 import { loadCalendar } from "./production-calendar";
 import { findItem, itemSummary, toBase } from "./ports/stock";
 
@@ -39,22 +43,25 @@ type LineRow = typeof productionLines.$inferSelect;
 type RateRow = typeof productionLineRecipes.$inferSelect;
 
 const serializeLine = (row: LineRow) => {
-  const { workspaceId: _ws, deletedAt: _d, ...rest } = row;
+  const { workspaceId: _ws, deletedAt: _d, facilityDefaulted: _defaulted, ...rest } = row;
   return rest;
 };
 const lineChange = (row: LineRow): ChangeInput => ({
   entity: "production_line",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityId,
   data: serializeLine(row),
 });
-const rateChange = (row: RateRow): ChangeInput =>
+/** A line's rate is at the line's facility. */
+const rateChange = (row: RateRow, facilityId: string): ChangeInput =>
   row.deletedAt
-    ? { entity: "production_line_recipe", entityId: row.id, action: "delete" }
+    ? { entity: "production_line_recipe", entityId: row.id, action: "delete", facilityId }
     : {
         entity: "production_line_recipe",
         entityId: row.id,
         action: "upsert",
+        facilityId,
         data: (({ workspaceId: _ws, deletedAt: _d, ...rest }) => rest)(row),
       };
 
@@ -99,7 +106,11 @@ async function assertNameFree(db: Executor, workspaceId: string, name: string, e
 }
 
 /** Lines with the recipes each can make and the rate per hour. */
-export async function listLines(db: Executor, workspaceId: string, opts: { includeInactive?: boolean } = {}) {
+export async function listLines(
+  db: Executor,
+  workspaceId: string,
+  opts: { includeInactive?: boolean; access?: FacilityAccess } = {},
+) {
   const lines = await db
     .select()
     .from(productionLines)
@@ -107,6 +118,7 @@ export async function listLines(db: Executor, workspaceId: string, opts: { inclu
       and(
         eq(productionLines.workspaceId, workspaceId),
         isNull(productionLines.deletedAt),
+        facilityPredicate(opts.access ?? ALL_FACILITIES, productionLines.facilityId),
         opts.includeInactive === false ? eq(productionLines.active, true) : undefined,
       ),
     )
@@ -170,15 +182,18 @@ export async function createLine(
   workspaceId: string,
   actorId: string,
   input: ProductionLineCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    const facilityId = await chooseNewFacility(tx, workspaceId, actorId, access, input.facilityId, "line");
     await assertNameFree(tx, workspaceId, input.name);
     const [row] = await tx
       .insert(productionLines)
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         name: input.name,
         hoursPerDay: input.hoursPerDay,
         notes: input.notes ?? null,
@@ -232,7 +247,7 @@ export async function setLineRecipe(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findLine(tx, workspaceId, lineId);
+    const line = await findLine(tx, workspaceId, lineId);
     const [recipe] = await tx
       .select()
       .from(recipes)
@@ -260,7 +275,7 @@ export async function setLineRecipe(
           .insert(productionLineRecipes)
           .values({ workspaceId, lineId, recipeId, ratePerHour, crewSize: input.crewSize ?? null })
           .returning();
-    await recordChanges(tx, workspaceId, actorId, [rateChange(row!)]);
+    await recordChanges(tx, workspaceId, actorId, [rateChange(row!, line.facilityId)]);
   });
   return (await listLines(db, workspaceId)).lines.find((l) => l.id === lineId)!;
 }
@@ -275,7 +290,7 @@ export async function removeLineRecipe(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findLine(tx, workspaceId, lineId);
+    const line = await findLine(tx, workspaceId, lineId);
     const [row] = await tx
       .update(productionLineRecipes)
       .set({ deletedAt: new Date() })
@@ -288,7 +303,7 @@ export async function removeLineRecipe(
       )
       .returning();
     if (!row) throw notFound("Line recipe");
-    await recordChanges(tx, workspaceId, actorId, [rateChange(row)]);
+    await recordChanges(tx, workspaceId, actorId, [rateChange(row, line.facilityId)]);
   });
   return (await listLines(db, workspaceId)).lines.find((l) => l.id === lineId)!;
 }
@@ -430,7 +445,12 @@ export async function batchCalendarCheck(
  * each line with their hours, the day's load against capacity and an overload flag, plus the open
  * batches in range that are on no line. Inactive lines show only when they carry batches.
  */
-export async function getSchedule(db: Database, workspaceId: string, query: ProductionScheduleQuery) {
+export async function getSchedule(
+  db: Database,
+  workspaceId: string,
+  query: ProductionScheduleQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const days: string[] = [];
   for (let d = query.from; d <= query.to; d = addDays(d, 1)) days.push(d);
   const rows = await db
@@ -445,6 +465,7 @@ export async function getSchedule(db: Database, workspaceId: string, query: Prod
         gte(productionBatches.plannedOn, query.from),
         lte(productionBatches.plannedOn, query.to),
         ne(productionBatches.status, "cancelled"),
+        facilityPredicate(access, productionBatches.facilityId),
       ),
     )
     .orderBy(
@@ -452,7 +473,7 @@ export async function getSchedule(db: Database, workspaceId: string, query: Prod
       sql`${productionBatches.sequence} asc nulls last`,
       asc(productionBatches.batchCode),
     );
-  const allLines = (await listLines(db, workspaceId)).lines;
+  const allLines = (await listLines(db, workspaceId, { access })).lines;
   const used = new Set(rows.map((r) => r.batch.lineId).filter(Boolean));
   const lines = allLines.filter((l) => l.active || used.has(l.id));
   const rates = await ratesOf(

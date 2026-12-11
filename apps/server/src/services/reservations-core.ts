@@ -15,6 +15,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
 import { num } from "./ports/stock";
+import { batchFacilities } from "./production-facilities";
 import { workspaceToday } from "./time-zone";
 
 /**
@@ -30,12 +31,23 @@ export function serializeReservation(row: ReservationRow) {
   return rest;
 }
 
-export const reservationChange = (row: ReservationRow): ChangeInput => ({
+/** A reservation is at its batch's facility. */
+export const reservationChange = (row: ReservationRow, facilityId: string): ChangeInput => ({
   entity: "production_reservation",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: serializeReservation(row),
 });
+
+/** Sync changes for reservations of any batches, each stamped with its batch's facility. */
+export async function reservationChanges(db: Executor, rows: ReservationRow[]): Promise<ChangeInput[]> {
+  const facilityOf = await batchFacilities(
+    db,
+    rows.map((r) => r.batchId),
+  );
+  return rows.map((row) => reservationChange(row, facilityOf.get(row.batchId)!));
+}
 
 const held = sql<string>`sum(${productionReservations.quantity} - ${productionReservations.fulfilledQuantity})`;
 
@@ -139,7 +151,7 @@ export async function fulfilForConsumption(
     .map((r, i) => ({ r, i }))
     .sort((a, b) => rank(a.r) - rank(b.r) || a.i - b.i)
     .map((x) => x.r);
-  const changes: ChangeInput[] = [];
+  const updated: ReservationRow[] = [];
   for (const step of fulfilReservations(rows, quantity)) {
     const [row] = await tx
       .update(productionReservations)
@@ -151,9 +163,9 @@ export async function fulfilForConsumption(
       })
       .where(eq(productionReservations.id, step.id))
       .returning();
-    changes.push(reservationChange(row!));
+    updated.push(row!);
   }
-  return changes;
+  return reservationChanges(tx, updated);
 }
 
 /** Releases what a batch still holds (it completed or was cancelled). */
@@ -175,7 +187,7 @@ export async function releaseBatchReservations(
       ),
     )
     .returning();
-  return rows.map(reservationChange);
+  return reservationChanges(tx, rows);
 }
 
 /** What a reservation holds on `today`: nothing once released or expired. */

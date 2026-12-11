@@ -52,9 +52,18 @@ const NONE = "none";
  * they must show; checks are recorded against it and closing reconciles packaging. Checks are
  * append-only: voided with a reason.
  */
-export function BatchPackingPanel({ slug, packing }: { slug: string; packing: BatchPacking }) {
-  const { can } = useWorkspace();
-  const canWrite = can("production", "write");
+export function BatchPackingPanel({
+  slug,
+  packing,
+  facilityId,
+}: {
+  slug: string;
+  packing: BatchPacking;
+  /** The batch's facility: packing is recorded with write access there. */
+  facilityId: string;
+}) {
+  const { canInFacility } = useWorkspace();
+  const canWrite = canInFacility("production", "write", facilityId);
   const dateTime = useFormatDateTime();
   const [dialog, setDialog] = useState<
     | { kind: "open" }

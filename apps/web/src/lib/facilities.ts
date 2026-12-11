@@ -8,6 +8,8 @@ import {
   parseFacilityParam,
   tagColors,
   type FacilitySelection,
+  type ModuleAccessLevel,
+  type ModuleId,
   type TagColorName,
 } from "@knotworking/core";
 import { useSearchParams } from "next/navigation";
@@ -188,4 +190,32 @@ export function useFacilityFilter(param?: string | null) {
     [selection, facilityAccess],
   );
   return { filter, selection };
+}
+
+/**
+ * `canInFacility` limited to active facilities: whether the member can act on a record there, or
+ * create one there. Pickers offer only lines and locations this allows (an archived facility takes
+ * no new records, and the API refuses writes where the member's cap is read-only or none).
+ */
+export function useCanActAt() {
+  const { canInFacility, facilities } = useWorkspace();
+  const active = useMemo(
+    () => new Set(facilities.filter((f) => f.status === "active").map((f) => f.id)),
+    [facilities],
+  );
+  return useCallback(
+    (moduleId: ModuleId, level: ModuleAccessLevel, facilityId: string) =>
+      active.has(facilityId) && canInFacility(moduleId, level, facilityId),
+    [active, canInFacility],
+  );
+}
+
+/** Active facilities where the member can create a module's records (production lines, batches). */
+export function useWritableFacilities(moduleId: ModuleId, level: ModuleAccessLevel = "write") {
+  const { facilities } = useWorkspace();
+  const canActAt = useCanActAt();
+  return useMemo(
+    () => facilities.filter((f) => canActAt(moduleId, level, f.id)),
+    [facilities, canActAt, moduleId, level],
+  );
 }

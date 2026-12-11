@@ -39,6 +39,7 @@ import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
 import type { ProductionDevice } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useCanActAt } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { useFormatDateTime } from "@/lib/workspace-time";
 
@@ -64,11 +65,22 @@ export function DevicesView({
 }: {
   slug: string;
   devices: ProductionDevice[];
-  lines: { id: string; name: string }[];
+  lines: { id: string; name: string; facilityId: string }[];
   equipment: { id: string; name: string }[];
 }) {
   const router = useRouter();
-  const canManage = useWorkspace().can("production", "manage");
+  const { can, canInFacility, facilityAccess } = useWorkspace();
+  const canActAt = useCanActAt();
+  // A device is at its line's facility; one on no line is a group record (all-facilities members).
+  const canManageDevice = (device: ProductionDevice) => {
+    const facilityId = lines.find((l) => l.id === device.lineId)?.facilityId;
+    return facilityId
+      ? canInFacility("production", "manage", facilityId)
+      : facilityAccess.all && can("production", "manage");
+  };
+  const offeredLines = lines.filter((l) => canActAt("production", "manage", l.facilityId));
+  const groupDevices = facilityAccess.all && can("production", "manage");
+  const canManage = groupDevices || offeredLines.length > 0;
   const dateTime = useFormatDateTime();
   const [adding, setAdding] = useState(false);
   const lineName = (id: string | null) => lines.find((l) => l.id === id)?.name ?? null;
@@ -150,13 +162,15 @@ export function DevicesView({
                   </td>
                   {canManage && (
                     <td className="px-3 py-2 text-right">
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => void setStatus(d, d.status === "active" ? "retired" : "active")}
-                      >
-                        {d.status === "active" ? "Retire" : "Reinstate"}
-                      </Button>
+                      {canManageDevice(d) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => void setStatus(d, d.status === "active" ? "retired" : "active")}
+                        >
+                          {d.status === "active" ? "Retire" : "Reinstate"}
+                        </Button>
+                      )}
                     </td>
                   )}
                 </tr>
@@ -166,7 +180,13 @@ export function DevicesView({
         </Card>
       )}
       {adding && (
-        <AddDialog slug={slug} lines={lines} equipment={equipment} onClose={() => setAdding(false)} />
+        <AddDialog
+          slug={slug}
+          lines={offeredLines}
+          groupDevices={groupDevices}
+          equipment={equipment}
+          onClose={() => setAdding(false)}
+        />
       )}
     </div>
   );
@@ -175,18 +195,22 @@ export function DevicesView({
 function AddDialog({
   slug,
   lines,
+  groupDevices,
   equipment,
   onClose,
 }: {
   slug: string;
+  /** Lines the member manages devices on. */
   lines: { id: string; name: string }[];
+  /** Whether the member can register a device on no line (all facilities). */
+  groupDevices: boolean;
   equipment: { id: string; name: string }[];
   onClose: () => void;
 }) {
   const router = useRouter();
   const [kind, setKind] = useState<DeviceKind>("scale");
   const [unit, setUnit] = useState<DeviceUnit>("g");
-  const [lineId, setLineId] = useState(NONE);
+  const [lineId, setLineId] = useState(groupDevices ? NONE : (lines[0]?.id ?? NONE));
   const [assetId, setAssetId] = useState(NONE);
   const [pending, setPending] = useState(false);
   const measuring = measuringDeviceKinds.includes(kind);
@@ -223,7 +247,7 @@ function AddDialog({
     value: string,
     set: (v: string) => void,
     options: { id: string; name: string }[],
-    none: string,
+    none: string | null,
   ) => (
     <Field>
       <FieldLabel id={id}>{label}</FieldLabel>
@@ -233,7 +257,7 @@ function AddDialog({
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
-            <SelectItem value={NONE}>{none}</SelectItem>
+            {none !== null && <SelectItem value={NONE}>{none}</SelectItem>}
             {options.map((o) => (
               <SelectItem key={o.id} value={o.id}>
                 {o.name}
@@ -304,7 +328,7 @@ function AddDialog({
                 </Field>
               )}
             </div>
-            {select("dev-line", "Line", lineId, setLineId, lines, "No line")}
+            {select("dev-line", "Line", lineId, setLineId, lines, groupDevices ? "No line" : null)}
             {equipment.length > 0 &&
               select(
                 "dev-asset",

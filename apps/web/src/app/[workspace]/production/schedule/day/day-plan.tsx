@@ -48,13 +48,15 @@ export function DayPlanView({
 }: {
   slug: string;
   date: string;
-  lines: { id: string; name: string; active: boolean }[];
+  lines: { id: string; name: string; active: boolean; facilityId: string }[];
   plan: ProductionDayPlan | null;
 }) {
   const router = useRouter();
-  const canWrite = useWorkspace().can("production", "write");
+  const { canInFacility } = useWorkspace();
   const base = `/${slug}/production`;
   const lineId = plan?.line.id ?? "";
+  // Ordering a line's day is a write at the line's facility.
+  const canWrite = canInFacility("production", "write", lines.find((l) => l.id === lineId)?.facilityId ?? "");
   const go = (next: { line?: string; date?: string }) =>
     router.push(`${base}/schedule/day?line=${next.line ?? lineId}&date=${next.date ?? date}`);
   const current = plan?.steps.map((s) => s.batchId) ?? [];

@@ -18,6 +18,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { DowntimeDialog, VoidDialog, type VoidTarget } from "@/components/performance-dialogs";
 import type { ProductionDowntimeList, ProductionPerformance } from "@/lib/api";
+import { useCanActAt } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 const dayHead = (iso: string) =>
@@ -47,12 +48,17 @@ export function PerformanceView({
   today: string;
   from: string;
   lineId: string | null;
-  lines: { id: string; name: string; active: boolean }[];
+  lines: { id: string; name: string; active: boolean; facilityId: string }[];
   performance: ProductionPerformance;
   downtime: ProductionDowntimeList;
 }) {
   const router = useRouter();
-  const canWrite = useWorkspace().can("production", "write");
+  const { canInFacility } = useWorkspace();
+  const canActAt = useCanActAt();
+  // Downtime is recorded and voided at the line's facility.
+  const writableLines = lines.filter((l) => l.active && canActAt("production", "write", l.facilityId));
+  const canWriteAt = (line: string) =>
+    canInFacility("production", "write", lines.find((l) => l.id === line)?.facilityId ?? "");
   const base = `/${slug}/production`;
   const href = (f: string, l: string | null) => `${base}/performance?from=${f}${l ? `&line=${l}` : ""}`;
   const [recording, setRecording] = useState(false);
@@ -94,7 +100,7 @@ export function PerformanceView({
               </SelectGroup>
             </SelectContent>
           </Select>
-          {canWrite && lines.some((l) => l.active) && (
+          {writableLines.length > 0 && (
             <Button onClick={() => setRecording(true)}>
               <Plus data-icon="inline-start" /> Record downtime
             </Button>
@@ -308,7 +314,7 @@ export function PerformanceView({
                   </span>
                   <span className="flex items-center gap-2 text-xs text-muted-foreground">
                     {d.recordedByName}
-                    {canWrite && !d.voidedAt && (
+                    {canWriteAt(d.lineId) && !d.voidedAt && (
                       <Button
                         size="sm"
                         variant="ghost"
@@ -346,8 +352,8 @@ export function PerformanceView({
       {recording && (
         <DowntimeDialog
           slug={slug}
-          lines={lines.filter((l) => l.active)}
-          lineId={lines.some((l) => l.id === lineId && l.active) ? lineId! : undefined}
+          lines={writableLines}
+          lineId={writableLines.some((l) => l.id === lineId) ? lineId! : undefined}
           date={today >= from && today <= addDays(from, 6) ? today : from}
           onClose={() => setRecording(false)}
         />

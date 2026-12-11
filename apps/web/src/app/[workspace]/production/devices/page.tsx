@@ -27,7 +27,9 @@ export default async function DevicesPage({ params }: { params: Promise<{ worksp
         <DevicesView
           slug={slug}
           devices={devices}
-          lines={lines.filter((l) => l.active).map((l) => ({ id: l.id, name: l.name }))}
+          lines={lines
+            .filter((l) => l.active)
+            .map((l) => ({ id: l.id, name: l.name, facilityId: l.facilityId }))}
           equipment={equipment}
         />
       </div>

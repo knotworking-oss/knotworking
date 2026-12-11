@@ -73,6 +73,7 @@ import { RecipeVersionBadge } from "@/components/recipe-badges";
 import { ExpiryBadge, formatAmount, LotStatusBadge } from "@/components/stock-badges";
 import type { ProductionBatchDetail, ProductionLine, StockLocation } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useCanActAt } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { recipeTerms } from "@/lib/recipe-terms";
 import { useFormatDateTime } from "@/lib/workspace-time";
@@ -132,10 +133,15 @@ export function BatchDetail({
 }) {
   const dateTime = useFormatDateTime();
   const router = useRouter();
-  const { can } = useWorkspace();
+  const { can, canInFacility } = useWorkspace();
+  const canActAt = useCanActAt();
   const terms = recipeTerms(can("food_items"));
-  const canWrite = can("production", "write");
-  const canManage = can("production", "manage");
+  // At the batch's facility: a read-only cap there shows the batch without its actions.
+  const canWrite = canInFacility("production", "write", batch.facilityId);
+  const canManage = canInFacility("production", "manage", batch.facilityId);
+  // Lines and output locations the member can move the batch to, or post output at.
+  const writableLines = lines.filter((l) => canActAt("production", "write", l.facilityId));
+  const writableLocations = locations.filter((l) => canActAt("production", "write", l.facilityId));
   // Releasing a lot is the stock module's QA sign-off: `manage` on stock, a signed-in person.
   const canRelease = can("stock", "manage");
   const [action, setAction] = useState<Action | null>(null);
@@ -610,8 +616,8 @@ export function BatchDetail({
         <EditDialog
           slug={slug}
           batch={batch}
-          locations={locations}
-          lines={lines}
+          locations={writableLocations}
+          lines={writableLines}
           onClose={() => setAction(null)}
         />
       )}
@@ -645,7 +651,12 @@ export function BatchDetail({
         <ConsumeDialog slug={slug} batch={batch} onClose={() => setAction(null)} />
       )}
       {action?.kind === "output" && (
-        <OutputDialog slug={slug} batch={batch} locations={locations} onClose={() => setAction(null)} />
+        <OutputDialog
+          slug={slug}
+          batch={batch}
+          locations={writableLocations}
+          onClose={() => setAction(null)}
+        />
       )}
       {action?.kind === "complete" && (
         <ActionDialog

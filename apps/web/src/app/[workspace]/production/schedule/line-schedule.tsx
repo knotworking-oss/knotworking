@@ -9,7 +9,7 @@ import Link from "next/link";
 import { BatchStatusBadge } from "@/components/production-badges";
 import { formatAmount } from "@/components/stock-badges";
 import type { ProductionSchedule } from "@/lib/api";
-import { useWorkspace } from "@/lib/workspace-store";
+import { useWritableFacilities } from "@/lib/facilities";
 
 const dayHead = (iso: string) =>
   new Date(`${iso}T00:00:00Z`).toLocaleDateString("en-GB", {
@@ -34,7 +34,8 @@ export function LineSchedule({
   from: string;
   schedule: ProductionSchedule;
 }) {
-  const canManage = useWorkspace().can("production", "manage");
+  // Managing lines happens at a facility the member manages production at.
+  const canManage = useWritableFacilities("production", "manage").length > 0;
   const base = `/${slug}/production`;
   const overloaded = schedule.lines.reduce((t, l) => t + l.overloadedDays, 0);
   return (

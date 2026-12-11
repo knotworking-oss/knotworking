@@ -171,8 +171,8 @@ export default async function FacilitiesPage({
           {plan && (
             <>
               <p className="text-sm text-muted-foreground">
-                Open batches require an assigned line. A specified output location must belong to the same
-                facility.
+                Open batches at each facility: a batch is made at its line&apos;s facility, or (on no line)
+                where its output goes.
               </p>
               <ReportTable
                 columns={["Date", "Facility", "Line", "Batch", "Item", "Planned output", "Status"]}
@@ -181,7 +181,7 @@ export default async function FacilitiesPage({
                   values: [
                     row.plannedOn,
                     row.facility.name,
-                    row.lineName,
+                    row.lineName ?? "No line",
                     row.code,
                     `${row.itemCode} · ${row.itemName}`,
                     `${row.plannedQuantity} ${row.unit}`,

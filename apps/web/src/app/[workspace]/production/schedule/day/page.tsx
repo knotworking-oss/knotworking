@@ -28,7 +28,7 @@ export default async function DayPlanPage({
         <DayPlanView
           slug={slug}
           date={date}
-          lines={lines.map((l) => ({ id: l.id, name: l.name, active: l.active }))}
+          lines={lines.map((l) => ({ id: l.id, name: l.name, active: l.active, facilityId: l.facilityId }))}
           plan={plan}
         />
       </div>

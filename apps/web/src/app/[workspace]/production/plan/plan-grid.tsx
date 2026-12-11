@@ -33,6 +33,7 @@ import { GapBadge, PlanIssueBadge } from "@/components/production-badges";
 import { formatAmount } from "@/components/stock-badges";
 import type { PlanFromDemand } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { PLAN_RANGES, type PlanRange } from "./ranges";
 
@@ -72,7 +73,8 @@ export function PlanFromDemandGrid({
   const router = useRouter();
   const pathname = usePathname();
   const { can } = useWorkspace();
-  const canWrite = can("production", "write");
+  // Batches are planned at the member's default (or only) facility they can write at.
+  const canWrite = useWritableFacilities("production").length > 0;
   const canSeeRecipes = can("recipes", "read");
   /** Item id → the chosen recipe id, where the server could not pick one. */
   const [choices, setChoices] = useState<Record<string, string>>({});

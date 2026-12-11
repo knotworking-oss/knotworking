@@ -32,6 +32,7 @@ import { toast } from "sonner";
 import { formatAmount } from "@/components/stock-badges";
 import type { ProductionLine, RecipeRow } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useFacilityFilter, useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 type Editing =
@@ -50,7 +51,7 @@ const weekdaysText = (days: readonly number[]) =>
 /** Production → Lines: the lines, their hours per day, and the recipes each makes with its rate. */
 export function LinesManager({
   slug,
-  lines,
+  lines: allLines,
   recipes,
 }: {
   slug: string;
@@ -58,7 +59,13 @@ export function LinesManager({
   recipes: RecipeRow[];
 }) {
   const router = useRouter();
-  const canManage = useWorkspace().can("production", "manage");
+  const { canInFacility, facilities } = useWorkspace();
+  const { filter } = useFacilityFilter();
+  const lines = filter(allLines, (l) => l.facilityId);
+  // A line is set up by managers at its facility; a new one goes where the member manages.
+  const canCreate = useWritableFacilities("production", "manage").length > 0;
+  const canManageLine = (line: ProductionLine) => canInFacility("production", "manage", line.facilityId);
+  const facilityName = (id: string) => facilities.find((f) => f.id === id)?.name;
   const [editing, setEditing] = useState<Editing | null>(null);
   const api = browserApi().v1.workspaces[":slug"].production.lines;
 
@@ -86,7 +93,7 @@ export function LinesManager({
             </Link>
           </p>
         </div>
-        {canManage && (
+        {canCreate && (
           <Button onClick={() => setEditing({ kind: "line", line: null })}>
             <Plus data-icon="inline-start" /> New line
           </Button>
@@ -101,9 +108,12 @@ export function LinesManager({
               <span className="text-sm font-normal text-muted-foreground tabular-nums">
                 {line.hoursPerDay} h a day
               </span>
+              {facilities.length > 1 && facilityName(line.facilityId) && (
+                <Badge variant="secondary">{facilityName(line.facilityId)}</Badge>
+              )}
               {!line.active && <Badge variant="outline">Inactive</Badge>}
             </CardTitle>
-            {canManage && (
+            {canManageLine(line) && (
               <div className="flex gap-2">
                 <Button size="sm" variant="outline" onClick={() => setEditing({ kind: "line", line })}>
                   Edit
@@ -159,7 +169,7 @@ export function LinesManager({
                           · {r.crewSize} {r.crewSize === 1 ? "person" : "people"}
                         </span>
                       )}
-                      {canManage && (
+                      {canManageLine(line) && (
                         <Button
                           size="icon"
                           variant="ghost"
@@ -263,6 +273,11 @@ function LineDialog({
   const [changeover, setChangeover] = useState(String(line?.changeoverMinutes ?? 0));
   const [clean, setClean] = useState(String(line?.allergenCleanMinutes ?? 0));
   const [crew, setCrew] = useState(line?.crewAvailable == null ? "" : String(line.crewAvailable));
+  const { defaultFacilityId } = useWorkspace();
+  const sites = useWritableFacilities("production", "manage");
+  const [facilityId, setFacilityId] = useState(
+    sites.find((f) => f.id === defaultFacilityId)?.id ?? sites[0]?.id ?? "",
+  );
   const api = browserApi().v1.workspaces[":slug"].production.lines;
   return (
     <Shell
@@ -284,7 +299,10 @@ function LineDialog({
               },
             }),
           );
-        else await unwrap(api.$post({ param: { slug }, json }));
+        else
+          await unwrap(
+            api.$post({ param: { slug }, json: { ...json, ...(facilityId ? { facilityId } : {}) } }),
+          );
       }}
     >
       <Field>
@@ -297,6 +315,25 @@ function LineDialog({
           onChange={(e) => setName(e.target.value)}
         />
       </Field>
+      {!line && sites.length > 1 && (
+        <Field>
+          <FieldLabel id="line-facility-label">Facility</FieldLabel>
+          <Select value={facilityId} onValueChange={setFacilityId}>
+            <SelectTrigger aria-labelledby="line-facility-label" className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {sites.map((f) => (
+                  <SelectItem key={f.id} value={f.id}>
+                    {f.name}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+        </Field>
+      )}
       <Field>
         <FieldLabel htmlFor="line-hours">Hours a day</FieldLabel>
         <Input

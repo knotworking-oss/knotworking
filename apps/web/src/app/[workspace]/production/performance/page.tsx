@@ -45,7 +45,7 @@ export default async function PerformancePage({
           today={today}
           from={from}
           lineId={lineId ?? null}
-          lines={lines.map((l) => ({ id: l.id, name: l.name, active: l.active }))}
+          lines={lines.map((l) => ({ id: l.id, name: l.name, active: l.active, facilityId: l.facilityId }))}
           performance={performance}
           downtime={downtime}
         />

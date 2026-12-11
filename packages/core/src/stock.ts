@@ -286,6 +286,7 @@ const locationFields = {
 };
 
 export const stockLocationCreateSchema = z.object({
+  facilityId: z.uuid().optional(),
   id: z.uuid().optional(),
   name: locationFields.name,
   code: locationFields.code.optional(),
@@ -421,7 +422,15 @@ export type StocktakeInput = z.infer<typeof stocktakeSchema>;
 export const stockMovementReverseSchema = z.object({ reason: requiredText(500) });
 export type StockMovementReverseInput = z.infer<typeof stockMovementReverseSchema>;
 
+const facilityIdsQuery = z
+  .string()
+  .max(10000)
+  .transform((value) => value.split(","))
+  .pipe(z.array(z.uuid()))
+  .optional();
+
 export const stockLevelsQuerySchema = z.object({
+  facilityIds: facilityIdsQuery,
   q: z.string().trim().max(200).optional(),
   itemType: z.enum(itemTypes).optional(),
   locationId: z.uuid().optional(),
@@ -434,6 +443,7 @@ export const stockLevelsQuerySchema = z.object({
 export type StockLevelsQuery = z.infer<typeof stockLevelsQuerySchema>;
 
 export const stockLotListQuerySchema = z.object({
+  facilityIds: facilityIdsQuery,
   itemId: z.uuid().optional(),
   status: z.enum(lotStatuses).optional(),
   locationId: z.uuid().optional(),

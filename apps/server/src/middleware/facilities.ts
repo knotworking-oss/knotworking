@@ -100,6 +100,13 @@ export function filterChangesByFacility(
 ): SyncChange[] {
   const out: SyncChange[] = [];
   for (const { facilityId, ...change } of changes) {
+    // Legacy stock events predate location stamps. Only group viewers can replay them.
+    if (
+      !access.all &&
+      facilityId === null &&
+      (change.entity === "stock_location" || change.entity === "stock_movement")
+    )
+      continue;
     if (facilityId === null || access.all || access.ids.has(facilityId)) out.push(change);
   }
   return out;

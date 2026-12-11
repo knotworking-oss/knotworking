@@ -3,6 +3,9 @@ import { despatchReturns } from "@knotworking/db";
 import { assertNoIncidentHold } from "./incident-holds";
 import { executeLedgerCommand } from "./ledger-command";
 import {
+  facilityCap,
+  ALL_FACILITIES,
+  type FacilityAccess,
   addDays,
   classifyExpiry,
   type ExpiryType,
@@ -42,6 +45,8 @@ import {
   type ModuleId,
 } from "@knotworking/core";
 import {
+  facilities,
+  workspaceMembers,
   items,
   lockWorkspaceLog,
   lotReleaseExceptionRequests,
@@ -59,6 +64,7 @@ import {
   type Transaction,
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { ApiError, badRequest, notFound } from "../errors";
 import { workspaceTimeZone, workspaceToday } from "./time-zone";
 import { deliverNotifications, type NotificationRow } from "./notifications";
@@ -111,6 +117,7 @@ import {
   assertAvailable,
   insertMovements,
   lotBalances,
+  visibleLocationFilter,
   pageTotal,
 } from "./stock-ledger";
 export {
@@ -135,10 +142,16 @@ export {
 
 // ─── Locations ───────────────────────────────────────────────────────────────
 
-export async function listLocations(db: Database, workspaceId: string, query: StockLocationListQuery) {
+export async function listLocations(
+  db: Database,
+  workspaceId: string,
+  query: StockLocationListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(stockLocations.workspaceId, workspaceId),
     isNull(stockLocations.deletedAt),
+    facilityPredicate(access, stockLocations.facilityId),
   ];
   if (query.status !== "all") where.push(eq(stockLocations.status, query.status));
   const rows = await db
@@ -150,7 +163,13 @@ export async function listLocations(db: Database, workspaceId: string, query: St
   const counts = await db
     .select({ locationId: stockBalances.locationId, n: count() })
     .from(stockBalances)
-    .where(and(eq(stockBalances.workspaceId, workspaceId), sql`${stockBalances.quantity} <> 0`))
+    .where(
+      and(
+        eq(stockBalances.workspaceId, workspaceId),
+        visibleLocationFilter(db, workspaceId, access, stockBalances.locationId),
+        sql`${stockBalances.quantity} <> 0`,
+      ),
+    )
     .groupBy(stockBalances.locationId);
   const lotCount = new Map(counts.map((c) => [c.locationId, c.n]));
   return rows.map((row) => ({ ...serializeLocation(row), lotCount: lotCount.get(row.id) ?? 0 }));
@@ -176,13 +195,47 @@ export async function createLocation(
   workspaceId: string,
   actorId: string,
   input: StockLocationCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    let selected = input.facilityId;
+    if (!selected && !access.all) {
+      const [membership] = await tx
+        .select({ preferred: workspaceMembers.defaultFacilityId })
+        .from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, actorId)));
+      // Only facilities the member can write at: read-only ones can't hold a new location.
+      const active = (
+        await tx
+          .select({ id: facilities.id })
+          .from(facilities)
+          .where(
+            and(
+              eq(facilities.workspaceId, workspaceId),
+              eq(facilities.status, "active"),
+              facilityPredicate(access, facilities.id),
+            ),
+          )
+      ).filter((f) => facilityCap(access, f.id) === "full");
+      selected =
+        active.find((f) => f.id === membership?.preferred)?.id ??
+        (active.length === 1 ? active[0]!.id : undefined);
+      if (!selected) throw badRequest("Choose a facility for the stock location");
+    }
+    if (selected) {
+      assertFacilityAccess(access, selected, "write", "Facility");
+      const [target] = await tx
+        .select({ status: facilities.status })
+        .from(facilities)
+        .where(and(eq(facilities.workspaceId, workspaceId), eq(facilities.id, selected)));
+      if (!target) throw notFound("Facility");
+      if (target.status !== "active") throw badRequest("Choose an active facility");
+    }
     if (input.code) await assertLocationCodeFree(tx, workspaceId, input.code);
     const [row] = await tx
       .insert(stockLocations)
-      .values({ ...input, ...(input.id ? { id: input.id } : {}), workspaceId })
+      .values({ ...input, facilityId: selected, ...(input.id ? { id: input.id } : {}), workspaceId })
       .returning();
     await recordChanges(tx, workspaceId, actorId, [locationChange(row!)]);
     return serializeLocation(row!);
@@ -195,10 +248,12 @@ export async function updateLocation(
   actorId: string,
   id: string,
   patch: StockLocationUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findLocation(tx, workspaceId, id);
+    assertFacilityAccess(access, current.facilityId, "write", "Location");
     if (patch.code) await assertLocationCodeFree(tx, workspaceId, patch.code, id);
     if (patch.status === "archived" && current.status !== "archived") {
       const [held] = await tx
@@ -227,7 +282,7 @@ export async function listLotLocationBalances(
   db: Executor,
   workspaceId: string,
   lotIds: string[],
-  options: { locationId?: string; limit?: number } = {},
+  options: { locationId?: string; limit?: number; access?: FacilityAccess } = {},
 ) {
   if (!lotIds.length) return [];
   const query = db
@@ -247,6 +302,7 @@ export async function listLotLocationBalances(
       and(
         eq(stockBalances.workspaceId, workspaceId),
         inArray(stockBalances.lotId, lotIds),
+        options.access ? facilityPredicate(options.access, stockLocations.facilityId) : undefined,
         options.locationId ? eq(stockBalances.locationId, options.locationId) : undefined,
         sql`${stockBalances.quantity} <> 0`,
       ),
@@ -255,12 +311,18 @@ export async function listLotLocationBalances(
   return options.limit === undefined ? query : query.limit(options.limit);
 }
 
-async function balancesFor(db: Executor, workspaceId: string, lotIds: string[], locationId?: string) {
+async function balancesFor(
+  db: Executor,
+  workspaceId: string,
+  lotIds: string[],
+  locationId?: string,
+  access?: FacilityAccess,
+) {
   const byLot = new Map<
     string,
     { locationId: string; locationName: string; locationCode: string | null; quantity: number }[]
   >();
-  const rows = await listLotLocationBalances(db, workspaceId, lotIds, { locationId });
+  const rows = await listLotLocationBalances(db, workspaceId, lotIds, { locationId, access });
   for (const { lotId, total, ...rest } of rows) {
     const list = byLot.get(lotId) ?? [];
     list.push({ ...rest, quantity: num(total) });
@@ -275,9 +337,13 @@ export async function listStockLevels(
   workspaceId: string,
   query: StockLevelsQuery,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   // Balance per lot (at one location when filtered), non-zero only, from the stored balances.
-  const perLot = lotBalances(db, workspaceId, { locationId: query.locationId });
+  const perLot = lotBalances(db, workspaceId, {
+    locationId: query.locationId,
+    locationFilter: visibleLocationFilter(db, workspaceId, access, stockBalances.locationId),
+  });
   const lots = db
     .select({
       itemId: sql<string>`${stockLots.itemId}`.as("lot_item_id"),
@@ -376,7 +442,12 @@ export async function listStockLevels(
 }
 
 /** Lots in FEFO order (earliest expiry first, no expiry last, then received date), with balances. */
-export async function listLots(db: Database, workspaceId: string, query: StockLotListQuery) {
+export async function listLots(
+  db: Database,
+  workspaceId: string,
+  query: StockLotListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [eq(stockLots.workspaceId, workspaceId), isNull(stockLots.deletedAt)];
   if (query.itemId) where.push(eq(stockLots.itemId, query.itemId));
   if (query.status) where.push(eq(stockLots.status, query.status));
@@ -416,6 +487,7 @@ export async function listLots(db: Database, workspaceId: string, query: StockLo
     const holding = and(
       eq(stockBalances.workspaceId, workspaceId),
       sql`${stockBalances.quantity} <> 0`,
+      visibleLocationFilter(db, workspaceId, access, stockBalances.locationId),
       query.locationId ? eq(stockBalances.locationId, query.locationId) : undefined,
     );
     // Start from the lots that hold stock and sort them afterwards. Written as a plain semi-join the planner
@@ -487,6 +559,7 @@ export async function listLots(db: Database, workspaceId: string, query: StockLo
     workspaceId,
     rows.map((r) => r.lot.id),
     query.locationId,
+    access,
   );
   const day = await today(db, workspaceId);
   return {
@@ -546,8 +619,16 @@ function movementQuery(db: Executor) {
 }
 
 /** The ledger, newest first. */
-export async function listMovements(db: Database, workspaceId: string, query: StockMovementListQuery) {
-  const where: (SQL | undefined)[] = [eq(stockMovements.workspaceId, workspaceId)];
+export async function listMovements(
+  db: Database,
+  workspaceId: string,
+  query: StockMovementListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(stockMovements.workspaceId, workspaceId),
+    visibleLocationFilter(db, workspaceId, access, stockMovements.locationId),
+  ];
   if (query.itemId) where.push(eq(stockMovements.itemId, query.itemId));
   if (query.lotId) where.push(eq(stockMovements.lotId, query.lotId));
   if (query.type) where.push(eq(stockMovements.type, query.type));
@@ -575,7 +656,12 @@ export async function listMovements(db: Database, workspaceId: string, query: St
 }
 
 /** The traceability view of one lot: the lot, its item and supplier, balances, and every movement. */
-export async function getLot(db: Executor, workspaceId: string, id: string) {
+export async function getLot(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const { lot, item } = await findLot(db, workspaceId, id);
   const [supplier] = lot.supplierId
     ? await db
@@ -591,9 +677,15 @@ export async function getLot(db: Executor, workspaceId: string, id: string) {
   const [statusChanger] = lot.statusChangedBy
     ? await db.select({ name: users.name }).from(users).where(eq(users.id, lot.statusChangedBy))
     : [];
-  const balances = (await balancesFor(db, workspaceId, [lot.id])).get(lot.id) ?? [];
+  const balances = (await balancesFor(db, workspaceId, [lot.id], undefined, access)).get(lot.id) ?? [];
   const movements = await movementQuery(db)
-    .where(and(eq(stockMovements.lotId, lot.id), eq(stockMovements.workspaceId, workspaceId)))
+    .where(
+      and(
+        eq(stockMovements.lotId, lot.id),
+        eq(stockMovements.workspaceId, workspaceId),
+        facilityPredicate(access, stockLocations.facilityId),
+      ),
+    )
     .orderBy(asc(stockMovements.occurredAt), asc(stockMovements.id));
   const reversed = new Set(movements.map((m) => m.movement.reversesMovementId).filter(Boolean));
   const [origin] = await db
@@ -817,7 +909,7 @@ export async function receiveStock(
   workspaceId: string,
   actorId: string,
   input: StockReceiptInput,
-  options: { canManage: boolean; foodItems?: boolean },
+  options: { canManage: boolean; foodItems?: boolean; access?: FacilityAccess },
 ) {
   return executeLedgerCommand(
     db,
@@ -864,8 +956,14 @@ export async function receiveStock(
         },
       ]);
       await recordChanges(tx, workspaceId, actorId, [lotChange(lot), movementChange(movement!)]);
-      return getLot(tx, workspaceId, lot.id);
+      return getLot(tx, workspaceId, lot.id, options.access);
     },
+    options.access && !options.access.all
+      ? async (tx) => {
+          const location = await findLocation(tx, workspaceId, input.locationId);
+          assertFacilityAccess(options.access!, location.facilityId, "write", "Location");
+        }
+      : undefined,
   );
 }
 
@@ -877,12 +975,17 @@ export async function transferStock(
   workspaceId: string,
   actorId: string,
   input: StockTransferInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const { lot, item } = await findLot(tx, workspaceId, input.lotId);
     const from = await findLocation(tx, workspaceId, input.fromLocationId);
-    const to = await findActiveLocation(tx, workspaceId, input.toLocationId);
+    assertFacilityAccess(access, from.facilityId, "write", "Location");
+    const to = await findLocation(tx, workspaceId, input.toLocationId);
+    assertFacilityAccess(access, to.facilityId, "write", "Location");
+    if (to.status !== "active")
+      throw new ApiError(409, "location_archived", `${to.name} is archived; choose another location`);
     if (from.id === to.id) throw badRequest("Choose a different location to move the stock to");
     const quantity = toBase(input.quantity, input.unit, item);
     await assertAvailable(tx, lot.id, from, item, quantity);
@@ -910,11 +1013,18 @@ export async function transferStock(
 }
 
 /** Stock thrown away. The route makes sure a signed-in person posts it. */
-export async function wasteStock(db: Database, workspaceId: string, actorId: string, input: StockWasteInput) {
+export async function wasteStock(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  input: StockWasteInput,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const { lot, item } = await findLot(tx, workspaceId, input.lotId);
     const location = await findLocation(tx, workspaceId, input.locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
     const quantity = toBase(input.quantity, input.unit, item);
     await assertAvailable(tx, lot.id, location, item, quantity);
     const [row] = await insertMovements(tx, workspaceId, [
@@ -940,11 +1050,13 @@ export async function adjustStock(
   workspaceId: string,
   actorId: string,
   input: StockAdjustmentInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const { lot, item } = await findLot(tx, workspaceId, input.lotId);
     const location = await findLocation(tx, workspaceId, input.locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
     const magnitude = toBase(Math.abs(input.quantity), input.unit, item);
     const quantity = input.quantity < 0 ? -magnitude : magnitude;
     if (quantity < 0) await assertAvailable(tx, lot.id, location, item, magnitude);
@@ -1059,6 +1171,7 @@ export async function postStocktake(
   workspaceId: string,
   actorId: string,
   input: StocktakeInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -1071,6 +1184,7 @@ export async function postStocktake(
     for (const count of input.counts) {
       const { lot, item } = await findLot(tx, workspaceId, count.lotId);
       const location = await findLocation(tx, workspaceId, count.locationId);
+      assertFacilityAccess(access, location.facilityId, "write", "Location");
       const key = `${lot.id}:${location.id}`;
       if (countedLocations.has(key)) throw badRequest("A lot is counted twice at the same location");
       countedLocations.add(key);
@@ -1122,6 +1236,7 @@ export async function reverseMovement(
   actorId: string,
   id: string,
   reason: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -1130,6 +1245,19 @@ export async function reverseMovement(
       .from(stockMovements)
       .where(and(eq(stockMovements.id, id), eq(stockMovements.workspaceId, workspaceId)));
     if (!target) throw notFound("Movement");
+    if (!access.all) {
+      const affected = await tx
+        .selectDistinct({ facilityId: stockLocations.facilityId })
+        .from(stockMovements)
+        .innerJoin(stockLocations, eq(stockLocations.id, stockMovements.locationId))
+        .where(
+          and(
+            eq(stockMovements.workspaceId, workspaceId),
+            target.transferId ? eq(stockMovements.transferId, target.transferId) : eq(stockMovements.id, id),
+          ),
+        );
+      for (const location of affected) assertFacilityAccess(access, location.facilityId, "write", "Movement");
+    }
     const [retail] = ["waste", "pos_sale", "stocktake"].includes(target.type)
       ? await tx
           .select({ id: retailRecords.id })
@@ -1244,6 +1372,7 @@ export async function pickCandidates(
   db: Executor,
   workspaceId: string,
   itemIds: string[],
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<StockPickCandidate[]> {
   if (itemIds.length === 0) return [];
   const rows = await db
@@ -1259,6 +1388,7 @@ export async function pickCandidates(
     .where(
       and(
         eq(stockBalances.workspaceId, workspaceId),
+        facilityPredicate(access, stockLocations.facilityId),
         inArray(stockBalances.itemId, [...new Set(itemIds)]),
         sql`${stockBalances.quantity} > 0`,
         isNull(stockLots.deletedAt),
@@ -1279,10 +1409,16 @@ export async function pickCandidates(
 }
 
 /** Suggests which lots to use for `quantity` of an item, first expired first out. Reserves nothing. */
-export async function suggestPick(db: Database, workspaceId: string, itemId: string, query: StockPickQuery) {
+export async function suggestPick(
+  db: Database,
+  workspaceId: string,
+  itemId: string,
+  query: StockPickQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const item = await findItem(db, workspaceId, itemId);
   const required = toBase(query.quantity, query.unit, item);
-  const candidates = await pickCandidates(db, workspaceId, [item.id]);
+  const candidates = await pickCandidates(db, workspaceId, [item.id], access);
   const result = pickFefo(candidates, required, await today(db, workspaceId));
   return {
     item: itemSummary(item),

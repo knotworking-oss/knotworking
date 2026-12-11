@@ -1,5 +1,8 @@
 import { ledgerInput } from "../middleware/ledger-command";
 import {
+  type FacilityAccess,
+  facilityAccessFromSnapshot,
+  canSeeFacility,
   hasModuleLevel,
   lotReleaseExceptionApproveSchema,
   lotReleaseExceptionRejectSchema,
@@ -58,6 +61,15 @@ import {
 } from "../services/lot-release-exceptions";
 import { validate } from "../validate";
 
+/** A report selection can only narrow the request's readable facilities. */
+function selectedForReport(access: FacilityAccess, ids?: string[]) {
+  if (!ids) return access;
+  return facilityAccessFromSnapshot(
+    false,
+    ids.filter((id) => canSeeFacility(access, id)).map((id) => ({ id, cap: "read" })),
+  );
+}
+
 const idParam = z.object({ id: z.uuid() });
 const exceptionParam = z.object({ id: z.uuid(), requestId: z.uuid() });
 const itemIdParam = z.object({ itemId: z.uuid() });
@@ -76,10 +88,21 @@ const itemIdParam = z.object({ itemId: z.uuid() });
 export const stockRoutes = new Hono<WorkspaceEnv>()
   // ── Locations ──
   .get("/stock/locations", validate("query", stockLocationListQuerySchema), async (c) =>
-    c.json({ locations: await listLocations(c.var.db, c.var.workspace.id, c.req.valid("query")) }),
+    c.json({
+      locations: await listLocations(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities),
+    }),
   )
   .post("/stock/locations", validate("json", stockLocationCreateSchema), async (c) =>
-    c.json(await createLocation(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await createLocation(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   .patch(
     "/stock/locations/:id",
@@ -93,22 +116,38 @@ export const stockRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
 
   // ── Reading ──
   .get("/stock/levels", validate("query", stockLevelsQuerySchema), async (c) =>
-    c.json(await listStockLevels(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await listStockLevels(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        undefined,
+        selectedForReport(c.var.facilities, c.req.valid("query").facilityIds),
+      ),
+    ),
   )
   .get("/stock/lots", validate("query", stockLotListQuerySchema), async (c) =>
-    c.json(await listLots(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await listLots(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        selectedForReport(c.var.facilities, c.req.valid("query").facilityIds),
+      ),
+    ),
   )
   .get("/stock/lots/:id", validate("param", idParam), async (c) =>
-    c.json(await getLot(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await getLot(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .get("/stock/movements", validate("query", stockMovementListQuerySchema), async (c) =>
-    c.json(await listMovements(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listMovements(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   // A read-only FEFO suggestion: it reserves nothing.
   .get(
@@ -117,7 +156,13 @@ export const stockRoutes = new Hono<WorkspaceEnv>()
     validate("query", stockPickQuerySchema),
     async (c) =>
       c.json(
-        await suggestPick(c.var.db, c.var.workspace.id, c.req.valid("param").itemId, c.req.valid("query")),
+        await suggestPick(
+          c.var.db,
+          c.var.workspace.id,
+          c.req.valid("param").itemId,
+          c.req.valid("query"),
+          c.var.facilities,
+        ),
       ),
   )
 
@@ -126,18 +171,25 @@ export const stockRoutes = new Hono<WorkspaceEnv>()
     c.json(
       await receiveStock(c.var.db, c.var.workspace.id, c.var.user.id, ledgerInput(c, c.req.valid("json")), {
         canManage: hasModuleLevel(c.var.workspace.modules.stock, "manage"),
+        access: c.var.facilities,
         foodItems: c.var.activeModules.includes("food_items"),
       }),
       201,
     ),
   )
   .post("/stock/transfers", validate("json", stockTransferSchema), async (c) =>
-    c.json(await transferStock(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await transferStock(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+      201,
+    ),
   )
 
   // ── A signed-in person (waste, adjustments and stocktakes: or a token where allowed, `personOrToken`) ──
   .post("/stock/waste", personOrToken("stock.waste"), validate("json", stockWasteSchema), async (c) =>
-    c.json(await wasteStock(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await wasteStock(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+      201,
+    ),
   )
   .post(
     "/stock/adjustments",
@@ -145,7 +197,10 @@ export const stockRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("stock", "manage"),
     validate("json", stockAdjustmentSchema),
     async (c) =>
-      c.json(await adjustStock(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+      c.json(
+        await adjustStock(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+        201,
+      ),
   )
   // QA uses installation modules for evidence. Workspace access only controls what the viewer sees.
   .post(
@@ -286,7 +341,16 @@ export const stockRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("stock", "manage"),
     validate("json", stocktakeSchema),
     async (c) =>
-      c.json(await postStocktake(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+      c.json(
+        await postStocktake(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("json"),
+          c.var.facilities,
+        ),
+        201,
+      ),
   )
   .post(
     "/stock/movements/:id/reverse",
@@ -302,6 +366,7 @@ export const stockRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json").reason,
+          c.var.facilities,
         ),
         201,
       ),

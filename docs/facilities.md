@@ -29,7 +29,7 @@ Open **Facilities** from the workspace menu, then **Manage facilities** (owners 
 
 The same page sets the **primary facility** (where single-site data lives; migration `0163_facility_foundation` created one coded `MAIN` for every workspace, and new workspaces get one) and the **facility noun**: what the workspace calls a facility in the UI, from a fixed list (Facility, Site, Outlet, Store, Branch, Kitchen, Factory). Code, the API and MCP always say `facility`.
 
-**Assignments.** Each stock location and production line can be assigned to one facility (it needs `manage` on Stock or Production). Choose **Unassigned** to clear it. Existing locations and lines start unassigned; the assignment lists show what's left.
+**Assignments.** Every stock location belongs to one facility. Settings → Facilities → Assignments lists locations assigned to the primary facility during the upgrade of a multi-facility workspace. Confirm the assignment or choose another active facility. Moving a location moves its balances and history together. Production lines can still be unassigned. Editing either requires the module’s `manage` level.
 
 ## Who sees which facility
 
@@ -74,9 +74,9 @@ Phase 1 stores the zone but nothing reads it yet: every module still decides "to
 
 ## Read the reports
 
-- **Stock on hand** sums live ledger balances by facility and item in the item's base unit. All lot statuses contribute. Unassigned locations are excluded, and a reassignment changes which facility shows the existing balance. This is a current balance report.
+- **Stock on hand** sums live ledger balances by facility and item in the item's base unit. All lot statuses contribute. A reassignment changes which facility shows the existing balance. This is a current balance report.
 - **Production plan** lists planned and in-progress batches over an inclusive date range of up to 90 days. The default range is today through the next 13 days in the workspace's time zone. A plan must have an assigned line. If an output location is set, it must resolve to the same facility. The view summarizes planned output and does not calculate material availability, capacity, readiness or reservation coverage.
-- **All facilities** puts the facilities the caller can see together, with the facility on every row. The module's read permission still applies. Unresolved assignments are left out, so totals can differ from workspace-wide Stock or Production.
+- **All facilities** puts the facilities the caller can see together, with the facility on every row. The module's read permission still applies. Production plans with unresolved assignments are left out.
 
 ## For module authors
 
@@ -90,7 +90,7 @@ Every module declares the facility scope of each sync entity in `facilityScope` 
 | `never`            | Workspace-wide master data                                                           |
 | `label`            | A facility for filtering only; never restricts and never stamps sync changes (teams) |
 
-No module declares scoped entities yet; each phase of the plan scopes its modules. Until then, a module's records keep workspace-wide visibility for anyone who can read the module, including transfers between locations and production that uses stock elsewhere.
+Stock locations are required anchors. Balances and movements follow the location. A lot is shared and may hold stock at several facilities. Its balance, movement history and pick suggestions are filtered to visible locations. Posting a transfer needs write access at both ends. Stock movements in BI can be grouped by facility. Modules still awaiting their phase, including Production, Purchasing and Despatch, continue to operate workspace-wide.
 
 ## API
 
@@ -103,7 +103,7 @@ All routes are under `/v1/workspaces/:slug`.
 | `POST /facilities`, `PATCH /facilities/:id`                         | Create or update a facility (admins): `name`, `code`, `kind`, `region`, `address`, `phone`, `timeZone`, and `status` on update. The primary can't be archived                                                                                                      |
 | `PATCH /facilities/settings`                                        | Set `primaryFacilityId` or `facilityNoun` (admins)                                                                                                                                                                                                                 |
 | `GET /facilities/assignments`                                       | Live stock locations and production lines with their assignment (admins)                                                                                                                                                                                           |
-| `PUT /facilities/assignments/stock/:id`, `PUT …/production/:id`     | Set or clear `facilityId`                                                                                                                                                                                                                                          |
+| `PUT /facilities/assignments/stock/:id`, `PUT …/production/:id`     | Set the stock facility, or set or clear the production line facility                                                                                                                                                                                               |
 | `GET /facilities/:scope/stock`, `GET /facilities/:scope/production` | A report for one visible facility id, or `all`. Each takes `offset` and returns `nextOffset`; production also takes `from` and `to`                                                                                                                                |
 | `GET /members/facility-access`                                      | Every member's scope, default facility and facility rows (admins)                                                                                                                                                                                                  |
 | `GET /members/:userId/facility-access`, `PUT …`                     | Read or replace one member's access: `{ scope: "all" \| "selected", facilities: [{ facilityId, cap }], defaultFacilityId? }` (admins). Owners and admins answer 409 `always_all_facilities`                                                                        |
@@ -117,3 +117,5 @@ MCP offers `list_facilities` and `get_facility`, lists the visible facilities in
 ## Migrations
 
 `0143_facilities` created the register and assignments. `0163_facility_foundation` added the facility details, the primary facility, members' facility scope and the sync stamp (`sync_changes.facility_id`), and replaced the old report grants with members' facility scope. Phase 1 part B adds no migration: the team label column came with `0163`.
+
+`0164_stock_location_facilities` carries existing assignments onto locations and defaults the rest to the workspace primary. The migration leaves movements and balances in place. The previous assignment table stays mirrored for the transition release.

@@ -26,9 +26,11 @@ export async function executeLedgerCommand<T>(
   input: { commandId?: string },
   payload: unknown,
   execute: (tx: Transaction) => Promise<T>,
+  authorize?: (tx: Transaction) => Promise<void>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    await authorize?.(tx);
     if (!input.commandId) return execute(tx); // legacy clients
     const payloadHash = createHash("sha256").update(canonical(payload)).digest("hex");
     const [previous] = await tx

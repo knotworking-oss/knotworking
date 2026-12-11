@@ -50,6 +50,9 @@ export async function cachedBiResult(
 ): Promise<BiQueryResult> {
   const key = [
     workspace.id,
+    workspace.facilities && !workspace.facilities.all
+      ? [...workspace.facilities.ids].sort().join(",")
+      : "all",
     await syncPosition(db, workspace.id),
     workspace.today,
     workspace.timeZone,

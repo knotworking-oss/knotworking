@@ -114,6 +114,7 @@ async function biWorkspace(c: Context<WorkspaceEnv>): Promise<BiWorkspace> {
   const settings = await getWorkspaceSettings(c.var.db, c.var.workspace.id);
   return {
     id: c.var.workspace.id,
+    facilities: c.var.facilities,
     timeZone: c.var.workspace.timeZone,
     currency: c.var.workspace.currency,
     financialYearStartMonth: settings.financialYearStartMonth,

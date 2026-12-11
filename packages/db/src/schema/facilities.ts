@@ -2,8 +2,8 @@ import type { FacilityCap, FacilityKind, FacilityStatus } from "@knotworking/cor
 import { index, integer, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, workspaceRef } from "./helpers";
-import { productionLines } from "./production";
 import { stockLocations } from "./stock";
+import { productionLines } from "./production";
 
 /**
  * The workspace's places: factories, outlets, warehouses, kitchens, offices (docs/facilities.md,
@@ -35,7 +35,10 @@ export const facilities = pgTable(
     revision: integer("revision").notNull().default(1),
     ...timestamps(),
   },
-  (t) => [uniqueIndex("facilities_workspace_code_key").on(t.workspaceId, t.code)],
+  (t) => [
+    uniqueIndex("facilities_workspace_code_key").on(t.workspaceId, t.code),
+    uniqueIndex("facilities_workspace_id_key").on(t.workspaceId, t.id),
+  ],
 );
 
 /**
@@ -63,6 +66,7 @@ export const memberFacilityAccess = pgTable(
   ],
 );
 
+/** Compatibility mirror for installations upgrading from 0163. */
 export const facilityStockLocations = pgTable(
   "facility_stock_locations",
   {

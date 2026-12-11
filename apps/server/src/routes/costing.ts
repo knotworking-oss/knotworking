@@ -79,10 +79,26 @@ export const costingRoutes = new Hono<WorkspaceEnv>()
 
   // ── Stock valuation, waste and adjustments, accounting export ──
   .get("/costing/valuation", validate("query", costingValuationQuerySchema), async (c) =>
-    c.json(await getStockValuation(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c))),
+    c.json(
+      await getStockValuation(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        todayIn(c),
+        c.var.facilities,
+      ),
+    ),
   )
   .get("/costing/adjustments", validate("query", costingAdjustmentsQuerySchema), async (c) =>
-    c.json(await getAdjustmentCosts(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c))),
+    c.json(
+      await getAdjustmentCosts(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        todayIn(c),
+        c.var.facilities,
+      ),
+    ),
   )
   .get("/costing/export.csv", validate("query", costingExportQuerySchema), async (c) => {
     const file = await costingExport(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c));

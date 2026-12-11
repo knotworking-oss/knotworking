@@ -8,7 +8,8 @@ import {
 } from "@knotworking/core";
 import {
   facilityProductionLines,
-  facilityStockLocations,
+  lockWorkspaceLog,
+  recordChanges,
   productionLines,
   stockLocations,
   workspaceMembers,
@@ -134,26 +135,41 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
       const { db, workspace } = c.var;
       const { id } = c.req.valid("param");
       const { facilityId } = c.req.valid("json");
-      if (facilityId) await findFacility(c, facilityId);
-      const [location] = await db
-        .select({ id: stockLocations.id })
-        .from(stockLocations)
-        .where(
-          and(
-            eq(stockLocations.id, id),
-            eq(stockLocations.workspaceId, workspace.id),
-            isNull(stockLocations.deletedAt),
-          ),
-        );
-      if (!location) throw notFound("Stock location");
-      if (facilityId) {
-        await db
-          .insert(facilityStockLocations)
-          .values({ locationId: id, facilityId })
-          .onConflictDoUpdate({ target: facilityStockLocations.locationId, set: { facilityId } });
-      } else {
-        await db.delete(facilityStockLocations).where(eq(facilityStockLocations.locationId, id));
-      }
+      if (!facilityId) throw badRequest("Choose a facility for the stock location");
+      await db.transaction(async (tx) => {
+        await lockWorkspaceLog(tx, workspace.id);
+        const facility = await getVisibleFacility(tx, workspace.id, c.var.facilities, facilityId);
+        if (facility.status !== "active") throw badRequest("Choose an active facility");
+        const [location] = await tx
+          .select()
+          .from(stockLocations)
+          .where(
+            and(
+              eq(stockLocations.workspaceId, workspace.id),
+              eq(stockLocations.id, id),
+              isNull(stockLocations.deletedAt),
+            ),
+          );
+        if (!location) throw notFound("Stock location");
+        await tx
+          .update(stockLocations)
+          .set({ facilityId, facilityDefaulted: false })
+          .where(eq(stockLocations.id, id));
+        if (location.facilityId !== facilityId) {
+          await recordChanges(
+            tx,
+            workspace.id,
+            c.var.user.id,
+            [location.facilityId, facilityId].map((site) => ({
+              entity: "facility_scope",
+              entityId: site,
+              action: "upsert",
+              facilityId: site,
+              data: { reason: "reassigned" },
+            })),
+          );
+        }
+      });
       return c.json({ id, facilityId });
     },
   )

@@ -15,6 +15,7 @@ import type {
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import {
+  foreignKey,
   boolean,
   date,
   index,
@@ -30,6 +31,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
+import { facilities } from "./facilities";
 import { items, suppliers } from "./items";
 
 /** Where stock is kept: a store room, a chiller, a freezer, a production line. */
@@ -38,6 +40,11 @@ export const stockLocations = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    // A BEFORE INSERT trigger resolves an omitted facility to the workspace primary.
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     name: text("name").notNull(),
     /** Short reference (e.g. "CH1"); unique among live locations when set. */
     code: text("code"),
@@ -46,6 +53,12 @@ export const stockLocations = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "stock_locations_workspace_facility_fk",
+    }),
+    index("stock_locations_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("stock_locations_workspace_id_key").on(t.workspaceId, t.id),
     index("stock_locations_workspace_idx").on(t.workspaceId, t.name),
     uniqueIndex("stock_locations_workspace_code_key")

@@ -1,6 +1,12 @@
 "use client";
 
-import { itemTypeLabels, itemTypes, type ItemType, type StockAmount } from "@knotworking/core";
+import {
+  formatFacilityParam,
+  itemTypeLabels,
+  itemTypes,
+  type ItemType,
+  type StockAmount,
+} from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
 import { Input } from "@knotworking/ui/components/input";
@@ -29,10 +35,13 @@ import { toast } from "sonner";
 import { ExpiryBadge, formatAmount, LotStatusBadge } from "@/components/stock-badges";
 import type { Item, StockLevel, StockLocation, StockLot, Supplier } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useFacilitySelection } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { ReceiveDialog } from "./receive-dialog";
 
 interface Filters {
+  facility?: string | undefined;
+  facilityIds?: string | undefined;
   q?: string | undefined;
   type?: ItemType | undefined;
   location?: string | undefined;
@@ -64,7 +73,21 @@ export function StockLevels({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { can, canInFacility, facilities } = useWorkspace();
+  const { selection, offered } = useFacilitySelection();
+  const selected = formatFacilityParam(selection, offered);
+  // This page aggregates on the server; carry a persisted selection into its URL.
+  useEffect(() => {
+    if (!filters.facility && selected !== "all") {
+      const params = new URLSearchParams(window.location.search);
+      params.set("facility", selected);
+      router.replace(`${pathname}?${params}`);
+    }
+  }, [filters.facility, selected, pathname, router]);
+  const activeFacilities = new Set(facilities.filter((f) => f.status === "active").map((f) => f.id));
+  const writable = locations.filter(
+    (l) => activeFacilities.has(l.facilityId) && canInFacility("stock", "write", l.facilityId),
+  );
   const canWrite = can("stock", "write");
   const [query, setQuery] = useState(filters.q ?? "");
   const [receiving, setReceiving] = useState(false);
@@ -79,6 +102,7 @@ export function StockLevels({
   function applyFilters(next: Partial<Filters>) {
     const merged = { ...filters, ...next };
     const params = new URLSearchParams();
+    if (merged.facility) params.set("facility", merged.facility);
     if (merged.q) params.set("q", merged.q);
     if (merged.type) params.set("type", merged.type);
     if (merged.location) params.set("location", merged.location);
@@ -101,6 +125,7 @@ export function StockLevels({
           param: { slug },
           query: {
             itemId,
+            ...(filters.facilityIds ? { facilityIds: filters.facilityIds } : {}),
             limit: "200",
             ...(filters.location ? { locationId: filters.location } : {}),
             ...(filters.expiring ? { expiringWithinDays: filters.expiring } : {}),
@@ -138,7 +163,7 @@ export function StockLevels({
             </Link>
           </Button>
           {canWrite && (
-            <Button onClick={() => setReceiving(true)} disabled={locations.length === 0}>
+            <Button onClick={() => setReceiving(true)} disabled={writable.length === 0}>
               <PackagePlus data-icon="inline-start" /> Receive stock
             </Button>
           )}
@@ -322,7 +347,7 @@ export function StockLevels({
           slug={slug}
           items={items}
           suppliers={suppliers}
-          locations={locations}
+          locations={writable}
           canManage={can("stock", "manage")}
           onClose={() => setReceiving(false)}
         />

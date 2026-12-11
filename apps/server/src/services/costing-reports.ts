@@ -1,4 +1,6 @@
 import {
+  type FacilityAccess,
+  ALL_FACILITIES,
   adjustmentCosts,
   adjustmentCostTypes,
   adjustmentsCsv,
@@ -35,7 +37,7 @@ import {
   endOfDayInZone,
   startOfDayInZone,
 } from "@knotworking/core";
-import { lotBalances } from "./stock-ledger";
+import { lotBalances, visibleLocationFilter } from "./stock-ledger";
 import {
   costingPeriodCloses,
   items,
@@ -43,6 +45,7 @@ import {
   productionBatches,
   recordChanges,
   stockLots,
+  stockBalances,
   stockMovements,
   users,
   workspaces,
@@ -79,6 +82,7 @@ async function adjustmentMovements(
   to: string,
   timeZone: string,
   itemId?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const rows = await db
     .select({
@@ -96,6 +100,7 @@ async function adjustmentMovements(
         gte(stockMovements.occurredAt, startOfDayInZone(from, timeZone)),
         lt(stockMovements.occurredAt, endOfDayInZone(to, timeZone)),
         itemId ? eq(stockMovements.itemId, itemId) : undefined,
+        visibleLocationFilter(db, workspaceId, access, stockMovements.locationId),
       ),
     );
   const loaded = await loadGraph(db, workspaceId, [], [...new Set(rows.map((r) => r.lotId))]);
@@ -139,6 +144,7 @@ export async function getAdjustmentCosts(
   workspaceId: string,
   query: CostingAdjustmentsQuery,
   today: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const range = costingReportRange({ period: "month", from: query.from, to: query.to }, today);
   if (range.error) throw badRequest(range.error);
@@ -150,6 +156,7 @@ export async function getAdjustmentCosts(
     range.to,
     timeZone,
     query.itemId,
+    access,
   );
   const itemMap = await unitsFor(
     db,
@@ -647,8 +654,12 @@ export async function getStockValuation(
   workspaceId: string,
   query: CostingValuationQuery,
   today: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const perLot = lotBalances(db, workspaceId, { positiveOnly: true });
+  const perLot = lotBalances(db, workspaceId, {
+    positiveOnly: true,
+    locationFilter: visibleLocationFilter(db, workspaceId, access, stockBalances.locationId),
+  });
   const where: (SQL | undefined)[] = [
     eq(stockLots.workspaceId, workspaceId),
     isNull(stockLots.deletedAt),

@@ -502,6 +502,12 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["food_items"],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: {
+      stock_location: "required",
+      stock_movement: "derived:stock_location",
+      stock_lot: "never",
+      lot_release_rule: "never",
+    },
     syncEntities: ["stock_location", "stock_lot", "stock_movement", "lot_release_rule"],
   },
   waste: {

@@ -239,6 +239,13 @@ const stockMovements: BiDataset = {
   joins: {
     item: itemJoin,
     location: { table: "stock_locations", from: "location_id", kind: "lookup", module: "stock" },
+    facility: {
+      table: "facilities",
+      fromJoin: "location",
+      from: "facility_id",
+      kind: "lookup",
+      module: "stock",
+    },
     lot: { table: "stock_lots", from: "lot_id", kind: "lookup", module: "stock" },
   },
   dimensions: [
@@ -251,6 +258,14 @@ const stockMovements: BiDataset = {
       label: "Location",
       type: "reference",
       join: "location",
+      column: "id",
+      labelColumn: "name",
+    },
+    {
+      id: "facility",
+      label: "Facility",
+      type: "reference",
+      join: "facility",
       column: "id",
       labelColumn: "name",
     },
@@ -1012,7 +1027,7 @@ export const biDatasets: readonly BiDataset[] = [
 ];
 
 /** The catalogue version: bumped whenever a dataset's meaning changes (board packs record it). */
-export const BI_CATALOGUE_VERSION = 5;
+export const BI_CATALOGUE_VERSION = 6;
 
 const byId = new Map(biDatasets.map((d) => [d.id, d]));
 export const biDataset = (id: string): BiDataset | undefined => byId.get(id);

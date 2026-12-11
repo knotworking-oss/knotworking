@@ -24,8 +24,7 @@ import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
  * Every entity a module declares `required`, `optional` or `derived` (core `facilityScope`), and
  * every scoped platform entity, needs a fixture here: the suite fails otherwise. A fixture names
  * every surface, either with a check or with the reason it doesn't apply, so a phase can't skip
- * one by leaving it out. In Phase 1 no module declares scoped entities, so the suite runs against
- * the platform's `facility` entity and the generic surfaces.
+ * one by leaving it out.
  */
 
 type Viewer = "restricted" | "token" | "everyone";
@@ -53,6 +52,66 @@ interface LeakFixture {
 }
 
 const FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
+  stock_location: {
+    create: async (h, facilityId) => {
+      const res = await h.req("owner", "POST", "/stock/locations", { name: "Store", facilityId });
+      expect(res.status).toBe(201);
+      return (await res.json()).id;
+    },
+    list: "/stock/locations",
+    get: "n/a: locations are read via the list",
+    write: (id) => ({ method: "PATCH", path: `/stock/locations/${id}`, json: { name: "Changed" } }),
+    bootstrap: "n/a: stock is fetched on demand",
+    search: "n/a: stock locations are not indexed for search",
+    exports: "n/a: locations have no export",
+    bi: async (h, ids) => {
+      const spec = {
+        dataset: "stock_movements",
+        measures: ["movement_count"],
+        groupBy: [{ dim: "location" }],
+      };
+      for (const viewer of ["everyone", "restricted", "token"] as const) {
+        const res = await h.req(viewer, "GET", `/bi/query?spec=${encodeURIComponent(JSON.stringify(spec))}`);
+        expect(res.status).toBe(200);
+        const result = JSON.stringify(await res.json());
+        expect(result).toContain(ids.a);
+        expect(result.includes(ids.b)).toBe(viewer === "everyone");
+      }
+    },
+    mcp: "n/a: list_stock_locations uses the token list route exercised above",
+  },
+  stock_movement: {
+    create: async (h, facilityId) => {
+      const loc = (await (await h.req("owner", "GET", "/stock/locations")).json()).locations.find(
+        (l: { facilityId: string }) => l.facilityId === facilityId,
+      );
+      const item = await h.req("owner", "POST", "/items", {
+        code: facilityId.slice(-12),
+        name: "Ingredient",
+        type: "ingredient",
+        unit: "kg",
+      });
+      const receipt = await h.req("owner", "POST", "/stock/receipts", {
+        locationId: loc.id,
+        itemId: (await item.json()).id,
+        quantity: 1,
+        unit: "kg",
+        receivedOn: "2026-01-01",
+      });
+      expect(receipt.status).toBe(201);
+      return (await receipt.json()).movements[0].id;
+    },
+    list: "/stock/movements",
+    get: "n/a: movements are read via the ledger",
+    write: "n/a: movements are append-only",
+    bootstrap: "n/a: stock is fetched on demand",
+    search: "n/a: movements are not indexed for search",
+    exports: async (h) => {
+      expect((await h.req("restricted", "GET", "/costing/export.csv")).status).toBe(403);
+    },
+    bi: "n/a: stock location fixture checks the grouped movement dataset",
+    mcp: "n/a: movement listing goes through the token ledger route exercised above",
+  },
   facility: {
     // The facility itself is the record: "at B" is B.
     create: async (_h, facilityId) => facilityId,
@@ -120,6 +179,11 @@ describe("facility leak suite", () => {
     everyoneCookie = (await signIn(ctx, "priya@knotworking.dev")).cookie;
     const boot = await okJson(h.req("owner", "GET", "/bootstrap"));
     restrictedId = boot.users.find((u: { email: string }) => u.email === "marcus@knotworking.dev").id;
+    for (const email of ["marcus@knotworking.dev", "priya@knotworking.dev"]) {
+      const id = boot.users.find((u: { email: string }) => u.email === email).id;
+      for (const module of ["items", "stock", "bi"])
+        await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "write" }));
+    }
     a = (await okJson(h.req("owner", "POST", "/facilities", { code: "A", name: "Facility A" }), 201)).id;
     b = (await okJson(h.req("owner", "POST", "/facilities", { code: "B", name: "Facility B" }), 201)).id;
     await okJson(
@@ -151,13 +215,12 @@ describe("facility leak suite", () => {
     // It bites: a module declaring a scoped entity without a fixture fails here.
     expect(
       missingFixtures(
-        entitiesNeedingFixtures([{ module: "stock", entity: "stock_location", cls: "required" }]),
+        entitiesNeedingFixtures([{ module: "production", entity: "production_batch", cls: "required" }]),
       ),
-    ).toEqual(["stock_location"]);
+    ).toEqual(["production_batch"]);
   });
 
-  it("runs against every fixture (in Phase 1: the platform's facilities, no module entities)", () => {
-    expect(facilityScopedEntities()).toEqual([]);
+  it("runs against every registered facility fixture", () => {
     expect([...records.keys()]).toEqual(entitiesNeedingFixtures());
   });
 

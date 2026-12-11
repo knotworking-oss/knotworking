@@ -87,7 +87,13 @@ const runs: Record<string, MetricRun> = {
   },
   // Costing → Valuation: `GET /costing/valuation`, its `totals.value`.
   async stock_value(db, ws) {
-    const valuation = await getStockValuation(db, ws.id, costingValuationQuerySchema.parse({}), ws.today);
+    const valuation = await getStockValuation(
+      db,
+      ws.id,
+      costingValuationQuerySchema.parse({}),
+      ws.today,
+      ws.facilities,
+    );
     return valuation.totals.value;
   },
   // Training matrix: `GET /training/matrix`, current (and expiring) over every required cell.

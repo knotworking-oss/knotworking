@@ -19,6 +19,26 @@ export type RouteFacilityScope = "scoped" | "unscoped" | "all_facilities";
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "*";
 
 export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope][] = [
+  ["GET", /^\/(stock\/retail-counts|waste|pos-import)$/, "scoped"],
+  ["POST", /^\/(stock\/retail-counts|waste|pos-import)\/(preview|apply|[^/]+\/reverse)$/, "scoped"],
+  ["GET", /^\/stock\/(locations|levels|lots|movements)$/, "scoped"],
+  ["GET", /^\/stock\/(lots\/[^/]+|items\/[^/]+\/pick)$/, "scoped"],
+  ["PATCH", /^\/stock\/locations\/[^/]+$/, "scoped"],
+  ["POST", /^\/stock\/(locations|receipts|transfers|adjustments|stocktakes|waste)$/, "scoped"],
+  ["*", /^\/stock\/release-rules(?:\/[^/]+)?$/, "unscoped"],
+  [
+    "*",
+    /^\/stock\/lots\/[^/]+\/(status|release-check|releases|release-exceptions(?:\/[^/]+\/(?:approve|reject))?)$/,
+    "all_facilities",
+  ],
+  ["POST", /^\/stock\/movements\/[^/]+\/reverse$/, "scoped"],
+  [
+    "GET",
+    /^\/(production\/lots\/[^/]+\/trace|despatch\/lots\/[^/]+\/impact(?:\.csv)?|specifications\/[^/]+\/impact|costing\/export\.csv)$/,
+    "all_facilities",
+  ],
+  ["*", /^\/quality\/(recall-impact|recall-tests)(?:\/|$)/, "all_facilities"],
+  ["GET", /^\/bi\/(snapshots|packs)\/[^/]+$/, "all_facilities"],
   // One rule per route, never a wildcard: a new facility route stays unclassified (and fails
   // `route-classification.test.ts`) until someone decides how it treats facility scope.
   // The register: each member sees the facilities in their scope, with their cap.

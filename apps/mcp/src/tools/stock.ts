@@ -300,7 +300,7 @@ export function registerStockTools({ define, slugOf, workspaceParam }: ToolConte
       resource: { name: "stock_lots", op: "get" },
       title: "Get stock lot (traceability)",
       description:
-        "One lot by id or lot code: its item, supplier and the supplier's lot code (one step back), QA status with who changed it, balances per location, and every movement in the ledger in order (goods-in, transfers, waste, adjustments, stocktakes, reversals) with who posted it. Use it to trace a lot.",
+        "One lot by id or lot code: its item, supplier and the supplier's lot code (one step back), QA status with who changed it, balances at visible locations, and movements at those locations in ledger order (goods-in, transfers, waste, adjustments, stocktakes, reversals) with who posted it. Use it to trace a lot.",
       annotations: READ,
       input: {
         workspace: workspaceParam,

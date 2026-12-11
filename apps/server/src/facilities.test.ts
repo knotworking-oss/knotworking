@@ -138,7 +138,7 @@ describe("facility reports", () => {
 
     north = (await ok(req("POST", root, { code: "north", name: "North" }), 201)).id;
     south = (await ok(req("POST", root, { code: "south", name: "South" }), 201)).id;
-    expect((await ok(req("GET", stock("all")))).rows).toEqual([]);
+    expect((await ok(req("GET", stock("all")))).rows[0].onHand).toBe("14000.0000");
     expect((await ok(req("GET", plan("all")))).rows).toEqual([]);
     for (const site of [north, south]) {
       expect((await ok(req("GET", `${root}/${site}`))).status).toBe("active");
@@ -155,9 +155,10 @@ describe("facility reports", () => {
     await ctx?.handle.close();
   });
 
-  it("groups balances by facility and item, excludes unassigned stock and keeps legacy operations usable", async () => {
+  it("groups balances by facility and item, includes defaulted stock and keeps legacy operations usable", async () => {
     const result = await ok(req("GET", stock("all")));
     expect(result.rows).toEqual([
+      expect.objectContaining({ facility: expect.objectContaining({ code: "MAIN" }), onHand: "8000.0000" }),
       expect.objectContaining({
         facility: expect.objectContaining({ id: north }),
         itemId,
@@ -172,7 +173,9 @@ describe("facility reports", () => {
       }),
     ]);
     const { locations: configured } = await ok(req("GET", `${root}/assignments`));
-    expect(configured.find((r: { id: string }) => r.id === locations[2]).facilityId).toBeNull();
+    expect(configured.find((r: { id: string }) => r.id === locations[2]).facilityId).toBe(
+      result.rows[0].facility.id,
+    );
     expect((await req("GET", "/stock/levels", undefined, member)).status).toBe(200);
   });
 
@@ -190,7 +193,7 @@ describe("facility reports", () => {
     const everything = await ok(req("GET", root, undefined, member));
     expect(everything.facilities).toHaveLength(3);
     expect(everything.allFacilities).toBe(true);
-    expect((await ok(req("GET", stock("all"), undefined, member))).rows).toHaveLength(2);
+    expect((await ok(req("GET", stock("all"), undefined, member))).rows).toHaveLength(3);
     await ok(restrict([]));
     expect((await ok(req("GET", root, undefined, member))).facilities).toEqual([]);
     expect((await req("GET", stock(north), undefined, member)).status).toBe(404);
@@ -214,7 +217,7 @@ describe("facility reports", () => {
     expect((await req("GET", stock(north), undefined, member)).status).toBe(404);
   });
 
-  it("rejects cross-workspace or unauthorized configuration and never publishes facility data to sync or agents", async () => {
+  it("rejects cross-workspace or unauthorized configuration and limits the register and assignments to their authorized callers", async () => {
     expect((await assign("stock", locations[0]!, foreignSite)).status).toBe(404);
     expect((await assign("stock", foreignLocation, north)).status).toBe(404);
     expect((await assign("production", line, south, member)).status).toBe(403);
@@ -252,17 +255,141 @@ describe("facility reports", () => {
       ).toBe(403);
     }
 
-    // Facilities are in the sync log now (stamped with themselves), assignments still aren't.
+    // Register changes and reassignment notifications are distinct sync entities.
     const sync = await ok(req("GET", "/sync?after=0"));
     expect(
       sync.changes
         .filter((c: { entity: string }) => c.entity === "facility")
         .map((c: { entityId: string }) => c.entityId),
     ).toEqual(expect.arrayContaining([north, south]));
-    expect(JSON.stringify(sync)).not.toContain(`"facilityId"`);
   });
 
-  it("reflects a workspace transfer and then excludes a cleared assignment", async () => {
+  it("checks both ends of a transfer and filters balances for a lot shared by two outlets", async () => {
+    await ok(access("stock", "manage"));
+    await ok(restrict([north]));
+    const transfer = {
+      lotId: northLot,
+      fromLocationId: locations[0],
+      toLocationId: locations[1],
+      quantity: 0.5,
+      unit: "kg",
+    };
+    expect((await req("POST", "/stock/transfers", transfer, member)).status).toBe(404);
+    const hidden = await ok(req("GET", `/stock/levels?facilityIds=${south}`, undefined, member));
+    expect(hidden.levels).toEqual([]);
+    const selectedLots = await ok(req("GET", `/stock/lots?facilityIds=${north}`));
+    expect(
+      selectedLots.lots.every((l: { balances: { locationId: string }[] }) =>
+        l.balances.every((b) => b.locationId === locations[0] || b.locationId === locations[3]),
+      ),
+    ).toBe(true);
+    const count = (locationId: string) =>
+      req(
+        "POST",
+        "/stock/stocktakes",
+        { counts: [{ locationId, lotId: northLot, countedQuantity: 2, unit: "kg" }] },
+        member,
+      );
+    await ok(count(locations[0]!), 201);
+    expect((await count(locations[1]!)).status).toBe(404);
+    await ok(
+      req("PUT", `/members/${memberId}/facility-access`, {
+        scope: "selected",
+        facilities: [{ facilityId: north }, { facilityId: south, cap: "read" }],
+      }),
+    );
+    expect((await req("POST", "/stock/transfers", transfer, member)).status).toBe(403);
+    await ok(restrict([north, south]));
+    await ok(req("POST", "/stock/transfers", transfer, member), 201);
+    await ok(restrict([north]));
+    const lot = await ok(req("GET", `/stock/lots/${northLot}`, undefined, member));
+    expect(lot.balances.map((r: { locationId: string }) => r.locationId)).toEqual([locations[0]]);
+    expect(JSON.stringify(lot.movements)).not.toContain(locations[1]!);
+    await ok(
+      req("POST", "/stock/transfers", {
+        ...transfer,
+        fromLocationId: locations[1],
+        toLocationId: locations[0],
+      }),
+      201,
+    );
+  });
+
+  it("rechecks facility access before replaying a saved receipt", async () => {
+    await ok(restrict([south]));
+    const command = {
+      commandId: newId(),
+      locationId: locations[1],
+      itemId,
+      quantity: 1,
+      unit: "kg",
+      receivedOn: day,
+      lotCode: "REPLAY",
+    };
+    const receipt = await ok(req("POST", "/stock/receipts", command, member), 201);
+    await ok(restrict([north]));
+    expect((await req("POST", "/stock/receipts", command, member)).status).toBe(404);
+    await ok(restrict([south]));
+    expect((await ok(req("POST", "/stock/receipts", command, member), 201)).id).toBe(receipt.id);
+    await ok(
+      req(
+        "POST",
+        `/stock/movements/${receipt.movements[0].id}/reverse`,
+        { reason: "Remove test receipt" },
+        member,
+      ),
+      201,
+    );
+  });
+  it("creates a member's location at the one facility they can write at", async () => {
+    await ok(
+      req("PUT", `/members/${memberId}/facility-access`, {
+        scope: "selected",
+        facilities: [{ facilityId: north, cap: "read" }, { facilityId: south }],
+      }),
+    );
+    const created = await ok(req("POST", "/stock/locations", { name: "Member store" }, member), 201);
+    expect(created.facilityId).toBe(south);
+    await ok(req("PATCH", `/stock/locations/${created.id}`, { status: "archived" }));
+    await ok(restrict([north]));
+  });
+
+  it("leaves another facility's waste out of a restricted member's adjustment costs", async () => {
+    // Costing reads need its source modules too.
+    const costing = ["recipes", "production", "purchasing", "costing"];
+    for (const module of costing) await ok(access(module, "read"));
+    await ok(restrict([north]));
+    // Waste is posted now, inside the default window (this month).
+    const path = `/costing/adjustments?itemId=${itemId}`;
+    const before = await ok(req("GET", path, undefined, member));
+    const ownerBefore = await ok(req("GET", path));
+    const receipt = await ok(
+      req("POST", "/stock/receipts", {
+        locationId: locations[1],
+        itemId,
+        quantity: 3,
+        unit: "kg",
+        receivedOn: day,
+        lotCode: "SOUTH-WASTE",
+      }),
+      201,
+    );
+    await ok(
+      req("POST", "/stock/waste", {
+        lotId: receipt.id,
+        locationId: locations[1],
+        quantity: 3,
+        unit: "kg",
+        reason: "Dropped", // all of it, so later balance totals are unchanged
+      }),
+      201,
+    );
+    expect(await ok(req("GET", path))).not.toEqual(ownerBefore);
+    expect(await ok(req("GET", path, undefined, member))).toEqual(before);
+    for (const module of costing) await ok(access(module, null));
+  });
+
+  it("reflects a workspace transfer and then moves the remaining balance with the location", async () => {
     await ok(
       req("POST", "/stock/transfers", {
         lotId: northLot,
@@ -275,7 +402,8 @@ describe("facility reports", () => {
     );
     expect((await ok(req("GET", stock(north)))).rows[0].onHand).toBe("2000.0000");
     expect((await ok(req("GET", stock(south)))).rows[0].onHand).toBe("4000.0000");
-    await ok(assign("stock", locations[0]!, null));
+    expect((await assign("stock", locations[0]!, null)).status).toBe(400);
+    await ok(assign("stock", locations[0]!, south));
     expect((await ok(req("GET", stock(north)))).rows[0].onHand).toBe("1000.0000");
     expect((await ok(req("GET", plan(north)))).rows).toEqual([]);
   });

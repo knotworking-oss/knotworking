@@ -13,6 +13,7 @@ import { LotRecipients } from "@/components/lot-recipients";
 import { LotTrace } from "@/components/lot-trace";
 import { LotReservations } from "@/components/lot-reservations";
 import {
+  getFacilities,
   canReadModule,
   getLotReleaseCheck,
   getLotReleaseExceptions,
@@ -34,18 +35,23 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 export default async function LotPage({ params }: Props) {
   const { workspace: slug, id } = await params;
+  const { allFacilities } = await getFacilities(slug);
   const [lot, { locations }, trace, reservations, recipients, releaseCheck, { releases }, { requests }] =
     await Promise.all([
       getStockLot(slug, id),
       getStockLocations(slug),
       // Production's trace of this lot, when the viewer can read the production module.
-      canReadModule(slug, "production").then((can) => (can ? getLotTrace(slug, id) : null)),
+      canReadModule(slug, "production").then((can) => (can && allFacilities ? getLotTrace(slug, id) : null)),
       // What batches have reserved of it (production module).
-      canReadModule(slug, "production").then((can) => (can ? getLotReservations(slug, id) : null)),
-      canReadModule(slug, "despatch").then((can) => (can ? getLotRecipients(slug, id) : null)),
-      getLotReleaseCheck(slug, id),
-      getLotReleases(slug, id),
-      getLotReleaseExceptions(slug, id),
+      canReadModule(slug, "production").then((can) =>
+        can && allFacilities ? getLotReservations(slug, id) : null,
+      ),
+      canReadModule(slug, "despatch").then((can) =>
+        can && allFacilities ? getLotRecipients(slug, id) : null,
+      ),
+      allFacilities ? getLotReleaseCheck(slug, id) : null,
+      allFacilities ? getLotReleases(slug, id) : { releases: [] },
+      allFacilities ? getLotReleaseExceptions(slug, id) : { requests: [] },
     ]);
   return (
     <>

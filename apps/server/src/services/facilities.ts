@@ -9,8 +9,8 @@ import {
 } from "@knotworking/core";
 import {
   facilities,
+  lockWorkspaceLog,
   facilityProductionLines,
-  facilityStockLocations,
   items,
   productionBatches,
   productionLines,
@@ -129,6 +129,7 @@ export async function updateFacility(
 ): Promise<FacilityRow> {
   try {
     return await db.transaction(async (tx) => {
+      await lockWorkspaceLog(tx, workspaceId);
       const [current] = await tx
         .select({ status: facilities.status, primary: workspaces.primaryFacilityId })
         .from(facilities)
@@ -178,6 +179,7 @@ export async function updateFacilitySettings(
   input: FacilitySettingsUpdateInput,
 ) {
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     if (input.primaryFacilityId) {
       const [facility] = await tx
         .select({ status: facilities.status })
@@ -215,13 +217,13 @@ export const facilityFields = { id: facilities.id, code: facilities.code, name: 
 
 export function facilityLocations(db: Database, workspaceId: string) {
   return db
-    .select({ id: stockLocations.id, name: stockLocations.name, facilityId: facilities.id })
+    .select({
+      id: stockLocations.id,
+      name: stockLocations.name,
+      facilityId: stockLocations.facilityId,
+      defaulted: stockLocations.facilityDefaulted,
+    })
     .from(stockLocations)
-    .leftJoin(facilityStockLocations, eq(facilityStockLocations.locationId, stockLocations.id))
-    .leftJoin(
-      facilities,
-      and(eq(facilities.id, facilityStockLocations.facilityId), eq(facilities.workspaceId, workspaceId)),
-    )
     .where(and(eq(stockLocations.workspaceId, workspaceId), isNull(stockLocations.deletedAt)))
     .orderBy(stockLocations.name, stockLocations.id);
 }
@@ -248,31 +250,21 @@ export async function facilityStockReport(
   facilityId: string | undefined,
   offset: number,
 ) {
-  const rows = await db
+  // Sum balances per facility and item before joining names: grouping the joined rows made the
+  // all-facilities page scan every balance's join (388 ms against 25 ms at 500k rows).
+  const totals = db
     .select({
-      facility: facilityFields,
-      itemId: items.id,
-      itemCode: items.code,
-      itemName: items.name,
-      unit: items.unit,
-      onHand: sql<string>`sum(${stockBalances.quantity})::text`,
+      facilityId: stockLocations.facilityId,
+      itemId: stockBalances.itemId,
+      onHand: sql<string>`sum(${stockBalances.quantity})::text`.as("on_hand"),
     })
-    .from(facilities)
-    .innerJoin(facilityStockLocations, eq(facilityStockLocations.facilityId, facilities.id))
+    .from(stockBalances)
     .innerJoin(
       stockLocations,
       and(
-        eq(stockLocations.id, facilityStockLocations.locationId),
+        eq(stockLocations.id, stockBalances.locationId),
         eq(stockLocations.workspaceId, workspaceId),
         isNull(stockLocations.deletedAt),
-      ),
-    )
-    .innerJoin(
-      stockBalances,
-      and(
-        eq(stockBalances.locationId, stockLocations.id),
-        eq(stockBalances.workspaceId, workspaceId),
-        ne(stockBalances.quantity, 0),
       ),
     )
     .innerJoin(
@@ -284,12 +276,32 @@ export async function facilityStockReport(
         isNull(stockLots.deletedAt),
       ),
     )
+    .where(
+      and(
+        eq(stockBalances.workspaceId, workspaceId),
+        ne(stockBalances.quantity, 0),
+        facilityId ? eq(stockLocations.facilityId, facilityId) : undefined,
+        facilityPredicate(access, stockLocations.facilityId),
+      ),
+    )
+    .groupBy(stockLocations.facilityId, stockBalances.itemId)
+    .as("totals");
+  const rows = await db
+    .select({
+      facility: facilityFields,
+      itemId: items.id,
+      itemCode: items.code,
+      itemName: items.name,
+      unit: items.unit,
+      onHand: totals.onHand,
+    })
+    .from(totals)
+    .innerJoin(facilities, eq(facilities.id, totals.facilityId))
     .innerJoin(
       items,
-      and(eq(items.id, stockLots.itemId), eq(items.workspaceId, workspaceId), isNull(items.deletedAt)),
+      and(eq(items.id, totals.itemId), eq(items.workspaceId, workspaceId), isNull(items.deletedAt)),
     )
     .where(facilityScope(workspaceId, access, facilityId))
-    .groupBy(facilities.id, items.id)
     .orderBy(facilities.code, items.code, items.id)
     .limit(facilityPageSize + 1)
     .offset(offset);
@@ -311,7 +323,6 @@ export async function facilityProductionReport(
   offset: number,
 ) {
   const outputLocation = alias(stockLocations, "facility_plan_output_location");
-  const outputAssignment = alias(facilityStockLocations, "facility_plan_output_assignment");
   const rows = await db
     .select({
       facility: facilityFields,
@@ -359,14 +370,13 @@ export async function facilityProductionReport(
         isNull(outputLocation.deletedAt),
       ),
     )
-    .leftJoin(outputAssignment, eq(outputAssignment.locationId, outputLocation.id))
     .where(
       and(
         facilityScope(workspaceId, access, facilityId),
         gte(productionBatches.plannedOn, from),
         lte(productionBatches.plannedOn, to),
         inArray(productionBatches.status, ["planned", "in_progress"]),
-        or(isNull(productionBatches.outputLocationId), eq(outputAssignment.facilityId, facilities.id)),
+        or(isNull(productionBatches.outputLocationId), eq(outputLocation.facilityId, facilities.id)),
       ),
     )
     .orderBy(productionBatches.plannedOn, facilities.code, productionBatches.batchCode, productionBatches.id)

@@ -1,8 +1,9 @@
-import { itemTypes, type ItemType } from "@knotworking/core";
+import { parseFacilityParam, itemTypes, type ItemType } from "@knotworking/core";
 import type { Metadata } from "next";
 import { ModuleDashboardsLink } from "@/components/module-dashboards-link";
 import { PageHeader } from "@/components/page-header";
 import {
+  getFacilities,
   canReadModule,
   getAvailability,
   getItems,
@@ -21,11 +22,26 @@ export default async function StockPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ q?: string; type?: string; location?: string; expiring?: string }>;
+  searchParams: Promise<{
+    q?: string;
+    type?: string;
+    location?: string;
+    expiring?: string;
+    facility?: string;
+  }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
-  const locations = (await getStockLocations(slug)).locations;
+  const [register, stores] = await Promise.all([getFacilities(slug), getStockLocations(slug)]);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const locations =
+    selected === "all" ? stores.locations : stores.locations.filter((l) => selected.includes(l.facilityId));
   const filters = {
+    facility: search.facility,
+    facilityIds: selected === "all" ? undefined : selected.join(","),
     q: search.q?.trim() || undefined,
     type: itemTypes.find((t) => t === search.type) as ItemType | undefined,
     location: locations.find((l) => l.id === search.location)?.id,
@@ -33,6 +49,7 @@ export default async function StockPage({
   };
   const [page, { items }, { suppliers }] = await Promise.all([
     getStockLevels(slug, {
+      ...(filters.facilityIds ? { facilityIds: filters.facilityIds } : {}),
       ...(filters.q ? { q: filters.q } : {}),
       ...(filters.type ? { itemType: filters.type } : {}),
       ...(filters.location ? { locationId: filters.location } : {}),
@@ -43,7 +60,10 @@ export default async function StockPage({
   ]);
   // Reserved and free stock come from the production module: only for people who can read it.
   const availability =
-    page.levels.length > 0 && (await canReadModule(slug, "production"))
+    selected === "all" &&
+    register.allFacilities &&
+    page.levels.length > 0 &&
+    (await canReadModule(slug, "production"))
       ? Object.fromEntries(
           (
             await getAvailability(

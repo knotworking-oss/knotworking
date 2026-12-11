@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  type FacilityAccess,
   CsvSyntaxError,
   itemBaseUnit,
   netOfReservations,
@@ -22,6 +23,7 @@ import {
   retailRecords,
   retailSaleKeys,
   stockMovements,
+  stockLocations,
   users,
   type Database,
   type Executor,
@@ -29,8 +31,10 @@ import {
 } from "@knotworking/db";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { ApiError, badRequest, notFound } from "../errors";
 import {
+  findLocation,
   balanceAt,
   findActiveLocation,
   findItem,
@@ -43,7 +47,7 @@ import {
 import { reservedByLot, reservedByLotLocation } from "./reservations-core";
 import { workspaceToday } from "./time-zone";
 
-type Scope = { id: string; currency: string; stockEnabled: boolean };
+type Scope = { id: string; currency: string; stockEnabled: boolean; access?: FacilityAccess };
 type Item = typeof items.$inferSelect;
 type Sale = {
   row: number;
@@ -285,6 +289,13 @@ async function planSales(
   }
 }
 
+async function checkRetailLocation(db: Executor, scope: Scope, id?: string | null) {
+  if (!scope.access || scope.access.all) return;
+  if (!id) throw badRequest("Choose a stock location for this facility");
+  const location = await findLocation(db, scope.id, id);
+  assertFacilityAccess(scope.access, location.facilityId, "write", "Location");
+}
+
 async function plan(db: Executor, scope: Scope, input: RetailInput) {
   const review: RetailReview = {
     currency: scope.currency,
@@ -336,6 +347,7 @@ async function plan(db: Executor, scope: Scope, input: RetailInput) {
 export async function previewRetail(db: Database, scope: Scope, input: RetailInput) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, scope.id);
+    await checkRetailLocation(tx, scope, input.locationId);
     const preview = await plan(tx, scope, input);
     return { ...preview, review: hash([input, preview]), totals: retailItemTotals(preview.lines) };
   });
@@ -346,6 +358,11 @@ const recordFilter = ({ scope, kind }: Context, id?: string) =>
     eq(retailRecords.workspaceId, scope.id),
     eq(retailRecords.kind, kind),
     id ? eq(retailRecords.id, id) : undefined,
+    scope.access && !scope.access.all
+      ? sql`(${retailRecords.review}->>'locationId')::uuid in (
+      select id from ${stockLocations} where ${stockLocations.workspaceId} = ${scope.id}
+      and ${facilityPredicate(scope.access, stockLocations.facilityId)})`
+      : undefined,
   );
 
 type RecordRow = typeof retailRecords.$inferSelect;
@@ -400,12 +417,14 @@ export async function applyRetail(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, scope.id);
+    await checkRetailLocation(tx, scope, input.locationId);
     const requestHash = hash([input, reviewed]);
     const [existing] = await tx
       .select()
       .from(retailRecords)
       .where(and(eq(retailRecords.workspaceId, scope.id), eq(retailRecords.id, id)));
     if (existing) {
+      await checkRetailLocation(tx, scope, existing.review.locationId);
       if (existing.requestHash !== requestHash)
         throw new ApiError(
           409,
@@ -532,6 +551,7 @@ export async function reverseRetail(
     await lockWorkspaceLog(tx, scope.id);
     const [record] = await tx.select().from(retailRecords).where(recordFilter(context, id));
     if (!record) throw notFound("Retail record");
+    await checkRetailLocation(tx, scope, record.review.locationId);
     if (record.movementIds.length) assertStockManage();
     if (record.reversedAt) {
       if (record.reversalReason !== reason)

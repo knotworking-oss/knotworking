@@ -84,7 +84,7 @@ export function LotDetail({
   lot: StockLotDetail;
   locations: StockLocation[];
   /** What a release would be checked against, and the releases made so far. */
-  releaseCheck: LotReleaseCheck;
+  releaseCheck: LotReleaseCheck | null;
   releases: LotRelease[];
   /** Release exception requests: one manager asks, another approves. */
   exceptionRequests: LotReleaseExceptionRequest[];
@@ -132,9 +132,11 @@ export function LotDetail({
               <Button variant="outline" onClick={() => setAction({ kind: "adjust" })}>
                 <SlidersHorizontal data-icon="inline-start" /> Adjust
               </Button>
-              <Button variant="outline" onClick={() => setAction({ kind: "status" })}>
-                <ShieldCheck data-icon="inline-start" /> Change status
-              </Button>
+              {releaseCheck && (
+                <Button variant="outline" onClick={() => setAction({ kind: "status" })}>
+                  <ShieldCheck data-icon="inline-start" /> Change status
+                </Button>
+              )}
             </>
           )}
         </div>
@@ -251,19 +253,21 @@ export function LotDetail({
         </Card>
       </section>
 
-      <ReleaseSection
-        slug={slug}
-        lot={lot}
-        check={releaseCheck}
-        releases={releases}
-        requests={exceptionRequests}
-        canManage={canManage}
-        onReject={(request) => setAction({ kind: "reject-exception", request })}
-      />
+      {releaseCheck && (
+        <ReleaseSection
+          slug={slug}
+          lot={lot}
+          check={releaseCheck}
+          releases={releases}
+          requests={exceptionRequests}
+          canManage={canManage}
+          onReject={(request) => setAction({ kind: "reject-exception", request })}
+        />
+      )}
 
       {children}
 
-      {action?.kind === "status" && (
+      {releaseCheck && action?.kind === "status" && (
         <StatusDialog
           slug={slug}
           lot={lot}

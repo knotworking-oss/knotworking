@@ -1,4 +1,6 @@
 import {
+  type FacilityAccess,
+  ALL_FACILITIES,
   adjustmentCosts,
   adjustmentCostTypes,
   adjustmentsCsv,
@@ -35,7 +37,7 @@ import {
   endOfDayInZone,
   startOfDayInZone,
 } from "@knotworking/core";
-import { lotBalances } from "./stock-ledger";
+import { lotBalances, visibleLocationFilter } from "./stock-ledger";
 import {
   costingPeriodCloses,
   items,
@@ -43,6 +45,7 @@ import {
   productionBatches,
   recordChanges,
   stockLots,
+  stockBalances,
   stockMovements,
   users,
   workspaces,
@@ -647,8 +650,12 @@ export async function getStockValuation(
   workspaceId: string,
   query: CostingValuationQuery,
   today: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const perLot = lotBalances(db, workspaceId, { positiveOnly: true });
+  const perLot = lotBalances(db, workspaceId, {
+    positiveOnly: true,
+    locationFilter: visibleLocationFilter(db, workspaceId, access, stockBalances.locationId),
+  });
   const where: (SQL | undefined)[] = [
     eq(stockLots.workspaceId, workspaceId),
     isNull(stockLots.deletedAt),

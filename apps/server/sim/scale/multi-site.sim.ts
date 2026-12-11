@@ -5,7 +5,7 @@ import { addDays, moduleIds, moduleOfEntity, newId, type SyncEntityType } from "
 import {
   accounts,
   facilityProductionLines,
-  facilityStockLocations,
+  stockLocations,
   memberModuleAccess,
   users,
   workspaceMembers,
@@ -274,7 +274,7 @@ describe("multi-site baseline", () => {
       await w.call(md, "PUT", `/facilities/assignments/stock/${id}`, { facilityId: facilityIds[0] });
     }
     const assigned = await exec<{ locations: number; lines: number }>(sql`
-      select (select count(*)::int from ${facilityStockLocations}) as locations,
+      select (select count(*)::int from ${stockLocations}) as locations,
              (select count(*)::int from ${facilityProductionLines}) as lines`);
     expect(assigned[0]).toEqual({
       locations: FACILITIES * LOCATIONS_PER_FACILITY + Object.keys(master.locations).length,

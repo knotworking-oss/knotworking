@@ -201,8 +201,8 @@ export function FacilitySettings({
         <section className="space-y-3">
           <h2 className="font-medium">Location and line assignments</h2>
           <p className="text-sm text-muted-foreground">
-            Unassigned records are excluded from facility reports. Changing an assignment changes where the
-            current balances or plans appear.
+            Unassigned production lines are excluded from facility reports. Changing an assignment changes
+            where the current balances or plans appear.
           </p>
           {(
             [
@@ -232,6 +232,7 @@ export function FacilitySettings({
                     <li key={row.id} className="py-2">
                       <label className="flex flex-wrap items-center justify-between gap-3 text-sm">
                         {row.name}
+                        {"defaulted" in row && row.defaulted === true ? " (assigned during migration)" : ""}
                         <select
                           className={selectClass}
                           value={row.facilityId ?? ""}
@@ -248,13 +249,39 @@ export function FacilitySettings({
                             );
                           }}
                         >
-                          <option value="">Unassigned</option>
-                          {facilities.map((facility) => (
-                            <option key={facility.id} value={facility.id}>
-                              {facility.name} ({facility.code})
-                            </option>
-                          ))}
+                          {kind === "production" && <option value="">Unassigned</option>}
+                          {facilities
+                            .filter(
+                              (f) => kind !== "stock" || f.status === "active" || f.id === row.facilityId,
+                            )
+                            .map((facility) => (
+                              <option key={facility.id} value={facility.id}>
+                                {facility.name} ({facility.code})
+                              </option>
+                            ))}
                         </select>
+                        {kind === "stock" &&
+                          "defaulted" in row &&
+                          row.defaulted === true &&
+                          row.facilityId && (
+                            <button
+                              type="button"
+                              disabled={pending}
+                              className="underline"
+                              onClick={() =>
+                                save(() =>
+                                  unwrap(
+                                    api.assignments.stock[":id"].$put({
+                                      param: { slug, id: row.id },
+                                      json: { facilityId: row.facilityId },
+                                    }),
+                                  ),
+                                )
+                              }
+                            >
+                              Confirm assignment
+                            </button>
+                          )}
                       </label>
                     </li>
                   ))}

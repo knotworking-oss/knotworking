@@ -310,6 +310,8 @@ The Phase 1 columns are the same tier on the same machine, measured on 2026-12-1
 
 ### Phase 2: inventory and making (XL)
 
+The first increment covers stock locations, ledger access, stock on hand, location-linked retail operations, and the stock movement BI dataset. Production line assignments and the other module anchors remain for subsequent increments.
+
 Stock, Waste, Till sales, Despatch, Production, Routings, Demand (label), Purchasing, and Costing reports. This phase replaces the side tables and moves the existing Facilities reports onto the new scope.
 
 - Transfers and consumption across facilities need access to both. There's no in-transit stock (open question 5).

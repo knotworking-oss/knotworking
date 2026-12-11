@@ -1,4 +1,5 @@
 import type {
+  FacilityAccess,
   BiColumnRef,
   BiCondition,
   BiDataset,
@@ -11,6 +12,7 @@ import type {
 } from "@knotworking/core";
 import { QUANTITY_DECIMALS, unitCodes, units, type UnitCode } from "@knotworking/core";
 import { sql, type SQL } from "drizzle-orm";
+import { facilityPredicate } from "../../middleware/facilities";
 import { requireTable } from "./registry";
 import { taskFirstStarts } from "./task-reporting";
 
@@ -24,6 +26,7 @@ import { taskFirstStarts } from "./task-reporting";
  */
 export interface CompileContext {
   workspaceId: string;
+  facilities?: FacilityAccess;
   timeZone: string;
   today: string;
   financialYearStartMonth: number;
@@ -302,6 +305,11 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
   }
 
   const where: SQL[] = [sql`${alias()}.workspace_id = ${ctx.workspaceId}`];
+  if (dataset.table === "stock_movements" && ctx.facilities && !ctx.facilities.all) {
+    where.push(
+      sql`${alias()}.location_id in (select id from stock_locations where workspace_id = ${ctx.workspaceId} and ${facilityPredicate(ctx.facilities, sql`facility_id`)})`,
+    );
+  }
   if (base.hasDeletedAt) where.push(sql`${alias()}.deleted_at is null`);
   for (const condition of dataset.scope ?? []) where.push(conditionSql(condition, ctx));
   for (const entry of filters) {

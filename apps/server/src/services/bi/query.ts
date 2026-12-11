@@ -1,4 +1,5 @@
 import {
+  type FacilityAccess,
   BI_CATALOGUE_VERSION,
   biDataset,
   biPeriodDate,
@@ -28,6 +29,7 @@ import { isTaskCustomBiField, taskReportingDataset } from "./task-reporting";
 /** The workspace facts a query needs, read once per request. */
 export interface BiWorkspace {
   id: string;
+  facilities?: FacilityAccess;
   timeZone: string;
   currency: string;
   financialYearStartMonth: number;
@@ -253,6 +255,7 @@ async function compileAndRun(
   const limit = spec.limit ?? DEFAULT_LIMIT;
   const ctx = {
     workspaceId: workspace.id,
+    facilities: workspace.facilities,
     timeZone: workspace.timeZone,
     today: workspace.today,
     financialYearStartMonth: workspace.financialYearStartMonth,

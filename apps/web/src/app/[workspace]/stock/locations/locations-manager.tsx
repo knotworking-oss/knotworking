@@ -36,13 +36,18 @@ import { Plus } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { FacilityPicker } from "@/components/facilities";
+import { useFacilityFilter } from "@/lib/facilities";
 import type { StockLocation } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 
 /** Stock → Locations: where stock is kept. A location can be archived once it is empty. */
 export function LocationsManager({ slug, locations }: { slug: string; locations: StockLocation[] }) {
-  const canWrite = useWorkspace().can("stock", "write");
+  const { facilities, canInFacility } = useWorkspace();
+  const canWrite = facilities.some((f) => f.status === "active" && canInFacility("stock", "write", f.id));
+  const { filter } = useFacilityFilter();
+  const visible = filter(locations, (location) => location.facilityId);
   const [editing, setEditing] = useState<StockLocation | "new" | null>(null);
 
   return (
@@ -56,7 +61,7 @@ export function LocationsManager({ slug, locations }: { slug: string; locations:
         )}
       </div>
 
-      {locations.length === 0 ? (
+      {visible.length === 0 ? (
         <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
           No locations yet. Add one before receiving stock.
         </p>
@@ -72,11 +77,11 @@ export function LocationsManager({ slug, locations }: { slug: string; locations:
               </TableRow>
             </TableHeader>
             <TableBody>
-              {locations.map((l) => (
+              {visible.map((l) => (
                 <TableRow
                   key={l.id}
-                  className={canWrite ? "cursor-pointer" : undefined}
-                  onClick={canWrite ? () => setEditing(l) : undefined}
+                  className={canInFacility("stock", "write", l.facilityId) ? "cursor-pointer" : undefined}
+                  onClick={canInFacility("stock", "write", l.facilityId) ? () => setEditing(l) : undefined}
                 >
                   <TableCell className="pl-4 font-medium">
                     {l.name}
@@ -118,6 +123,13 @@ function LocationDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const { facilities, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
+  const writable = facilities.filter((f) => f.status === "active" && canInFacility("stock", "write", f.id));
+  const { selection } = useFacilityFilter();
+  const preferred = selection !== "all" && selection.length === 1 ? selection[0] : defaultFacilityId;
+  const [facilityId, setFacilityId] = useState<string | null>(
+    writable.find((f) => f.id === preferred)?.id ?? (writable.length === 1 ? writable[0]!.id : null),
+  );
   const [pending, setPending] = useState(false);
   const [name, setName] = useState(location?.name ?? "");
   const [code, setCode] = useState(location?.code ?? "");
@@ -131,7 +143,7 @@ function LocationDialog({
       if (location) {
         await unwrap(api[":id"].$patch({ param: { slug, id: location.id }, json: { ...body, ...extra } }));
       } else {
-        await unwrap(api.$post({ param: { slug }, json: body }));
+        await unwrap(api.$post({ param: { slug }, json: { ...body, facilityId: facilityId ?? undefined } }));
       }
       toast.success(
         extra.status === "archived"
@@ -165,6 +177,15 @@ function LocationDialog({
             <DialogDescription>A location can be archived once it holds no stock.</DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
+            {!location && (
+              <FacilityPicker
+                id="location-facility"
+                facilities={writable}
+                value={facilityId}
+                onChange={setFacilityId}
+                noun={facilityNoun}
+              />
+            )}
             <Field>
               <FieldLabel htmlFor="location-name">Name</FieldLabel>
               <Input

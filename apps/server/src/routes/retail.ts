@@ -24,6 +24,7 @@ import { validate } from "../validate";
 const scopeFor = (c: Context<WorkspaceEnv>) => ({
   id: c.var.workspace.id,
   currency: c.var.workspace.currency,
+  access: c.var.facilities,
   stockEnabled: c.var.activeModules.includes("stock"),
 });
 

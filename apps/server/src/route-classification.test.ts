@@ -1927,12 +1927,9 @@ describe("route classification for personal API tokens", () => {
       `Route(s) without a facility scope class in modules/facility-scope.ts:\n  ${missing.join("\n  ")}\n` +
         `Classify each as "scoped", "unscoped" or "all_facilities".`,
     ).toEqual([]);
-    // The check bites: were Stock to declare scoped entities, its routes would all need a class.
-    expect(unclassifiedFacilityRoutes(registered, new Set(["stock"]), moduleOfRoute)).toContain(
-      "GET /v1/workspaces/:slug/stock/locations",
-    );
     // And a new facility route needs its own rule: no wildcard classifies it silently.
     const added = [
+      "POST /v1/workspaces/:slug/stock/new-operation",
       "DELETE /v1/workspaces/:slug/facilities/:id",
       "POST /v1/workspaces/:slug/facilities/:id/merge",
     ];

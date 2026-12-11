@@ -1030,6 +1030,13 @@
       "when": 1796866150984,
       "tag": "0163_facility_foundation",
       "breakpoints": true
+    },
+    {
+      "idx": 147,
+      "version": "7",
+      "when": 1796988954884,
+      "tag": "0164_stock_location_facilities",
+      "breakpoints": true
     }
   ]
 }

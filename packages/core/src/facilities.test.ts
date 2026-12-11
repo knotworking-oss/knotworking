@@ -280,9 +280,10 @@ describe("scoping classes", () => {
     expect(facilityScopeManifestProblems([{ id: "plain", syncEntities: ["task"] }])).toEqual([]);
   });
 
-  it("finds no scoped entities in today's manifest", () => {
-    // Phase 1 adds the mechanism only; modules adopt it in later phases (docs/plans/multi-site.md).
-    expect(facilityScopedEntities()).toEqual([]);
+  it("classifies stock locations and movements in the manifest", () => {
+    expect(facilityScopedEntities().map((e) => e.entity)).toEqual(
+      expect.arrayContaining(["stock_location", "stock_movement"]),
+    );
     expect(facilityScopeManifestProblems(moduleList)).toEqual([]);
   });
 });

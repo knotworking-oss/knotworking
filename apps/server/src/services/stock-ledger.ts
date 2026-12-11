@@ -10,9 +10,11 @@ import {
   STORED_QUANTITY_LIMIT,
   toBaseQuantity,
   unitsForItem,
+  type FacilityAccess,
   type UnitCode,
 } from "@knotworking/core";
 import {
+  facilities,
   items,
   stockBalances,
   stockLocations,
@@ -22,7 +24,8 @@ import {
   type Executor,
   type Transaction,
 } from "@knotworking/db";
-import { and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { type SQL, and, eq, inArray, isNull, sql } from "drizzle-orm";
+import { facilityPredicate } from "../middleware/facilities";
 import { ApiError, badRequest, notFound } from "../errors";
 type ItemRow = typeof items.$inferSelect;
 type LocationRow = typeof stockLocations.$inferSelect;
@@ -30,6 +33,28 @@ type LotRow = typeof stockLots.$inferSelect;
 type MovementRow = typeof stockMovements.$inferSelect;
 /** Sums come back from Postgres as numeric strings. */
 export const num = (value: unknown) => (value === null || value === undefined ? 0 : Number(value));
+
+/** Skip the subquery altogether on the common all-facilities path. */
+export function visibleLocationFilter(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess,
+  column: typeof stockBalances.locationId | typeof stockMovements.locationId,
+) {
+  if (access.all) return undefined;
+  return inArray(
+    column,
+    db
+      .select({ id: stockLocations.id })
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.workspaceId, workspaceId),
+          facilityPredicate(access, stockLocations.facilityId),
+        ),
+      ),
+  );
+}
 
 export const sumQuantity = sql<string>`coalesce(sum(${stockMovements.quantity}), 0)`;
 
@@ -41,7 +66,7 @@ export const sumQuantity = sql<string>`coalesce(sum(${stockMovements.quantity}),
 export function lotBalances(
   db: Executor,
   workspaceId: string,
-  opts: { locationId?: string; positiveOnly?: boolean } = {},
+  opts: { locationId?: string; positiveOnly?: boolean; locationFilter?: SQL } = {},
 ) {
   return db
     .select({ lotId: stockBalances.lotId, qty: sql<string>`sum(${stockBalances.quantity})`.as("qty") })
@@ -50,6 +75,7 @@ export function lotBalances(
       and(
         eq(stockBalances.workspaceId, workspaceId),
         sql`${stockBalances.quantity} <> 0`,
+        opts.locationFilter,
         opts.locationId ? eq(stockBalances.locationId, opts.locationId) : undefined,
       ),
     )
@@ -79,7 +105,7 @@ export async function pageTotal(
 // ─── Serialisation ───────────────────────────────────────────────────────────
 
 export function serializeLocation(row: LocationRow) {
-  const { workspaceId: _ws, deletedAt: _deleted, ...rest } = row;
+  const { workspaceId: _ws, deletedAt: _deleted, facilityDefaulted: _defaulted, ...rest } = row;
   return rest;
 }
 
@@ -88,8 +114,8 @@ export function serializeLot(row: LotRow) {
   return rest;
 }
 
-export function serializeMovement(row: MovementRow) {
-  const { workspaceId: _ws, ...rest } = row;
+export function serializeMovement(row: MovementRow & { facilityId?: string }) {
+  const { workspaceId: _ws, facilityId: _facility, ...rest } = row;
   return rest;
 }
 
@@ -106,6 +132,7 @@ export const locationChange = (row: LocationRow): ChangeInput => ({
   entity: "stock_location",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityId,
   data: serializeLocation(row),
 });
 export const lotChange = (row: LotRow): ChangeInput => ({
@@ -114,10 +141,11 @@ export const lotChange = (row: LotRow): ChangeInput => ({
   action: "upsert",
   data: serializeLot(row),
 });
-export const movementChange = (row: MovementRow): ChangeInput => ({
+export const movementChange = (row: MovementRow & { facilityId: string }): ChangeInput => ({
   entity: "stock_movement",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityId,
   data: serializeMovement(row),
 });
 
@@ -251,20 +279,30 @@ export async function insertMovements(
     throw badRequest("A stock movement's quantity is too large to record in its base unit");
   }
   // Corrections and counts can credit locations that were archived after the original posting.
-  const destinations = [...new Set(rows.filter((row) => row.quantity > 0).map((row) => row.locationId))];
-  if (destinations.length) {
-    const [archived] = await tx
-      .select({ name: stockLocations.name })
-      .from(stockLocations)
-      .where(
-        and(
-          eq(stockLocations.workspaceId, workspaceId),
-          inArray(stockLocations.id, destinations),
-          eq(stockLocations.status, "archived"),
-        ),
-      )
-      .limit(1);
-    if (archived) throw archivedLocation(archived.name);
+  const locations = await tx
+    .select({
+      id: stockLocations.id,
+      facilityId: stockLocations.facilityId,
+      name: stockLocations.name,
+      status: stockLocations.status,
+      facilityStatus: facilities.status,
+    })
+    .from(stockLocations)
+    .innerJoin(facilities, eq(facilities.id, stockLocations.facilityId))
+    .where(
+      and(
+        eq(stockLocations.workspaceId, workspaceId),
+        inArray(stockLocations.id, [...new Set(rows.map((row) => row.locationId))]),
+      ),
+    )
+    .for("share", { of: facilities });
+  const byId = new Map(locations.map((location) => [location.id, location]));
+  for (const row of rows) {
+    const location = byId.get(row.locationId);
+    if (!location) throw notFound("Location");
+    if (location.facilityStatus === "archived")
+      throw new ApiError(409, "facility_archived", "Stock cannot be posted at an archived facility");
+    if (row.quantity > 0 && location.status === "archived") throw archivedLocation(location.name);
   }
   const movements = await tx
     .insert(stockMovements)
@@ -277,5 +315,5 @@ export async function insertMovements(
     movements.filter((row) => row.type === "receipt" && !row.reversesMovementId).map((row) => row.lotId),
     () => workspaceToday(tx, workspaceId),
   );
-  return movements;
+  return movements.map((row) => ({ ...row, facilityId: byId.get(row.locationId)!.facilityId }));
 }

@@ -834,7 +834,13 @@ export const getKioskRejections = (slug: string) =>
 /** Stock module: one page of stock levels (see `stockLevelsQuerySchema`). */
 export const getStockLevels = (
   slug: string,
-  query: { q?: string; itemType?: ItemType; locationId?: string; expiringWithinDays?: string },
+  query: {
+    facilityIds?: string;
+    q?: string;
+    itemType?: ItemType;
+    locationId?: string;
+    expiringWithinDays?: string;
+  },
 ) => load((api) => unwrap(ws(api).stock.levels.$get({ param: { slug }, query: { ...query, limit: "200" } })));
 
 export const getStockLocations = cache((slug: string, status: "active" | "all" = "active") =>

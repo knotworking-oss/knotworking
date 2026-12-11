@@ -626,6 +626,13 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["costing"],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: {
+      work_centre: "required",
+      routing: "never",
+      routing_version: "never",
+      routing_operation: "never",
+      job_card: "derived:production_batch",
+    },
     // Job card time, quantities and exceptions are paginated reads, never synced.
     syncEntities: ["work_centre", "routing", "routing_version", "routing_operation", "job_card"],
   },

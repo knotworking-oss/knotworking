@@ -2,6 +2,8 @@ import { createHash } from "node:crypto";
 import {
   ALL_FACILITIES,
   type FacilityAccess,
+  type SyncChange,
+  type JobCardsCreateInput,
   JOB_CARD_MAX_LOG_MINUTES,
   batchFactor,
   addDays,
@@ -39,6 +41,7 @@ import {
   type WorkCentreUpdateInput,
 } from "@knotworking/core";
 import {
+  facilities,
   items,
   jobCardExceptions,
   jobCardQuantities,
@@ -55,6 +58,7 @@ import {
   routingOperations,
   routings,
   routingVersions,
+  stockLocations,
   stockLots,
   workCentres,
   type ChangeInput,
@@ -64,6 +68,8 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, inArray, isNull, gte, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { assertActiveFacility, assertGroupWrite, chooseNewFacility } from "./production-facilities";
 import { executeLedgerCommand } from "./ledger-command";
 import { listNonWorkingDays, loadCalendar } from "./production-calendar";
 import { shiftsOf } from "./production-lines";
@@ -102,10 +108,12 @@ const num = (v: unknown) => (v === null || v === undefined ? 0 : Number(v));
 
 const workCentreChange = (row: WorkCentreRow): ChangeInput => ({
   entity: "work_centre",
+  facilityId: row.facilityId,
   entityId: row.id,
   action: "upsert",
   data: {
     id: row.id,
+    facilityId: row.facilityId,
     code: row.code,
     name: row.name,
     stations: row.stations,
@@ -152,13 +160,15 @@ const operationChange = (row: OperationRow): ChangeInput => ({
     updatedAt: row.updatedAt,
   },
 });
-const cardChange = (row: CardRow): ChangeInput => ({
+const cardChange = (row: CardRow, facilityId: string): ChangeInput => ({
   entity: "job_card",
+  facilityId,
   entityId: row.id,
   action: "upsert",
   data: {
     id: row.id,
     batchId: row.batchId,
+    facilityId,
     position: row.position,
     name: row.name,
     workCentreId: row.workCentreId,
@@ -172,6 +182,8 @@ const cardChange = (row: CardRow): ChangeInput => ({
 
 const serializeWorkCentre = (row: WorkCentreRow) => ({
   id: row.id,
+  facilityId: row.facilityId,
+  facilityDefaulted: row.facilityDefaulted,
   code: row.code,
   name: row.name,
   description: row.description,
@@ -186,12 +198,22 @@ const serializeWorkCentre = (row: WorkCentreRow) => ({
   updatedAt: row.updatedAt,
 });
 
-async function findWorkCentre(db: Executor, workspaceId: string, id: string) {
+async function findWorkCentre(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select()
     .from(workCentres)
     .where(
-      and(eq(workCentres.id, id), eq(workCentres.workspaceId, workspaceId), isNull(workCentres.deletedAt)),
+      and(
+        eq(workCentres.id, id),
+        eq(workCentres.workspaceId, workspaceId),
+        isNull(workCentres.deletedAt),
+        facilityPredicate(access, workCentres.facilityId),
+      ),
     );
   if (!row) throw notFound("Work centre");
   return row;
@@ -212,10 +234,16 @@ async function assertWorkCentreCodeFree(db: Executor, workspaceId: string, code:
   if (taken) throw new ApiError(409, "code_taken", `A work centre with code ${code} already exists`);
 }
 
-export async function listWorkCentres(db: Executor, workspaceId: string, query: WorkCentreListQuery) {
+export async function listWorkCentres(
+  db: Executor,
+  workspaceId: string,
+  query: WorkCentreListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(workCentres.workspaceId, workspaceId),
     isNull(workCentres.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), workCentres.facilityId),
   ];
   if (query.status !== "all") where.push(eq(workCentres.status, query.status));
   if (query.q) {
@@ -235,8 +263,13 @@ export async function listWorkCentres(db: Executor, workspaceId: string, query: 
   return { workCentres: rows.map(serializeWorkCentre) };
 }
 
-export async function getWorkCentre(db: Executor, workspaceId: string, id: string) {
-  return serializeWorkCentre(await findWorkCentre(db, workspaceId, id));
+export async function getWorkCentre(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  return serializeWorkCentre(await findWorkCentre(db, workspaceId, id, access));
 }
 
 export async function createWorkCentre(
@@ -244,14 +277,16 @@ export async function createWorkCentre(
   workspaceId: string,
   actorId: string,
   input: WorkCentreCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    const { id, facilityId: requested, ...fields } = input;
+    const facilityId = await chooseNewFacility(tx, workspaceId, actorId, access, requested, "work centre");
     await assertWorkCentreCodeFree(tx, workspaceId, input.code);
-    const { id, ...fields } = input;
     const [row] = await tx
       .insert(workCentres)
-      .values({ ...fields, ...(id ? { id } : {}), workspaceId })
+      .values({ ...fields, ...(id ? { id } : {}), workspaceId, facilityId })
       .returning();
     await recordChanges(tx, workspaceId, actorId, [workCentreChange(row!)]);
     return serializeWorkCentre(row!);
@@ -264,13 +299,57 @@ export async function updateWorkCentre(
   actorId: string,
   id: string,
   patch: WorkCentreUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findWorkCentre(tx, workspaceId, id);
+    const current = await findWorkCentre(tx, workspaceId, id, access);
+    assertFacilityAccess(access, current.facilityId, "write", "Work centre");
+    const { facilityId = current.facilityId } = patch;
+    assertFacilityAccess(access, facilityId, "write", "Facility");
+    await assertActiveFacility(tx, workspaceId, facilityId);
+    const moving = current.facilityId !== facilityId;
+    if (moving) {
+      const [openCard] = await tx
+        .select({ id: jobCards.id })
+        .from(jobCards)
+        .where(
+          and(
+            eq(jobCards.workspaceId, workspaceId),
+            eq(jobCards.workCentreId, id),
+            isNull(jobCards.deletedAt),
+            inArray(jobCards.status, [...openJobCardStatuses]),
+          ),
+        )
+        .limit(1);
+      if (openCard)
+        throw new ApiError(
+          409,
+          "work_centre_in_use",
+          "Close or reassign open job cards before moving this work centre",
+        );
+    }
     if (patch.code !== undefined) await assertWorkCentreCodeFree(tx, workspaceId, patch.code, id);
-    const [row] = await tx.update(workCentres).set(patch).where(eq(workCentres.id, id)).returning();
-    await recordChanges(tx, workspaceId, actorId, [workCentreChange(row!)]);
+    const [row] = await tx
+      .update(workCentres)
+      .set({
+        ...patch,
+        ...(patch.facilityId ? { facilityDefaulted: false } : {}),
+      })
+      .where(eq(workCentres.id, id))
+      .returning();
+    const changes = [workCentreChange(row!)];
+    if (moving) {
+      for (const site of [current.facilityId, facilityId])
+        changes.push({
+          entity: "facility_scope",
+          entityId: site,
+          action: "upsert",
+          facilityId: site,
+          data: { reason: "reassigned" },
+        });
+    }
+    await recordChanges(tx, workspaceId, actorId, changes);
     return serializeWorkCentre(row!);
   });
 }
@@ -295,15 +374,49 @@ async function findRecipe(db: Executor, workspaceId: string, id: string) {
   return row;
 }
 
-async function workCentresById(db: Executor, ids: string[]) {
+async function workCentresById(
+  db: Executor,
+  workspaceId: string,
+  ids: string[],
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const wanted = [...new Set(ids)];
   if (!wanted.length) return new Map<string, WorkCentreRow>();
-  const rows = await db.select().from(workCentres).where(inArray(workCentres.id, wanted));
+  const rows = await db
+    .select()
+    .from(workCentres)
+    .where(
+      and(
+        eq(workCentres.workspaceId, workspaceId),
+        inArray(workCentres.id, wanted),
+        facilityPredicate(access, workCentres.facilityId),
+      ),
+    );
   return new Map(rows.map((r) => [r.id, r]));
 }
 
+/** Shared operations and historical cards may point to a work centre the viewer cannot see. */
+export async function hideInvisibleWorkCentreRefs(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess,
+  changes: SyncChange[],
+) {
+  if (access.all) return changes;
+  const refOf = (change: SyncChange) =>
+    change.entity === "routing_operation" || change.entity === "job_card" ? change.data?.workCentreId : null;
+  const ids = changes.map(refOf).filter((id): id is string => typeof id === "string");
+  const visible = await workCentresById(db, workspaceId, ids, access);
+  return changes.map((change) => {
+    const ref = refOf(change);
+    return typeof ref === "string" && !visible.has(ref)
+      ? { ...change, data: { ...change.data, workCentreId: null } }
+      : change;
+  });
+}
+
 const workCentreRef = (row: WorkCentreRow | undefined) =>
-  row ? { id: row.id, code: row.code, name: row.name, status: row.status } : null;
+  row ? { id: row.id, code: row.code, name: row.name, status: row.status, facilityId: row.facilityId } : null;
 
 async function operationsOf(db: Executor, versionIds: string[]) {
   if (!versionIds.length) return [];
@@ -315,11 +428,13 @@ async function operationsOf(db: Executor, versionIds: string[]) {
 }
 
 /** A version with its operations, their work centres and what one yield of the bill expects. */
-async function fullVersion(db: Executor, version: VersionRow) {
+async function fullVersion(db: Executor, version: VersionRow, access: FacilityAccess) {
   const ops = await operationsOf(db, [version.id]);
   const centres = await workCentresById(
     db,
+    version.workspaceId,
     ops.map((o) => o.workCentreId),
+    access,
   );
   const names = await userNames(db, [version.approvedBy, version.createdBy]);
   const operations = ops.map((op) => {
@@ -329,13 +444,13 @@ async function fullVersion(db: Executor, version: VersionRow) {
       id: op.id,
       position: op.position,
       name: op.name,
-      workCentreId: op.workCentreId,
+      workCentreId: centre?.id ?? null,
       workCentre: workCentreRef(centre),
       setupMinutes: op.setupMinutes,
       runMinutes: op.runMinutes,
       instructions: op.instructions,
       /** At the work centre's current rate, for one yield of the bill. */
-      expectedCost: workCentreCost(expected.total, centre?.costPerHour ?? 0),
+      expectedCost: centre ? workCentreCost(expected.total, centre.costPerHour) : null,
     };
   });
   return {
@@ -354,7 +469,9 @@ async function fullVersion(db: Executor, version: VersionRow) {
     totals: {
       setupMinutes: Math.round(operations.reduce((s, o) => s + o.setupMinutes, 0) * 100) / 100,
       runMinutes: Math.round(operations.reduce((s, o) => s + o.runMinutes, 0) * 100) / 100,
-      expectedCost: Math.round(operations.reduce((s, o) => s + o.expectedCost, 0) * 100) / 100,
+      expectedCost: operations.some((o) => o.expectedCost === null)
+        ? null
+        : round2(operations.reduce((s, o) => s + (o.expectedCost ?? 0), 0)),
     },
   };
 }
@@ -449,7 +566,12 @@ export async function listRoutings(db: Executor, workspaceId: string, query: Rou
   };
 }
 
-export async function getRouting(db: Executor, workspaceId: string, id: string) {
+export async function getRouting(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const routing = await findRouting(db, workspaceId, id);
   const [recipe] = await db.select().from(recipes).where(eq(recipes.id, routing.recipeId));
   const versions = await versionsOf(db, id);
@@ -462,7 +584,7 @@ export async function getRouting(db: Executor, workspaceId: string, id: string) 
     recipe: recipeRef(recipe),
     createdAt: routing.createdAt,
     updatedAt: routing.updatedAt,
-    versions: await Promise.all(versions.map((v) => fullVersion(db, v))),
+    versions: await Promise.all(versions.map((v) => fullVersion(db, v, access))),
   };
 }
 
@@ -483,7 +605,7 @@ async function assertRoutingCodeFree(db: Executor, workspaceId: string, code: st
 
 /** Every operation's work centre must be a live, active centre of this workspace. */
 async function assertWorkCentresUsable(db: Executor, workspaceId: string, ids: string[]) {
-  const centres = await workCentresById(db, ids);
+  const centres = await workCentresById(db, workspaceId, ids);
   for (const id of new Set(ids)) {
     const centre = centres.get(id);
     if (!centre || centre.workspaceId !== workspaceId || centre.deletedAt) throw notFound("Work centre");
@@ -583,10 +705,12 @@ export async function createRouting(
   workspaceId: string,
   actorId: string,
   input: RoutingCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const { draft, id, ...fields } = input;
   const routingId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    assertGroupWrite(access);
     await assertRoutingCodeFree(tx, workspaceId, fields.code);
     const recipe = await findRecipe(tx, workspaceId, fields.recipeId);
     if (recipe.status === "archived") throw badRequest(`${recipe.code} is archived`);
@@ -615,9 +739,11 @@ export async function updateRouting(
   actorId: string,
   id: string,
   patch: RoutingUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    assertGroupWrite(access);
     await findRouting(tx, workspaceId, id);
     if (patch.code !== undefined) await assertRoutingCodeFree(tx, workspaceId, patch.code, id);
     const [row] = await tx.update(routings).set(patch).where(eq(routings.id, id)).returning();
@@ -632,9 +758,11 @@ export async function saveRoutingDraft(
   actorId: string,
   id: string,
   input: RoutingDraftInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    assertGroupWrite(access);
     const routing = await findRouting(tx, workspaceId, id);
     const { changes } = await saveDraftIn(tx, workspaceId, actorId, routing, input);
     await recordChanges(tx, workspaceId, actorId, changes);
@@ -656,9 +784,16 @@ async function removeDraft(tx: Transaction, routingId: string): Promise<ChangeIn
   ];
 }
 
-export async function discardRoutingDraft(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function discardRoutingDraft(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    assertGroupWrite(access);
     await findRouting(tx, workspaceId, id);
     const changes = await removeDraft(tx, id);
     if (!changes.length) throw new ApiError(409, "no_draft", "This routing has no draft to discard");
@@ -670,9 +805,16 @@ export async function discardRoutingDraft(db: Database, workspaceId: string, act
  * Approves the draft: it becomes the version job cards are made from, the previous approved one is
  * superseded, and who and when are kept. Job cards already made keep the version they came from.
  */
-export async function approveRoutingDraft(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function approveRoutingDraft(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    assertGroupWrite(access);
     const routing = await findRouting(tx, workspaceId, id);
     if (routing.status === "archived") {
       throw new ApiError(
@@ -715,9 +857,16 @@ export async function approveRoutingDraft(db: Database, workspaceId: string, act
 }
 
 /** Soft delete; a routing that has ever been approved can only be archived. */
-export async function deleteRouting(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function deleteRouting(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    assertGroupWrite(access);
     await findRouting(tx, workspaceId, id);
     const [released] = await tx
       .select({ id: routingVersions.id })
@@ -768,16 +917,25 @@ const recordedCardTime = (db: Executor, cards: SQL | undefined) =>
     .where(and(cards, isNull(jobCardTimeLogs.voidedAt)))
     .groupBy(jobCardTimeLogs.jobCardId);
 
-export async function recordedOperationsByBatch(db: Executor, workspaceId: string, batchIds: string[]) {
+export async function recordedOperationsByBatch(
+  db: Executor,
+  workspaceId: string,
+  batchIds: string[],
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const costs = new Map<string, { cost: number; running: boolean }>();
   if (!batchIds.length) return costs;
   const cards = db
     .select({ id: jobCards.id, batchId: jobCards.batchId, rate: jobCards.costPerHour })
     .from(jobCards)
+    .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
     .where(
       and(
         eq(jobCards.workspaceId, workspaceId),
         inArray(jobCards.batchId, batchIds),
+        eq(productionBatches.workspaceId, workspaceId),
+        isNull(productionBatches.deletedAt),
+        facilityPredicate(access, productionBatches.facilityId),
         isNull(jobCards.deletedAt),
       ),
     )
@@ -874,12 +1032,13 @@ function serializeCard(
   progress: CardProgress,
   output: typeof items.$inferSelect,
   centre: WorkCentreRow | undefined,
-  batch: Pick<BatchRow, "id" | "batchCode" | "status">,
+  batch: Pick<BatchRow, "id" | "batchCode" | "status" | "facilityId">,
 ) {
   const expectedMinutes = round2(card.expectedSetupMinutes + card.expectedRunMinutes);
   return {
     id: card.id,
     batchId: card.batchId,
+    facilityId: batch.facilityId,
     batch: { id: batch.id, batchCode: batch.batchCode, status: batch.status },
     routingVersionId: card.routingVersionId,
     operationId: card.operationId,
@@ -900,7 +1059,7 @@ function serializeCard(
     actualMinutes: progress.minutes,
     runningTimers: progress.runningTimers,
     openExceptions: progress.openExceptions,
-    costPerHour: card.costPerHour,
+    costPerHour: centre ? card.costPerHour : null,
     expectedCost: workCentreCost(expectedMinutes, card.costPerHour),
     actualCost: workCentreCost(progress.minutes, card.costPerHour),
     startedAt: card.startedAt,
@@ -954,7 +1113,7 @@ async function cancelledCardsWithTime(db: Executor, batchId: string) {
 }
 
 /** A batch's live cards in operation order, and its cancelled cards that carry time (for cost). */
-async function batchCards(db: Executor, batch: BatchRow) {
+async function batchCards(db: Executor, batch: BatchRow, access: FacilityAccess) {
   const [live, cancelled] = await Promise.all([
     liveCardsOfBatch(db, batch.id),
     cancelledCardsWithTime(db, batch.id),
@@ -964,7 +1123,9 @@ async function batchCards(db: Executor, batch: BatchRow) {
     progressOf(db, all),
     workCentresById(
       db,
+      batch.workspaceId,
       all.map((c) => c.workCentreId),
+      access,
     ),
     outputItemsOf(db, [batch.outputItemId]),
   ]);
@@ -974,17 +1135,58 @@ async function batchCards(db: Executor, batch: BatchRow) {
   return { cards: live.map(view), cancelled: cancelled.map(view) };
 }
 
+async function approvedVersionOf(db: Executor, routingId: string) {
+  const [version] = await db
+    .select()
+    .from(routingVersions)
+    .where(
+      and(
+        eq(routingVersions.routingId, routingId),
+        eq(routingVersions.status, "approved"),
+        isNull(routingVersions.deletedAt),
+      ),
+    );
+  return version;
+}
+
 /** A batch's job cards in operation order, with the operations cost so far. */
-export async function listBatchJobCards(db: Executor, workspaceId: string, batchId: string) {
+export async function listBatchJobCards(
+  db: Executor,
+  workspaceId: string,
+  batchId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const batch = await findBatch(db, workspaceId, batchId);
-  const { cards, cancelled } = await batchCards(db, batch);
+  assertFacilityAccess(access, batch.facilityId, "read", "Batch");
+  const { cards, cancelled } = await batchCards(db, batch, access);
   const [routing] = await db
-    .select({ id: routings.id, code: routings.code, name: routings.name })
+    .select({ id: routings.id, code: routings.code, name: routings.name, status: routings.status })
     .from(routings)
     .where(and(eq(routings.recipeId, batch.recipeId), isNull(routings.deletedAt)));
+  const version =
+    !cards.length && routing?.status === "active" ? await approvedVersionOf(db, routing.id) : null;
+  const operations = version ? await operationsOf(db, [version.id]) : [];
+  const centres = await workCentresById(
+    db,
+    workspaceId,
+    operations.map((op) => op.workCentreId),
+    access,
+  );
   return {
-    batch: { id: batch.id, batchCode: batch.batchCode, status: batch.status },
+    batch: { id: batch.id, batchCode: batch.batchCode, status: batch.status, facilityId: batch.facilityId },
     routing: routing ?? null,
+    approvedOperations: operations.map((op) => {
+      const centre = centres.get(op.workCentreId);
+      return {
+        id: op.id,
+        position: op.position,
+        name: op.name,
+        workCentreId:
+          centre?.facilityId === batch.facilityId && centre.status === "active" && !centre.deletedAt
+            ? centre.id
+            : null,
+      };
+    }),
     jobCards: cards,
     summary: summarize(cards, cancelled),
   };
@@ -995,9 +1197,15 @@ export async function listBatchJobCards(db: Executor, workspaceId: string, batch
  * Actual minutes are finished time logs; running timers count once stopped. Cancelled cards with
  * time on them are costed too (listed after the live ones, `status: "cancelled"`).
  */
-export async function batchOperationsCost(db: Executor, workspaceId: string, batchId: string) {
+export async function batchOperationsCost(
+  db: Executor,
+  workspaceId: string,
+  batchId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const batch = await findBatch(db, workspaceId, batchId);
-  const { cards, cancelled } = await batchCards(db, batch);
+  assertFacilityAccess(access, batch.facilityId, "read", "Batch");
+  const { cards, cancelled } = await batchCards(db, batch, access);
   if (!cards.length && !cancelled.length) return null;
   return {
     ...summarize(cards, cancelled),
@@ -1016,11 +1224,12 @@ export async function batchOperationsCost(db: Executor, workspaceId: string, bat
   };
 }
 
-const scheduleBatchFilter = (workspaceId: string) =>
+const scheduleBatchFilter = (workspaceId: string, access: FacilityAccess) =>
   and(
     eq(productionBatches.workspaceId, workspaceId),
     isNull(productionBatches.deletedAt),
     ne(productionBatches.status, "cancelled"),
+    facilityPredicate(access, productionBatches.facilityId),
   );
 
 const unscheduledFilter = and(
@@ -1029,13 +1238,29 @@ const unscheduledFilter = and(
   inArray(productionBatches.status, [...openBatchStatuses]),
 );
 
-export async function getWorkCentreSchedule(db: Executor, workspaceId: string, day: string) {
+export async function getWorkCentreSchedule(
+  db: Executor,
+  workspaceId: string,
+  { day, facilityIds }: { day: string; facilityIds?: string[] },
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const effective = narrowFacilityAccess(access, facilityIds);
   const duration = sql`${jobCards.expectedSetupMinutes} + ${jobCards.expectedRunMinutes}`;
   const [centres, loads, calendar] = await Promise.all([
     db
-      .select()
+      .select({ centre: workCentres, facilityStatus: facilities.status })
       .from(workCentres)
-      .where(and(eq(workCentres.workspaceId, workspaceId), isNull(workCentres.deletedAt)))
+      .innerJoin(
+        facilities,
+        and(eq(facilities.id, workCentres.facilityId), eq(facilities.workspaceId, workspaceId)),
+      )
+      .where(
+        and(
+          eq(workCentres.workspaceId, workspaceId),
+          isNull(workCentres.deletedAt),
+          facilityPredicate(effective, workCentres.facilityId),
+        ),
+      )
       .orderBy(asc(workCentres.code)),
     db
       .select({
@@ -1048,12 +1273,20 @@ export async function getWorkCentreSchedule(db: Executor, workspaceId: string, d
       })
       .from(jobCards)
       .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
+      .innerJoin(
+        workCentres,
+        and(
+          eq(workCentres.id, jobCards.workCentreId),
+          eq(workCentres.workspaceId, workspaceId),
+          eq(workCentres.facilityId, productionBatches.facilityId),
+        ),
+      )
       .where(
         and(
           eq(jobCards.workspaceId, workspaceId),
           isNull(jobCards.deletedAt),
           ne(jobCards.status, "cancelled"),
-          scheduleBatchFilter(workspaceId),
+          scheduleBatchFilter(workspaceId, effective),
           or(eq(jobCards.scheduledOn, day), unscheduledFilter),
         ),
       )
@@ -1065,19 +1298,23 @@ export async function getWorkCentreSchedule(db: Executor, workspaceId: string, d
   return {
     day,
     dayOff: calendar.dayOff(day),
-    centres: centres.flatMap((centre) => {
+    centres: centres.flatMap(({ centre, facilityStatus }) => {
       const load = scheduled.get(centre.id);
       const unscheduled = backlog.get(centre.id);
       if (centre.status === "archived" && !load && !unscheduled) return [];
       const capacityMinutes = calendar.dayOff(day)
         ? 0
         : round2(
-            workCentreStationMinutes({ ...centre, active: centre.status === "active" }) * centre.stations,
+            workCentreStationMinutes({
+              ...centre,
+              active: centre.status === "active" && facilityStatus === "active",
+            }) * centre.stations,
           );
       const plannedMinutes = num(load?.plannedMinutes);
       return [
         {
           id: centre.id,
+          facilityId: centre.facilityId,
           code: centre.code,
           name: centre.name,
           status: centre.status,
@@ -1099,7 +1336,13 @@ export async function getWorkCentreSchedule(db: Executor, workspaceId: string, d
 
 const MAX_PLANNING_CARDS = 5000;
 
-async function buildJobSchedule(tx: Transaction, workspaceId: string, range: JobScheduleRange) {
+async function buildJobSchedule(
+  tx: Transaction,
+  workspaceId: string,
+  range: JobScheduleRange,
+  access: FacilityAccess,
+) {
+  const effective = narrowFacilityAccess(access, range.facilityIds);
   const previousDay = addDays(range.from, -1);
   const nextDay = addDays(range.to, 1);
   const rows = await tx
@@ -1111,8 +1354,9 @@ async function buildJobSchedule(tx: Transaction, workspaceId: string, range: Job
       batchStatus: productionBatches.status,
       position: jobCards.position,
       plannedOn: productionBatches.plannedOn,
-      centreId: jobCards.workCentreId,
-      lineId: productionBatches.lineId,
+      centreId: workCentres.id,
+      facilityId: productionBatches.facilityId,
+      lineId: productionLines.id,
       status: jobCards.status,
       scheduledOn: jobCards.scheduledOn,
       setup: jobCards.expectedSetupMinutes,
@@ -1120,12 +1364,29 @@ async function buildJobSchedule(tx: Transaction, workspaceId: string, range: Job
     })
     .from(jobCards)
     .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
+    .leftJoin(
+      workCentres,
+      and(
+        eq(workCentres.id, jobCards.workCentreId),
+        eq(workCentres.workspaceId, workspaceId),
+        eq(workCentres.facilityId, productionBatches.facilityId),
+        isNull(workCentres.deletedAt),
+      ),
+    )
+    .leftJoin(
+      productionLines,
+      and(
+        eq(productionLines.id, productionBatches.lineId),
+        eq(productionLines.workspaceId, workspaceId),
+        eq(productionLines.facilityId, productionBatches.facilityId),
+      ),
+    )
     .where(
       and(
         eq(jobCards.workspaceId, workspaceId),
         isNull(jobCards.deletedAt),
         ne(jobCards.status, "cancelled"),
-        scheduleBatchFilter(workspaceId),
+        scheduleBatchFilter(workspaceId, effective),
         or(
           and(gte(jobCards.scheduledOn, previousDay), lte(jobCards.scheduledOn, nextDay)),
           and(
@@ -1151,6 +1412,7 @@ async function buildJobSchedule(tx: Transaction, workspaceId: string, range: Job
   }
   const cards = rows.map(({ setup, run, batchStatus, ...card }) => ({
     ...card,
+    centreId: card.centreId ?? card.id,
     batchOpen: openBatchStatuses.some((status) => status === batchStatus),
     minutes: round2(setup + run),
   }));
@@ -1163,9 +1425,13 @@ async function buildJobSchedule(tx: Transaction, workspaceId: string, range: Job
         code: workCentres.code,
         hoursPerDay: workCentres.hoursPerDay,
         stations: workCentres.stations,
-        active: sql<boolean>`${workCentres.status} = 'active'`,
+        active: sql<boolean>`${workCentres.status} = 'active' and ${facilities.status} = 'active'`,
       })
       .from(workCentres)
+      .innerJoin(
+        facilities,
+        and(eq(facilities.id, workCentres.facilityId), eq(facilities.workspaceId, workspaceId)),
+      )
       .where(
         and(
           eq(workCentres.workspaceId, workspaceId),
@@ -1189,7 +1455,7 @@ async function buildJobSchedule(tx: Transaction, workspaceId: string, range: Job
         ),
       )
       .orderBy(asc(productionLines.id)),
-    listNonWorkingDays(tx, workspaceId, { from: previousDay, to: nextDay }),
+    listNonWorkingDays(tx, workspaceId, { from: previousDay, to: nextDay }, effective),
   ]);
   const shifts = await shiftsOf(
     tx,
@@ -1201,13 +1467,28 @@ async function buildJobSchedule(tx: Transaction, workspaceId: string, range: Job
   const revision = createHash("sha256")
     .update(JSON.stringify([workspaceId, range.from, range.to, rows, centres, lines, relevantDays, plan]))
     .digest("hex");
-  return { ...plan, revision };
+  const facilityByCard = new Map(rows.map((r) => [r.id, r.facilityId]));
+  const withFacility = <T extends { id: string }>(entry: T) => ({
+    ...entry,
+    facilityId: facilityByCard.get(entry.id)!,
+  });
+  return {
+    ...plan,
+    proposals: plan.proposals.map(withFacility),
+    issues: plan.issues.map(withFacility),
+    revision,
+  };
 }
 
-export async function previewJobSchedule(db: Database, workspaceId: string, range: JobScheduleRange) {
+export async function previewJobSchedule(
+  db: Database,
+  workspaceId: string,
+  range: JobScheduleRange,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    return buildJobSchedule(tx, workspaceId, range);
+    return buildJobSchedule(tx, workspaceId, range, access);
   });
 }
 
@@ -1216,10 +1497,11 @@ export async function applyJobSchedule(
   workspaceId: string,
   actorId: string,
   input: JobScheduleRange & { revision: string },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const plan = await buildJobSchedule(tx, workspaceId, input);
+    const plan = await buildJobSchedule(tx, workspaceId, input, access);
     if (input.revision !== plan.revision) {
       throw new ApiError(
         409,
@@ -1229,10 +1511,15 @@ export async function applyJobSchedule(
     }
     const changes: ChangeInput[] = [];
     const byDate = new Map<string, string[]>();
-    for (const { id, day } of plan.proposals) {
+    const facilityByCard = new Map(plan.proposals.map((proposal) => [proposal.id, proposal.facilityId]));
+    for (const { id, day, facilityId } of plan.proposals) {
+      assertFacilityAccess(access, facilityId, "write", "Job card");
       const ids = byDate.get(day) ?? [];
       ids.push(id);
       byDate.set(day, ids);
+    }
+    for (const facilityId of new Set(facilityByCard.values())) {
+      await assertActiveFacility(tx, workspaceId, facilityId);
     }
     const now = new Date();
     for (const [day, ids] of byDate) {
@@ -1256,11 +1543,23 @@ export async function applyJobSchedule(
           "The schedule changed. Preview it again before applying.",
         );
       }
-      changes.push(...updated.map(cardChange));
+      changes.push(...updated.map((row) => cardChange(row, facilityByCard.get(row.id)!)));
     }
     await recordChanges(tx, workspaceId, actorId, changes);
     return { applied: changes.length };
   });
+}
+
+/** A job card's actual work centre must be active and at the batch's facility. */
+function requireLocalWorkCentre(batch: BatchRow, centre: WorkCentreRow | undefined, access: FacilityAccess) {
+  if (!centre || centre.deletedAt) throw notFound("Work centre");
+  assertFacilityAccess(access, centre.facilityId, "write", "Work centre");
+  if (centre.facilityId !== batch.facilityId) {
+    throw new ApiError(409, "work_centre_facility_mismatch", "Choose a work centre at the batch's facility");
+  }
+  if (centre.status === "archived") {
+    throw new ApiError(409, "work_centre_archived", "Restore this work centre before assigning work to it");
+  }
 }
 
 export async function setJobCardSchedule(
@@ -1268,39 +1567,76 @@ export async function setJobCardSchedule(
   workspaceId: string,
   actorId: string,
   id: string,
-  scheduledOn: string | null,
+  { scheduledOn, workCentreId }: { scheduledOn: string | null; workCentreId?: string },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
-    const { card } = await openCard(tx, workspaceId, id, { batchRunning: false });
-    if (card.scheduledOn === scheduledOn) return { scheduledOn };
-    if (scheduledOn) {
-      const centre = await findWorkCentre(tx, workspaceId, card.workCentreId);
-      if (centre.status === "archived")
-        throw new ApiError(
-          409,
-          "work_centre_archived",
-          "Restore this work centre before scheduling work on it",
-        );
+    const { card, batch } = await openCard(tx, workspaceId, id, access, { batchRunning: false });
+    const reassigning = workCentreId !== undefined && workCentreId !== card.workCentreId;
+    if (!reassigning && card.scheduledOn === scheduledOn) return { scheduledOn };
+    const centre =
+      scheduledOn || reassigning
+        ? await findWorkCentre(tx, workspaceId, workCentreId ?? card.workCentreId, access)
+        : null;
+    if (centre) {
+      requireLocalWorkCentre(batch, centre, access);
+      await assertActiveFacility(tx, workspaceId, batch.facilityId);
+    }
+    if (reassigning && card.status !== "pending") {
+      throw new ApiError(409, "job_card_started", "Only a pending job card can change work centre");
     }
     const [updated] = await tx
       .update(jobCards)
-      .set({ scheduledOn, updatedAt: new Date() })
+      .set({
+        scheduledOn,
+        ...(reassigning && centre ? { workCentreId: centre.id, costPerHour: centre.costPerHour } : {}),
+        updatedAt: new Date(),
+      })
       .where(eq(jobCards.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [cardChange(updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [cardChange(updated!, batch.facilityId)]);
     return { scheduledOn };
   });
 }
 
-export async function listJobCards(db: Executor, workspaceId: string, query: JobCardListQuery) {
-  const where: (SQL | undefined)[] = [eq(jobCards.workspaceId, workspaceId), isNull(jobCards.deletedAt)];
+export async function listJobCards(
+  db: Executor,
+  workspaceId: string,
+  query: JobCardListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const effective = narrowFacilityAccess(access, query.facilityIds);
+  const where: (SQL | undefined)[] = [
+    eq(jobCards.workspaceId, workspaceId),
+    isNull(jobCards.deletedAt),
+    eq(productionBatches.workspaceId, workspaceId),
+    isNull(productionBatches.deletedAt),
+    facilityPredicate(effective, productionBatches.facilityId),
+  ];
   if (query.status === "open") where.push(inArray(jobCards.status, [...openJobCardStatuses]));
   else if (query.status !== "all") where.push(eq(jobCards.status, query.status));
   if (query.batchId) where.push(eq(jobCards.batchId, query.batchId));
-  if (query.workCentreId) where.push(eq(jobCards.workCentreId, query.workCentreId));
+  if (query.workCentreId)
+    where.push(
+      inArray(
+        jobCards.workCentreId,
+        db
+          .select({ id: workCentres.id })
+          .from(workCentres)
+          .where(
+            and(
+              eq(workCentres.id, query.workCentreId),
+              eq(workCentres.workspaceId, workspaceId),
+              isNull(workCentres.deletedAt),
+              facilityPredicate(access, workCentres.facilityId),
+              query.scheduledOn ? eq(workCentres.facilityId, productionBatches.facilityId) : undefined,
+            ),
+          ),
+      ),
+    );
   if (query.scheduledOn) {
     where.push(
-      scheduleBatchFilter(workspaceId),
+      scheduleBatchFilter(workspaceId, effective),
       ne(jobCards.status, "cancelled"),
       query.scheduledOn === "unscheduled" ? unscheduledFilter : eq(jobCards.scheduledOn, query.scheduledOn),
     );
@@ -1325,7 +1661,9 @@ export async function listJobCards(db: Executor, workspaceId: string, query: Job
     progressOf(db, cards),
     workCentresById(
       db,
+      workspaceId,
       cards.map((c) => c.workCentreId),
+      access,
     ),
     outputItemsOf(
       db,
@@ -1358,6 +1696,19 @@ async function findCard(db: Executor, workspaceId: string, id: string) {
   return row;
 }
 
+async function cardAtFacility(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess,
+  needed: "read" | "write",
+) {
+  const card = await findCard(db, workspaceId, id);
+  const batch = await findBatch(db, workspaceId, card.batchId);
+  assertFacilityAccess(access, batch.facilityId, needed, "Job card");
+  return { card, batch };
+}
+
 /** Net output (reversals netted off) posted from a card's linked output records. */
 async function linkedOutput(db: Executor, cardId: string) {
   const linked = db
@@ -1377,16 +1728,22 @@ async function linkedOutput(db: Executor, cardId: string) {
 }
 
 /** A job card in full: its sequence, time, quantities, exceptions and the batch records it posted. */
-export async function getJobCard(db: Executor, workspaceId: string, id: string) {
-  const card = await findCard(db, workspaceId, id);
-  const batch = await findBatch(db, workspaceId, card.batchId);
+export async function getJobCard(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const { card, batch } = await cardAtFacility(db, workspaceId, id, access, "read");
   const siblings = await liveCardsOfBatch(db, batch.id);
   const all = card.status === "cancelled" ? [...siblings, card] : siblings;
   const [progress, centres, outputs] = await Promise.all([
     progressOf(db, all),
     workCentresById(
       db,
+      batch.workspaceId,
       all.map((c) => c.workCentreId),
+      access,
     ),
     outputItemsOf(db, [batch.outputItemId]),
   ]);
@@ -1416,7 +1773,8 @@ export async function getJobCard(db: Executor, workspaceId: string, id: string) 
       .from(jobCardRecords)
       .innerJoin(productionRecords, eq(productionRecords.id, jobCardRecords.productionRecordId))
       .innerJoin(stockLots, eq(stockLots.id, productionRecords.lotId))
-      .where(eq(jobCardRecords.jobCardId, id))
+      .innerJoin(stockLocations, eq(stockLocations.id, productionRecords.locationId))
+      .where(and(eq(jobCardRecords.jobCardId, id), facilityPredicate(access, stockLocations.facilityId)))
       .orderBy(asc(productionRecords.occurredAt), asc(productionRecords.id)),
   ]);
   const recordItems = await outputItemsOf(
@@ -1535,10 +1893,18 @@ export async function getJobCard(db: Executor, workspaceId: string, id: string) 
  * current rate. A planned or in-progress batch only, and only once (cancel the cards to remake them).
  * Every operation's work centre must still be active.
  */
-export async function createJobCards(db: Database, workspaceId: string, actorId: string, batchId: string) {
+export async function createJobCards(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  batchId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  { workCentres: overrides = {} }: JobCardsCreateInput = {},
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, batchId);
+    assertFacilityAccess(access, batch.facilityId, "write", "Job card");
     if (batch.status !== "planned" && batch.status !== "in_progress") {
       throw new ApiError(
         409,
@@ -1557,31 +1923,31 @@ export async function createJobCards(db: Database, workspaceId: string, actorId:
     if (routing.status === "archived") {
       throw new ApiError(409, "routing_archived", `Routing ${routing.code} is archived`);
     }
-    const [version] = await tx
-      .select()
-      .from(routingVersions)
-      .where(
-        and(
-          eq(routingVersions.routingId, routing.id),
-          eq(routingVersions.status, "approved"),
-          isNull(routingVersions.deletedAt),
-        ),
-      );
+    const version = await approvedVersionOf(tx, routing.id);
     if (!version) {
       throw new ApiError(409, "routing_not_approved", `Routing ${routing.code} has no approved version`);
     }
     const ops = await operationsOf(tx, [version.id]);
-    // A centre archived since the version was approved takes no new cards: restore it, or revise
-    // the routing onto a live centre.
-    await assertWorkCentresUsable(
-      tx,
-      workspaceId,
-      ops.map((o) => o.workCentreId),
-    );
-    const centres = await workCentresById(
-      tx,
-      ops.map((o) => o.workCentreId),
-    );
+    const operationIds = new Set(ops.map((op) => op.id));
+    if (Object.keys(overrides).some((id) => !operationIds.has(id))) {
+      throw badRequest("Choose work centres for operations in the currently approved routing");
+    }
+    const centreOf = (op: OperationRow) => overrides[op.id] ?? op.workCentreId;
+    const centres = await workCentresById(tx, workspaceId, ops.map(centreOf), access);
+    for (const op of ops) {
+      const centre = centres.get(centreOf(op));
+      // A shared routing can supply an out-of-site preference. Require a local replacement
+      // without revealing the preferred centre or its facility to a restricted caller.
+      if (!overrides[op.id] && centre?.facilityId !== batch.facilityId) {
+        throw new ApiError(
+          409,
+          "work_centre_required",
+          `Choose a local work centre for operation ${op.position} (${op.name})`,
+        );
+      }
+      requireLocalWorkCentre(batch, centre, access);
+    }
+    await assertActiveFacility(tx, workspaceId, batch.facilityId);
     const [recipeVersion] = await tx
       .select()
       .from(recipeVersions)
@@ -1601,19 +1967,24 @@ export async function createJobCards(db: Database, workspaceId: string, actorId:
             operationId: op.id,
             position: op.position,
             name: op.name,
-            workCentreId: op.workCentreId,
+            workCentreId: centreOf(op),
             plannedQuantity: batch.plannedQuantity,
             expectedSetupMinutes: expected.setup,
             expectedRunMinutes: expected.run,
-            costPerHour: centres.get(op.workCentreId)?.costPerHour ?? 0,
+            costPerHour: centres.get(centreOf(op))!.costPerHour,
             createdBy: actorId,
           };
         }),
       )
       .returning();
-    await recordChanges(tx, workspaceId, actorId, inserted.map(cardChange));
+    await recordChanges(
+      tx,
+      workspaceId,
+      actorId,
+      inserted.map((row) => cardChange(row, batch.facilityId)),
+    );
   });
-  return listBatchJobCards(db, workspaceId, batchId);
+  return listBatchJobCards(db, workspaceId, batchId, access);
 }
 
 /**
@@ -1622,10 +1993,17 @@ export async function createJobCards(db: Database, workspaceId: string, actorId:
  * closes the cards still open instead, whatever was recorded on them: their running timers stop
  * at the batch's close, and their time stays costed.
  */
-export async function cancelJobCards(db: Database, workspaceId: string, actorId: string, batchId: string) {
+export async function cancelJobCards(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  batchId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, batchId);
+    assertFacilityAccess(access, batch.facilityId, "write", "Job card");
     const cards = await liveCardsOfBatch(tx, batchId);
     if (!cards.length) throw new ApiError(409, "no_job_cards", "This batch has no job cards");
     if (batch.status === "completed" || batch.status === "cancelled") {
@@ -1660,9 +2038,14 @@ export async function cancelJobCards(db: Database, workspaceId: string, actorId:
       .set({ status: "cancelled", cancelledAt: new Date() })
       .where(inArray(jobCards.id, ids))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, rows.map(cardChange));
+    await recordChanges(
+      tx,
+      workspaceId,
+      actorId,
+      rows.map((row) => cardChange(row, batch.facilityId)),
+    );
   });
-  return listBatchJobCards(db, workspaceId, batchId);
+  return listBatchJobCards(db, workspaceId, batchId, access);
 }
 
 /** Stops every running timer on the cards at `now`, each capped at a day (`stoppedTimer`). */
@@ -1753,6 +2136,44 @@ export async function refuseReplanWithCards(
   }
 }
 
+/** Moving a production line also moves its batches. Open cards still require local centres. */
+export async function refuseLineMoveWithCards(tx: Executor, workspaceId: string, lineId: string) {
+  const [open] = await tx
+    .select({ id: jobCards.id })
+    .from(jobCards)
+    .innerJoin(productionBatches, eq(productionBatches.id, jobCards.batchId))
+    .where(
+      and(
+        eq(jobCards.workspaceId, workspaceId),
+        eq(productionBatches.workspaceId, workspaceId),
+        eq(productionBatches.lineId, lineId),
+        isNull(productionBatches.deletedAt),
+        isNull(jobCards.deletedAt),
+        inArray(jobCards.status, [...openJobCardStatuses]),
+      ),
+    )
+    .limit(1);
+  if (open)
+    throw new ApiError(409, "line_has_open_job_cards", "Close the line's open job cards before moving it");
+}
+
+/** Batch reversals refresh the linked card in the same transaction. */
+export async function jobCardRecordReversed(tx: Transaction, batch: BatchRow, record: { id: string }) {
+  const [card] = await tx
+    .select({ card: jobCards })
+    .from(jobCardRecords)
+    .innerJoin(jobCards, eq(jobCards.id, jobCardRecords.jobCardId))
+    .where(
+      and(
+        eq(jobCardRecords.productionRecordId, record.id),
+        eq(jobCards.workspaceId, batch.workspaceId),
+        eq(jobCards.batchId, batch.id),
+        isNull(jobCards.deletedAt),
+      ),
+    );
+  return card ? touchCard(tx, card.card, batch.facilityId) : [];
+}
+
 /**
  * Production's direct-output check while Routings is active: a batch with job cards takes its
  * output from the last operation's card (`POST /routings/job-cards/:id/output`), which keeps it
@@ -1795,7 +2216,7 @@ export async function cancelOpenJobCards(
       ),
     )
     .returning();
-  return rows.map(cardChange);
+  return rows.map((row) => cardChange(row, batch.facilityId));
 }
 
 // ─── Job cards: recording ────────────────────────────────────────────────────
@@ -1805,11 +2226,11 @@ async function openCard(
   tx: Transaction,
   workspaceId: string,
   id: string,
+  access: FacilityAccess,
   { batchRunning = true }: { batchRunning?: boolean } = {},
 ) {
   await lockWorkspaceLog(tx, workspaceId);
-  const card = await findCard(tx, workspaceId, id);
-  const batch = await findBatch(tx, workspaceId, card.batchId);
+  const { card, batch } = await cardAtFacility(tx, workspaceId, id, access, "write");
   if (!openJobCardStatuses.includes(card.status)) {
     throw new ApiError(
       409,
@@ -1838,6 +2259,7 @@ async function openCard(
 async function touchCard(
   tx: Transaction,
   card: CardRow,
+  facilityId: string,
   { started = false, now = new Date() }: { started?: boolean; now?: Date } = {},
 ): Promise<ChangeInput[]> {
   const [row] = await tx
@@ -1849,7 +2271,7 @@ async function touchCard(
     )
     .where(eq(jobCards.id, card.id))
     .returning();
-  return [cardChange(row!)];
+  return [cardChange(row!, facilityId)];
 }
 
 export async function startJobCardTimer(
@@ -1858,9 +2280,10 @@ export async function startJobCardTimer(
   actorId: string,
   id: string,
   input: JobCardTimerStartInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
-    const { card } = await openCard(tx, workspaceId, id);
+    const { card, batch } = await openCard(tx, workspaceId, id, access);
     const [running] = await tx
       .select({ id: jobCardTimeLogs.id })
       .from(jobCardTimeLogs)
@@ -1881,20 +2304,30 @@ export async function startJobCardTimer(
       startedAt: now,
       note: input.note ?? null,
     });
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, { started: true, now }));
+    await recordChanges(
+      tx,
+      workspaceId,
+      actorId,
+      await touchCard(tx, card, batch.facilityId, { started: true, now }),
+    );
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /**
  * Stops the caller's running timer on the card, capped at a day. Not once the batch is closed:
  * cancelling its open cards stops their timers at the batch's close.
  */
-export async function stopJobCardTimer(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function stopJobCardTimer(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const card = await findCard(tx, workspaceId, id);
-    const batch = await findBatch(tx, workspaceId, card.batchId);
+    const { card, batch } = await cardAtFacility(tx, workspaceId, id, access, "write");
     if (batch.status === "completed" || batch.status === "cancelled") {
       throw new ApiError(
         409,
@@ -1918,9 +2351,9 @@ export async function stopJobCardTimer(db: Database, workspaceId: string, actorI
       .update(jobCardTimeLogs)
       .set(stoppedTimer(running.startedAt, new Date()))
       .where(eq(jobCardTimeLogs.id, running.id));
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card));
+    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, batch.facilityId));
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /** Time entered after the fact by the caller. */
@@ -1930,9 +2363,10 @@ export async function addJobCardTime(
   actorId: string,
   id: string,
   input: JobCardTimeEntryInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
-    const { card } = await openCard(tx, workspaceId, id);
+    const { card, batch } = await openCard(tx, workspaceId, id, access);
     const endedAt = input.startedAt
       ? new Date(new Date(input.startedAt).getTime() + input.minutes * 60_000)
       : new Date();
@@ -1949,9 +2383,14 @@ export async function addJobCardTime(
       minutes: input.minutes,
       note: input.note ?? null,
     });
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, { started: true }));
+    await recordChanges(
+      tx,
+      workspaceId,
+      actorId,
+      await touchCard(tx, card, batch.facilityId, { started: true }),
+    );
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 export async function voidJobCardTime(
@@ -1961,9 +2400,10 @@ export async function voidJobCardTime(
   id: string,
   logId: string,
   reason: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
-    const { card } = await openCard(tx, workspaceId, id, { batchRunning: false });
+    const { card, batch } = await openCard(tx, workspaceId, id, access, { batchRunning: false });
     const [log] = await tx
       .select()
       .from(jobCardTimeLogs)
@@ -1975,9 +2415,9 @@ export async function voidJobCardTime(
       .update(jobCardTimeLogs)
       .set({ voidedAt: now, voidedBy: actorId, voidReason: reason, endedAt: log.endedAt ?? now })
       .where(eq(jobCardTimeLogs.id, logId));
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, { now }));
+    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, batch.facilityId, { now }));
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /**
@@ -1990,6 +2430,7 @@ export async function recordJobCardQuantity(
   actorId: string,
   id: string,
   input: JobCardQuantityInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await executeLedgerCommand(
     db,
@@ -1999,7 +2440,7 @@ export async function recordJobCardQuantity(
     input,
     { id, input },
     async (tx) => {
-      const { card, batch } = await openCard(tx, workspaceId, id);
+      const { card, batch } = await openCard(tx, workspaceId, id, access);
       const output = await findItem(tx, workspaceId, batch.outputItemId);
       const good = toBase(input.good, input.unit, output, { allowZero: true });
       const scrap = toBase(input.scrap, input.unit, output, { allowZero: true });
@@ -2038,11 +2479,19 @@ export async function recordJobCardQuantity(
         note: input.note ?? null,
         recordedBy: actorId,
       });
-      await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, { started: true }));
+      await recordChanges(
+        tx,
+        workspaceId,
+        actorId,
+        await touchCard(tx, card, batch.facilityId, { started: true }),
+      );
       return { id };
     },
+    async (tx) => {
+      await cardAtFacility(tx, workspaceId, id, access, "write");
+    },
   );
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /**
@@ -2056,9 +2505,10 @@ export async function voidJobCardQuantity(
   id: string,
   entryId: string,
   reason: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
-    const { card, batch } = await openCard(tx, workspaceId, id, { batchRunning: false });
+    const { card, batch } = await openCard(tx, workspaceId, id, access, { batchRunning: false });
     const [entry] = await tx
       .select()
       .from(jobCardQuantities)
@@ -2090,9 +2540,9 @@ export async function voidJobCardQuantity(
       .update(jobCardQuantities)
       .set({ voidedAt: new Date(), voidedBy: actorId, voidReason: reason })
       .where(eq(jobCardQuantities.id, entryId));
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card));
+    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, batch.facilityId));
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 export async function raiseJobCardException(
@@ -2101,9 +2551,10 @@ export async function raiseJobCardException(
   actorId: string,
   id: string,
   input: JobCardExceptionInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
-    const { card } = await openCard(tx, workspaceId, id, { batchRunning: false });
+    const { card, batch } = await openCard(tx, workspaceId, id, access, { batchRunning: false });
     await tx.insert(jobCardExceptions).values({
       workspaceId,
       jobCardId: id,
@@ -2111,9 +2562,9 @@ export async function raiseJobCardException(
       description: input.description,
       raisedBy: actorId,
     });
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card));
+    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, batch.facilityId));
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 export async function resolveJobCardException(
@@ -2123,10 +2574,11 @@ export async function resolveJobCardException(
   id: string,
   exceptionId: string,
   input: JobCardExceptionResolveInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const card = await findCard(tx, workspaceId, id);
+    const { card, batch } = await cardAtFacility(tx, workspaceId, id, access, "write");
     const [row] = await tx
       .select()
       .from(jobCardExceptions)
@@ -2138,9 +2590,9 @@ export async function resolveJobCardException(
       .update(jobCardExceptions)
       .set({ status: "resolved", resolvedAt: new Date(), resolvedBy: actorId, resolution: input.resolution })
       .where(eq(jobCardExceptions.id, exceptionId));
-    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card));
+    await recordChanges(tx, workspaceId, actorId, await touchCard(tx, card, batch.facilityId));
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /**
@@ -2154,9 +2606,10 @@ export async function completeJobCard(
   actorId: string,
   id: string,
   input: JobCardCompleteInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
-    const { card, batch } = await openCard(tx, workspaceId, id);
+    const { card, batch } = await openCard(tx, workspaceId, id, access);
     const cards = await liveCardsOfBatch(tx, batch.id);
     const progress = await progressOf(tx, cards);
     const blocking = blockingPrevious([...progress.values()], card.position);
@@ -2203,9 +2656,9 @@ export async function completeJobCard(
       })
       .where(eq(jobCards.id, card.id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [cardChange(row!)]);
+    await recordChanges(tx, workspaceId, actorId, [cardChange(row!, batch.facilityId)]);
   });
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /** The record hooks that tie a batch record to an open job card of that batch. */
@@ -2213,6 +2666,7 @@ function cardHooks(
   workspaceId: string,
   cardId: string,
   operation: string,
+  access: FacilityAccess,
   check?: (tx: Transaction, card: CardRow, batch: BatchRow) => Promise<void>,
   afterPost?: (tx: Transaction, card: CardRow) => Promise<void>,
 ) {
@@ -2220,18 +2674,22 @@ function cardHooks(
   return {
     operation,
     scope: `job_card:${cardId}`,
+    authorize: async (tx: Transaction, batch: BatchRow) => {
+      const current = await cardAtFacility(tx, workspaceId, cardId, access, "write");
+      if (current.batch.id !== batch.id) throw notFound("Job card");
+    },
     beforePost: async (tx: Transaction, batch: BatchRow) => {
-      const { card } = await openCard(tx, workspaceId, cardId);
+      const { card } = await openCard(tx, workspaceId, cardId, access);
       if (card.batchId !== batch.id) throw notFound("Job card");
       await check?.(tx, card, batch);
       current = card;
     },
-    onPosted: async (tx: Transaction, _batch: BatchRow, rows: { id: string }[]) => {
+    onPosted: async (tx: Transaction, batch: BatchRow, rows: { id: string }[]) => {
       await tx
         .insert(jobCardRecords)
         .values(rows.map((r) => ({ workspaceId, jobCardId: cardId, productionRecordId: r.id })));
       await afterPost?.(tx, current!);
-      return touchCard(tx, current!, { started: true });
+      return touchCard(tx, current!, batch.facilityId, { started: true });
     },
   };
 }
@@ -2253,10 +2711,10 @@ export async function consumeOnJobCard(
     actorId,
     card.batchId,
     input,
-    cardHooks(workspaceId, id, "recordJobCardConsumption"),
+    cardHooks(workspaceId, id, "recordJobCardConsumption", access),
     access,
   );
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }
 
 /**
@@ -2284,6 +2742,7 @@ export async function outputFromJobCard(
       workspaceId,
       id,
       "recordJobCardOutput",
+      access,
       async (tx, current, batch) => {
         const cards = await liveCardsOfBatch(tx, batch.id);
         if (cards.at(-1)?.id !== current.id) {
@@ -2307,5 +2766,5 @@ export async function outputFromJobCard(
     ),
     access,
   );
-  return getJobCard(db, workspaceId, id);
+  return getJobCard(db, workspaceId, id, access);
 }

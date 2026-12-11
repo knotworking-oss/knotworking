@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { facilityIdsQuery } from "./stock";
 import { isIsoDateInRange } from "./sops";
 import { roundQuantity, unitCodes } from "./items";
 import { productionConsumptionSchema, productionOutputSchema } from "./production";
@@ -181,6 +182,7 @@ const workCentreFields = {
 };
 
 export const workCentreCreateSchema = z.object({
+  facilityId: z.uuid().optional(),
   id: z.uuid().optional(),
   code: workCentreFields.code,
   name: workCentreFields.name,
@@ -194,6 +196,7 @@ export type WorkCentreCreateInput = z.infer<typeof workCentreCreateSchema>;
 
 export const workCentreUpdateSchema = z
   .object({
+    facilityId: z.uuid(),
     code: workCentreFields.code,
     name: workCentreFields.name,
     description: workCentreFields.description,
@@ -208,6 +211,7 @@ export const workCentreUpdateSchema = z
 export type WorkCentreUpdateInput = z.infer<typeof workCentreUpdateSchema>;
 
 export const workCentreListQuerySchema = z.object({
+  facilityIds: facilityIdsQuery,
   status: z.enum([...workCentreStatuses, "all"]).default("active"),
   q: z.string().trim().max(200).optional(),
 });
@@ -263,10 +267,20 @@ export const routingListQuerySchema = z.object({
 export type RoutingListQuery = z.infer<typeof routingListQuerySchema>;
 
 const scheduleDay = z.iso.date().refine(isIsoDateInRange);
-export const jobCardScheduleSchema = z.object({ scheduledOn: scheduleDay.nullable() }).strict();
-export const workCentreScheduleQuerySchema = z.object({ day: scheduleDay });
+export const jobCardScheduleSchema = z
+  .object({ scheduledOn: scheduleDay.nullable(), workCentreId: z.uuid().optional() })
+  .strict();
+export const workCentreScheduleQuerySchema = z.object({ day: scheduleDay, facilityIds: facilityIdsQuery });
+
+export const jobCardsCreateSchema = z
+  .object({
+    workCentres: z.record(z.uuid(), z.uuid()).optional(),
+  })
+  .strict();
+export type JobCardsCreateInput = z.infer<typeof jobCardsCreateSchema>;
 
 export const jobCardListQuerySchema = z.object({
+  facilityIds: facilityIdsQuery,
   scheduledOn: z.union([scheduleDay, z.literal("unscheduled")]).optional(),
   status: z.enum([...jobCardStatuses, "open", "all"]).default("open"),
   batchId: z.uuid().optional(),

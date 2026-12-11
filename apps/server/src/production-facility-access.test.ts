@@ -211,7 +211,12 @@ describe("production facility access", () => {
 
   it("checks facilities when consuming on a job card", async () => {
     const centre = await ok(
-      req("POST", "/routings/work-centres", { code: "PFA-WC", name: "Ovens", costPerHour: 10 }),
+      req("POST", "/routings/work-centres", {
+        code: "PFA-WC",
+        name: "Ovens",
+        costPerHour: 10,
+        facilityId: north,
+      }),
       201,
     );
     const routing = await ok(
@@ -514,19 +519,23 @@ describe("production facility access", () => {
   });
 
   it("re-checks the facility inside the write's transaction", async () => {
+    const line = await ok(
+      req("POST", "/production/lines", { name: "Moveable oven", facilityId: north }),
+      201,
+    );
     const restricted = facilityAccessFromSnapshot(false, [{ id: north, cap: "full" }]);
     // The route checked the line at North (and remembered the check); the line moves to South
     // before the write takes the workspace lock.
-    await ok(req("PUT", `/facilities/assignments/production/${northLine}`, { facilityId: south }));
+    await ok(req("PUT", `/facilities/assignments/production/${line.id}`, { facilityId: south }));
     const write = withFacilityRechecks(workspaceId, restricted, async () => {
-      recheckInTransaction({ lookup: lineFacilityOf, id: northLine, level: "write", what: "Line" });
-      return updateLine(ctx.handle.db, workspaceId, ownerId, northLine, { name: "Moved oven" });
+      recheckInTransaction({ lookup: lineFacilityOf, id: line.id, level: "write", what: "Line" });
+      return updateLine(ctx.handle.db, workspaceId, ownerId, line.id, { name: "Moved oven" });
     });
     await expect(write).rejects.toMatchObject({ status: 404 });
-    const [line] = await ctx.handle.db
+    const [moved] = await ctx.handle.db
       .select({ name: productionLines.name })
       .from(productionLines)
-      .where(eq(productionLines.id, northLine));
-    expect(line!.name).toBe("PFA north oven");
+      .where(eq(productionLines.id, line.id));
+    expect(moved!.name).toBe("Moveable oven");
   });
 });

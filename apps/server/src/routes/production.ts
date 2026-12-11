@@ -65,6 +65,7 @@ import { getBatchDeviationWarning } from "../services/haccp";
 import {
   assertJobCardsComplete,
   cancelOpenJobCards,
+  jobCardRecordReversed,
   refuseDirectOutput,
   refuseReplanWithCards,
 } from "../services/ports/routings";
@@ -924,6 +925,7 @@ export const productionRoutes = new Hono<WorkspaceEnv>()
           {
             canManage: hasModuleLevel(c.var.workspace.modules.production, "manage"),
             access: c.var.facilities,
+            afterReverse: jobCardRecordReversed,
           },
         ),
         201,

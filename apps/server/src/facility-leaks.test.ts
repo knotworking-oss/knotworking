@@ -716,6 +716,70 @@ const PURCHASING_FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
 
 Object.assign(FIXTURES, PURCHASING_FIXTURES);
 
+const workCentreAt = (h: Harness, facilityId: string) =>
+  once(
+    `centre:${facilityId}`,
+    async () =>
+      (
+        await created(
+          h.req("owner", "POST", "/routings/work-centres", {
+            code: `WC-${facilityId.slice(-6)}`,
+            name: "Assembly",
+            facilityId,
+          }),
+        )
+      ).id as string,
+  );
+const routingSurfaces = {
+  bootstrap: "n/a: Routings are fetched on demand",
+  search: "n/a: Routings are not indexed for search",
+  exports: "n/a: Routings have no export",
+  bi: "n/a: Routings have no BI dataset",
+} as const;
+Object.assign(FIXTURES, {
+  work_centre: {
+    create: workCentreAt,
+    list: "/routings/work-centres",
+    get: (id) => `/routings/work-centres/${id}`,
+    write: (id) => ({ method: "PATCH", path: `/routings/work-centres/${id}`, json: { name: "Changed" } }),
+    ...routingSurfaces,
+    mcp: "n/a: list_work_centres calls the token list route exercised above",
+  },
+  job_card: {
+    create: async (h, facilityId) => {
+      const workCentreId = await workCentreAt(h, facilityId);
+      const operationId = await once("routing-operation", async () => {
+        const routing = await created(
+          h.req("owner", "POST", "/routings", {
+            code: "ASSEMBLY",
+            name: "Assembly",
+            recipeId: await recipeId(h),
+            draft: { operations: [{ name: "Assemble", workCentreId, runMinutes: 15 }] },
+          }),
+        );
+        const approved = await created(h.req("owner", "POST", `/routings/${routing.id}/draft/approve`));
+        return approved.versions[0].operations[0].id as string;
+      });
+      const batchId = await batchAt(h, facilityId);
+      const cards = await created(
+        h.req("owner", "POST", `/routings/batches/${batchId}/job-cards`, {
+          workCentres: { [operationId]: workCentreId },
+        }),
+      );
+      return cards.jobCards[0].id as string;
+    },
+    list: "/routings/job-cards",
+    get: (id) => `/routings/job-cards/${id}`,
+    write: (id) => ({
+      method: "PUT",
+      path: `/routings/job-cards/${id}/schedule`,
+      json: { scheduledOn: DAY },
+    }),
+    ...routingSurfaces,
+    mcp: "n/a: list_job_cards and get_job_card call the token routes exercised above",
+  },
+} satisfies Partial<Record<SyncEntityType, LeakFixture>>);
+
 /**
  * Platform entities with a test of their own instead of a fixture: attachments take their facility
  * from the record they hang on (the attachments surface), and `facility_scope` changes are about a
@@ -783,7 +847,7 @@ describe("facility leak suite", () => {
       const id = boot.users.find((u: { email: string }) => u.email === email).id;
       for (const module of ["items", "stock", "bi"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "write" }));
-      for (const module of ["recipes", "food_items", "labels", "production", "purchasing"])
+      for (const module of ["recipes", "food_items", "labels", "production", "purchasing", "routings"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "manage" }));
     }
     a = (await okJson(h.req("owner", "POST", "/facilities", { code: "A", name: "Facility A" }), 201)).id;

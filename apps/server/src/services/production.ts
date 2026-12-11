@@ -1019,6 +1019,7 @@ export async function updateBatch(
       if (facilityId !== batch.facilityId) {
         assertFacilityAccess(access, facilityId, "write", "Facility");
         await assertActiveFacility(tx, workspaceId, facilityId);
+        await hooks.beforeReplan?.(tx, batch);
         set.facilityId = facilityId;
       }
     }
@@ -1100,6 +1101,8 @@ export interface BatchRecordHooks {
   operation?: string;
   /** Extra payload for the command's hash, so the same command id can't cross routes. */
   scope?: string;
+  /** Checks access under the ledger lock, including retries that already have a receipt. */
+  authorize?: (tx: Transaction, batch: BatchRow) => Promise<void>;
   beforePost?: (tx: Transaction, batch: BatchRow) => Promise<void>;
   onPosted?: (tx: Transaction, batch: BatchRow, rows: RecordRow[]) => Promise<ChangeInput[]>;
 }
@@ -1232,6 +1235,15 @@ export async function recordConsumption(
       ]);
       return getBatch(tx, workspaceId, id);
     },
+    async (tx) => {
+      const batch = await findBatch(tx, workspaceId, id);
+      await hooks.authorize?.(tx, batch);
+      assertFacilityAccess(access, batch.facilityId, "write", "Batch");
+      for (const locationId of new Set(input.lines.map((line) => line.locationId))) {
+        const location = await findLocation(tx, workspaceId, locationId);
+        assertFacilityAccess(access, location.facilityId, "write", "Location");
+      }
+    },
   );
 }
 
@@ -1264,7 +1276,7 @@ export async function recordOutput(
 ) {
   const operation = hooks.operation ?? "recordOutput";
   const payload = hooks.scope ? { id, input, scope: hooks.scope } : { id, input };
-  return executeLedgerCommand(db, workspaceId, actorId, operation, input, payload, async (tx) => {
+  const post = async (tx: Transaction) => {
     await lockWorkspaceLog(tx, workspaceId);
     const batch = await findBatch(tx, workspaceId, id);
     assertFacilityAccess(access, batch.facilityId, "write", "Batch");
@@ -1357,7 +1369,18 @@ export async function recordOutput(
     changes.push(...((await hooks.onPosted?.(tx, batch, [row!])) ?? []));
     await recordChanges(tx, workspaceId, actorId, changes);
     return getBatch(tx, workspaceId, id);
-  });
+  };
+  const authorize = async (tx: Transaction) => {
+    const batch = await findBatch(tx, workspaceId, id);
+    await hooks.authorize?.(tx, batch);
+    assertFacilityAccess(access, batch.facilityId, "write", "Batch");
+    const locationId = input.locationId ?? batch.outputLocationId;
+    if (locationId) {
+      const location = await findLocation(tx, workspaceId, locationId);
+      assertFacilityAccess(access, location.facilityId, "write", "Location");
+    }
+  };
+  return executeLedgerCommand(db, workspaceId, actorId, operation, input, payload, post, authorize);
 }
 
 /**
@@ -1373,7 +1396,11 @@ export async function reverseRecord(
   batchId: string,
   recordId: string,
   reason: string,
-  options: { canManage: boolean; access?: FacilityAccess },
+  options: {
+    canManage: boolean;
+    access?: FacilityAccess;
+    afterReverse?: (tx: Transaction, batch: BatchRow, record: RecordRow) => Promise<ChangeInput[]>;
+  },
 ) {
   const access = options.access ?? ALL_FACILITIES;
   return db.transaction(async (tx) => {
@@ -1392,6 +1419,8 @@ export async function reverseRecord(
       .from(productionRecords)
       .where(and(eq(productionRecords.id, recordId), eq(productionRecords.batchId, batch.id)));
     if (!record) throw notFound("Record");
+    const location = await findLocation(tx, workspaceId, record.locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
     if (record.reversesRecordId) {
       throw new ApiError(409, "not_reversible", "This record is itself a reversal");
     }
@@ -1402,8 +1431,6 @@ export async function reverseRecord(
     if (already) throw new ApiError(409, "already_reversed", "This record has already been reversed");
 
     const { item } = await findLot(tx, workspaceId, record.lotId);
-    const location = await findLocation(tx, workspaceId, record.locationId);
-    assertFacilityAccess(access, location.facilityId, "write", "Location");
     // Reversing output takes stock back out of the produced lot: it must still be there.
     if (record.kind === "output") await assertAvailable(tx, record.lotId, location, item, record.quantity);
     const sign = record.kind === "consumption" ? 1 : -1;
@@ -1444,6 +1471,7 @@ export async function reverseRecord(
     await recordChanges(tx, workspaceId, actorId, [
       movementChange(posted[0]!),
       recordChange(row!, batch.facilityId),
+      ...((await options.afterReverse?.(tx, batch, record)) ?? []),
     ]);
     return getBatch(tx, workspaceId, batchId);
   });

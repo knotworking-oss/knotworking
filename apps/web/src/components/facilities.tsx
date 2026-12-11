@@ -87,6 +87,7 @@ export function FacilityPicker({
   value,
   onChange,
   mode = "required",
+  groupLabel,
   noun,
   label,
   name,
@@ -98,6 +99,7 @@ export function FacilityPicker({
   value: string | null;
   onChange: (facilityId: string | null) => void;
   mode?: "required" | "optional";
+  groupLabel?: string;
   noun?: FacilityNoun | null;
   /** The field's label; the workspace noun by default. */
   label?: string;
@@ -122,7 +124,7 @@ export function FacilityPicker({
       >
         {mode === "optional" ? (
           <option value={GROUP_FACILITY}>
-            Group (all {facilityNounLabel(noun, { plural: true, lower: true })})
+            {groupLabel ?? `Group (all ${facilityNounLabel(noun, { plural: true, lower: true })})`}
           </option>
         ) : (
           value === null && (

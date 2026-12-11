@@ -1072,7 +1072,7 @@ export const getCorrectiveActions = (slug: string, status: "open" | "closed" | "
 /** Routings module: work centres (see `workCentreListQuerySchema`). */
 export const getWorkCentres = (
   slug: string,
-  query: { q?: string; status?: "active" | "archived" | "all" } = {},
+  query: { q?: string; status?: "active" | "archived" | "all"; facilityIds?: string } = {},
 ) => load((api) => unwrap(ws(api).routings["work-centres"].$get({ param: { slug }, query })));
 
 /** Routings module: one page of routings (see `routingListQuerySchema`). */
@@ -1085,14 +1085,15 @@ export const getRoutings = (
 export const getRouting = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).routings[":id"].$get({ param: { slug, id } })));
 
-export const getWorkCentreSchedule = (slug: string, day: string) =>
-  load((api) => unwrap(ws(api).routings.schedule.$get({ param: { slug }, query: { day } })));
+export const getWorkCentreSchedule = (slug: string, day: string, facilityIds?: string) =>
+  load((api) => unwrap(ws(api).routings.schedule.$get({ param: { slug }, query: { day, facilityIds } })));
 
 /** Routings module: one page of job cards (see `jobCardListQuerySchema`). */
 export const getJobCards = (
   slug: string,
   query: {
     status?: string;
+    facilityIds?: string;
     batchId?: string;
     workCentreId?: string;
     offset?: string;

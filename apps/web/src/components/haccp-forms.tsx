@@ -111,6 +111,7 @@ export function SelectField({
   onChange,
   options,
   description,
+  placeholder,
   disabled,
 }: {
   id: string;
@@ -119,6 +120,7 @@ export function SelectField({
   onChange: (value: string) => void;
   options: readonly (readonly [string, string])[];
   description?: ReactNode;
+  placeholder?: string;
   disabled?: boolean;
 }) {
   return (
@@ -126,7 +128,7 @@ export function SelectField({
       <FieldLabel id={`${id}-label`}>{label}</FieldLabel>
       <Select value={value} onValueChange={onChange} disabled={disabled}>
         <SelectTrigger aria-labelledby={`${id}-label`} className="w-full">
-          <SelectValue />
+          <SelectValue placeholder={placeholder} />
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>

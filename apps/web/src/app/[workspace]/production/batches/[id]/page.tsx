@@ -25,6 +25,7 @@ import {
   getRecipe,
   getStockLocations,
   getWorkspaceCurrency,
+  getWorkCentres,
 } from "@/lib/api";
 import { BatchDetail } from "./batch-detail";
 import { BatchPackingPanel } from "./batch-packing";
@@ -65,6 +66,9 @@ export default async function BatchPage({ params }: Props) {
     canReadModule(slug, "routings").then((can) => (can ? getBatchJobCards(slug, id) : null)),
     canReadModule(slug, "food_items"),
   ]);
+  const { workCentres } = jobCards?.approvedOperations.length
+    ? await getWorkCentres(slug, { facilityIds: batch.facilityId })
+    : { workCentres: [] };
   // What the batch cost (the costing module), once something is on record, for people who can read it.
   const cost = canCosting && batch.records.length > 0 ? await getBatchCost(slug, id) : null;
   // A planned batch whose version was superseded can be moved to the current approved version.
@@ -102,7 +106,9 @@ export default async function BatchPage({ params }: Props) {
           }
           outputCardId={jobCards?.jobCards.at(-1)?.id ?? null}
         />
-        {jobCards && <BatchJobCardsPanel slug={slug} data={jobCards} currency={currency} />}
+        {jobCards && (
+          <BatchJobCardsPanel slug={slug} data={jobCards} currency={currency} workCentres={workCentres} />
+        )}
         <BatchPackingPanel slug={slug} packing={packing} facilityId={batch.facilityId} />
         <BatchPerformancePanel
           slug={slug}

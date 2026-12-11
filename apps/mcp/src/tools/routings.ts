@@ -8,6 +8,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import { CREATE, READ, type ToolContext } from "./shared";
 
 const WORK_CENTRE_FIELDS =
@@ -62,20 +63,26 @@ export function registerRoutingTools({ define, slugOf, workspaceParam }: ToolCon
       resource: { name: "work_centres", op: "list" },
       title: "List work centres",
       description:
-        "Work centres (cells, machines, benches) with code, capacity (hours a day, stations) and cost per hour. Filter by `status` (active by default, archived or all) and `q` (code or name).",
+        "Work centres (cells, machines, benches) with facilityId, code, capacity (hours a day, stations) and cost per hour. Filter by `status` (active by default, archived or all) and `q` (code or name).",
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         q: z.string().max(200).optional(),
         status: z.enum(["active", "archived", "all"]).optional(),
       },
     },
-    async ({ workspace, q, status }, api) => {
+    async ({ workspace, facility, q, status }, api) => {
       const slug = await slugOf(api, workspace);
+      const site = facility ? await resolveFacility(api, slug, facility, "filter") : null;
       return api.call(
         ws(api).routings["work-centres"].$get({
           param: { slug },
-          query: { ...(q ? { q } : {}), ...(status ? { status } : {}) },
+          query: {
+            ...(q ? { q } : {}),
+            ...(status ? { status } : {}),
+            ...(site ? { facilityIds: site.id } : {}),
+          },
         }),
       );
     },
@@ -86,17 +93,23 @@ export function registerRoutingTools({ define, slugOf, workspaceParam }: ToolCon
     {
       module: "routings",
       title: "Add or change a work centre",
-      description: `Add a work centre, or with \`id\` change one. Fields of \`work_centre\`: ${WORK_CENTRE_FIELDS}. Check list_work_centres first so you don't add a duplicate code.`,
+      description: `Add a work centre, or with \`id\` change one. Fields of \`work_centre\`: ${WORK_CENTRE_FIELDS}. Use \`facility\` to choose where it belongs or move it. If omitted, a new centre uses your default or only writable facility, and an existing centre stays where it is. Check list_work_centres first so you don't add a duplicate code.`,
       annotations: CREATE,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         id: z.uuid().optional().describe("Id of the work centre to change; omit to add one."),
         work_centre: z.record(z.string(), z.unknown()).describe("The fields to set (see the description)."),
       },
     },
-    async ({ workspace, id, work_centre }, api) => {
+    async ({ workspace, id, facility, work_centre }, api) => {
       const slug = await slugOf(api, workspace);
-      const parsed = (id ? workCentreUpdateSchema : workCentreCreateSchema).safeParse(work_centre);
+      const site = facility ? await resolveFacility(api, slug, facility, "write") : null;
+      if (site && work_centre.facilityId && work_centre.facilityId !== site.id) {
+        throw new ToolError("invalid_input", "Use the same facility in facility and work_centre.facilityId.");
+      }
+      const fields = { ...work_centre, ...(site ? { facilityId: site.id } : {}) };
+      const parsed = (id ? workCentreUpdateSchema : workCentreCreateSchema).safeParse(fields);
       if (!parsed.success) {
         throw new ToolError(
           "invalid_input",
@@ -231,10 +244,11 @@ export function registerRoutingTools({ define, slugOf, workspaceParam }: ToolCon
       resource: { name: "job_cards", op: "list" },
       title: "List job cards",
       description:
-        "Job cards (one per operation of a production batch) with batch, work centre, good and scrap, expected and actual minutes and cost. Filter by `status` (open by default: not started or in progress; or one status, or all), `batch_id` and `work_centre_id`. Paged.",
+        "Job cards (one per operation of a production batch) with the batch’s facilityId, batch, work centre, good and scrap, expected and actual minutes and cost. Filter by `status` (open by default: not started or in progress; or one status, or all), `batch_id` and `work_centre_id`. Paged.",
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         status: z.enum([...jobCardStatuses, "open", "all"]).optional(),
         batch_id: z.uuid().optional(),
         work_centre_id: z.uuid().optional(),
@@ -242,12 +256,14 @@ export function registerRoutingTools({ define, slugOf, workspaceParam }: ToolCon
         offset: z.number().int().min(0).optional(),
       },
     },
-    async ({ workspace, status, batch_id, work_centre_id, limit, offset }, api) => {
+    async ({ workspace, facility, status, batch_id, work_centre_id, limit, offset }, api) => {
       const slug = await slugOf(api, workspace);
+      const site = facility ? await resolveFacility(api, slug, facility, "filter") : null;
       const page = await api.call(
         ws(api).routings["job-cards"].$get({
           param: { slug },
           query: {
+            ...(site ? { facilityIds: site.id } : {}),
             ...(status ? { status } : {}),
             ...(batch_id ? { batchId: batch_id } : {}),
             ...(work_centre_id ? { workCentreId: work_centre_id } : {}),
@@ -283,13 +299,25 @@ export function registerRoutingTools({ define, slugOf, workspaceParam }: ToolCon
       module: "routings",
       title: "Make a batch's job cards",
       description:
-        "Make one job card per operation of a planned or in-progress production batch, from its bill's approved routing, with expected minutes scaled to the batch.",
+        "Make one job card per operation of a planned or in-progress production batch, from its bill's approved routing, with expected minutes scaled to the batch. Each work centre must be at the batch's facility. Use work_centres to substitute a local work centre when the routing's preference isn't usable.",
       annotations: CREATE,
-      input: { workspace: workspaceParam, batch_id: z.uuid() },
+      input: {
+        workspace: workspaceParam,
+        batch_id: z.uuid(),
+        work_centres: z
+          .record(z.uuid(), z.uuid())
+          .optional()
+          .describe("Map from approved routing operation id (from get_routing) to a local work centre id."),
+      },
     },
-    async ({ workspace, batch_id: batchId }, api) => {
+    async ({ workspace, batch_id: batchId, work_centres }, api) => {
       const slug = await slugOf(api, workspace);
-      return api.call(ws(api).routings.batches[":batchId"]["job-cards"].$post({ param: { slug, batchId } }));
+      return api.call(
+        ws(api).routings.batches[":batchId"]["job-cards"].$post({
+          param: { slug, batchId },
+          ...(work_centres ? { json: { workCentres: work_centres } } : {}),
+        }),
+      );
     },
   );
 

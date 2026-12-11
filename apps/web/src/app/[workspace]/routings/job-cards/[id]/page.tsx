@@ -10,6 +10,7 @@ import {
 } from "@knotworking/ui/components/breadcrumb";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { FacilityChip } from "@/components/facilities";
 import { formatCost } from "@/components/costing-badges";
 import { JobCardStatusBadge } from "@/components/job-card-status-badge";
 import { PageHeader } from "@/components/page-header";
@@ -17,6 +18,8 @@ import { WorkspaceDateTime } from "@/components/workspace-date-time";
 import {
   canReadModule,
   getJobCard,
+  getFacilities,
+  getWorkCentres,
   getProductionBatch,
   getProductionBatchPick,
   getStockLocations,
@@ -36,20 +39,30 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 /** One job card: its place in the sequence, what it expects, the work recorded on it. */
 export default async function JobCardPage({ params }: Props) {
   const { workspace: slug, id } = await params;
-  const [card, currency, canStock] = await Promise.all([
+  const [card, currency, canStock, canProduction, { facilities }] = await Promise.all([
     getJobCard(slug, id),
     getWorkspaceCurrency(slug),
     canReadModule(slug, "stock"),
+    canReadModule(slug, "production"),
+    getFacilities(slug),
   ]);
   const batchRunning = card.batch.status === "in_progress";
   const open = card.status === "pending" || card.status === "in_progress";
+  const { locations } =
+    open && batchRunning && canStock && canProduction ? await getStockLocations(slug) : { locations: [] };
+  const locationFacilities = new Map(locations.map((l) => [l.id, l.facilityId]));
+  const { workCentres } =
+    card.status === "pending" && (card.batch.status === "planned" || batchRunning)
+      ? await getWorkCentres(slug, { facilityIds: card.facilityId })
+      : { workCentres: [] };
   const pick: PickLine[] =
-    open && batchRunning && canStock
+    open && batchRunning && canStock && canProduction
       ? (await getProductionBatchPick(slug, card.batchId)).materials.flatMap((m) =>
           m.allocations.map((a) => ({
             lotId: a.lotId,
             lotCode: a.lotCode,
             locationId: a.locationId,
+            facilityId: locationFacilities.get(a.locationId) ?? null,
             locationName: a.locationName,
             itemName: m.item.name,
             display: a.amount.display,
@@ -59,13 +72,11 @@ export default async function JobCardPage({ params }: Props) {
       : [];
   // Where the last operation's output goes: the batch's output location, or one chosen when posting.
   const output =
-    open && batchRunning && canStock && card.sequence.isLast && (await canReadModule(slug, "production"))
-      ? await Promise.all([getProductionBatch(slug, card.batchId), getStockLocations(slug)]).then(
-          ([batch, { locations }]) => ({
-            locationId: batch.outputLocation?.id ?? null,
-            locations: locations.map((l) => ({ id: l.id, name: l.name })),
-          }),
-        )
+    open && batchRunning && canStock && canProduction && card.sequence.isLast
+      ? await getProductionBatch(slug, card.batchId).then((batch) => ({
+          locationId: batch.outputLocation?.id ?? null,
+          locations: locations.map((l) => ({ id: l.id, name: l.name, facilityId: l.facilityId })),
+        }))
       : null;
   return (
     <>
@@ -88,11 +99,17 @@ export default async function JobCardPage({ params }: Props) {
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
         <div className="workspace-content space-y-6 py-4 md:py-6">
-          <JobCardSchedule slug={slug} key={card.scheduledOn ?? ""} card={card} />
+          <JobCardSchedule
+            slug={slug}
+            key={`${card.scheduledOn}:${card.workCentre?.id}`}
+            card={card}
+            workCentres={workCentres}
+          />
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="space-y-1">
               <h1 className="flex flex-wrap items-center gap-2 text-lg font-medium">
                 {card.position}. {card.name} <JobCardStatusBadge status={card.status} />
+                <FacilityChip facilityId={card.facilityId} facilities={facilities} />
               </h1>
               <p className="text-sm text-muted-foreground">
                 Batch{" "}
@@ -142,7 +159,9 @@ export default async function JobCardPage({ params }: Props) {
                 {formatCost(card.actualCost, currency)} / {formatCost(card.expectedCost, currency)}
               </dd>
               <dd className="text-xs text-muted-foreground">
-                At {formatCost(card.costPerHour, currency)} an hour
+                {card.costPerHour === null
+                  ? "Recorded operation cost"
+                  : `At ${formatCost(card.costPerHour, currency)} an hour`}
               </dd>
             </div>
           </dl>
@@ -173,7 +192,12 @@ export default async function JobCardPage({ params }: Props) {
                       </span>
                     </span>
                     {e.status === "open" && (
-                      <ResolveException slug={slug} cardId={card.id} exceptionId={e.id} />
+                      <ResolveException
+                        slug={slug}
+                        cardId={card.id}
+                        facilityId={card.facilityId}
+                        exceptionId={e.id}
+                      />
                     )}
                   </li>
                 ))}
@@ -197,7 +221,15 @@ export default async function JobCardPage({ params }: Props) {
                     {q.voidedAt ? (
                       <span className="text-xs text-muted-foreground">Voided: {q.voidReason}</span>
                     ) : (
-                      open && <VoidEntry slug={slug} cardId={card.id} kind="quantity" entryId={q.id} />
+                      open && (
+                        <VoidEntry
+                          slug={slug}
+                          cardId={card.id}
+                          facilityId={card.facilityId}
+                          kind="quantity"
+                          entryId={q.id}
+                        />
+                      )
                     )}
                   </li>
                 ))}
@@ -222,7 +254,15 @@ export default async function JobCardPage({ params }: Props) {
                     {l.voidedAt ? (
                       <span className="text-xs text-muted-foreground">Voided: {l.voidReason}</span>
                     ) : (
-                      open && <VoidEntry slug={slug} cardId={card.id} kind="time" entryId={l.id} />
+                      open && (
+                        <VoidEntry
+                          slug={slug}
+                          cardId={card.id}
+                          facilityId={card.facilityId}
+                          kind="time"
+                          entryId={l.id}
+                        />
+                      )
                     )}
                   </li>
                 ))}

@@ -731,21 +731,27 @@ async function redactHiddenOrderReferences(
       r.movement.reference &&
       uuidPattern.test(r.movement.reference)
     ) {
-      const list = retailRefMap.get(r.movement.reference) ?? [];
+      const key = r.movement.reference.toLowerCase();
+      const list = retailRefMap.get(key) ?? [];
       list.push(r.movement.id);
-      retailRefMap.set(r.movement.reference, list);
+      retailRefMap.set(key, list);
     }
   }
   if (retailRefMap.size > 0) {
     const links = await db
-      .select({ id: retailRecords.id, facilityId: retailRecords.facilityId })
+      .select({
+        id: retailRecords.id,
+        facilityId: retailRecords.facilityId,
+        facilityDefaulted: retailRecords.facilityDefaulted,
+      })
       .from(retailRecords)
       .where(
         and(eq(retailRecords.workspaceId, workspaceId), inArray(retailRecords.id, [...retailRefMap.keys()])),
       );
     for (const link of links) {
-      if (!canSeeFacility(access, link.facilityId)) {
-        for (const movementId of retailRefMap.get(link.id) ?? []) redacted.set(movementId, null);
+      if (link.facilityDefaulted || !canSeeFacility(access, link.facilityId)) {
+        for (const movementId of retailRefMap.get(link.id.toLowerCase()) ?? [])
+          redacted.set(movementId, null);
       }
     }
   }

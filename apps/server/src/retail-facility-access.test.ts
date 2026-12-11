@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { addDays, DEFAULT_TIME_ZONE, todayInZone } from "@knotworking/core";
+import { retailRecords } from "@knotworking/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
@@ -417,6 +419,40 @@ describe("retail facility access (waste, till sales, retail counts)", () => {
     } finally {
       await response(call(`/facilities/assignments/stock/${locMove}`, { facilityId: siteA }, "PUT"));
     }
+  });
+
+  it("keeps legacy facility_defaulted retail records restricted to all-facilities members", async () => {
+    // Simulate a legacy location-less waste record defaulted to the primary facility (Site A) during 0170 upgrade.
+    const commandId = randomUUID();
+    const wasteInput = {
+      kind: "waste" as const,
+      itemId,
+      facilityId: siteA,
+      quantity: 1,
+      unit: "each" as const,
+      reason: "Legacy defaulted waste",
+    };
+    const preview = await response(call("/waste/preview", wasteInput));
+    const applyBody = { input: wasteInput, review: preview.review, commandId };
+    const created = await response(call("/waste/apply", applyBody), 201);
+    await ctx.handle.db
+      .update(retailRecords)
+      .set({ facilityDefaulted: true })
+      .where(eq(retailRecords.id, created.id));
+
+    // Marcus (restricted to primary Site A) must NOT see, replay, or reverse the defaulted record.
+    const marcusList = await response(call("/waste", undefined, "GET", marcusCookie));
+    expect(marcusList.records.map((r: { id: string }) => r.id)).not.toContain(created.id);
+    await response(call("/waste/apply", applyBody, "POST", marcusCookie), 404);
+    await response(call(`/waste/${created.id}/reverse`, { reason: "Blocked" }, "POST", marcusCookie), 404);
+
+    // Ada (all-facilities) can see, replay, and reverse the defaulted record.
+    const adaList = await response(call("/waste"));
+    expect(adaList.records.map((r: { id: string }) => r.id)).toContain(created.id);
+    const adaReplay = await response(call("/waste/apply", applyBody), 201);
+    expect(adaReplay.id).toBe(created.id);
+    const reversed = await response(call(`/waste/${created.id}/reverse`, { reason: "Group review" }));
+    expect(reversed.reversedAt).toBeTruthy();
   });
 
   it("scopes till sales by facility even when Stock is disabled", async () => {

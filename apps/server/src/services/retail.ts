@@ -319,9 +319,11 @@ async function resolveRetailFacility(
 async function checkStoredRetailAccess(
   tx: Executor,
   scope: Scope,
-  record: Pick<RecordRow, "facilityId" | "review">,
+  record: Pick<RecordRow, "facilityId" | "facilityDefaulted" | "review">,
 ) {
   const access = scope.access ?? ALL_FACILITIES;
+  if (access.all) return;
+  if (record.facilityDefaulted) throw notFound("Retail record");
   assertFacilityAccess(access, record.facilityId, "write", "Retail record");
   if (record.review.locationId) {
     const location = await findLocation(tx, scope.id, record.review.locationId);
@@ -395,11 +397,13 @@ export async function previewRetail(db: Database, scope: Scope, actorId: string,
 }
 
 const recordFilter = ({ scope, kind }: Context, id?: string, facilityIds?: readonly string[]) => {
-  const scoped = narrowFacilityAccess(scope.access ?? ALL_FACILITIES, facilityIds);
+  const access = scope.access ?? ALL_FACILITIES;
+  const scoped = narrowFacilityAccess(access, facilityIds);
   return and(
     eq(retailRecords.workspaceId, scope.id),
     eq(retailRecords.kind, kind),
     id ? eq(retailRecords.id, id) : undefined,
+    !access.all ? eq(retailRecords.facilityDefaulted, false) : undefined,
     facilityPredicate(scoped, retailRecords.facilityId),
   );
 };
@@ -571,9 +575,11 @@ async function reverseStock(
     .from(stockMovements)
     .where(and(eq(stockMovements.workspaceId, scope.id), inArray(stockMovements.id, record.movementIds)));
   const access = scope.access ?? ALL_FACILITIES;
-  for (const locId of new Set(originals.map((row) => row.locationId))) {
-    const loc = await findLocation(tx, scope.id, locId);
-    assertFacilityAccess(access, loc.facilityId, "write", "Location");
+  if (!access.all) {
+    for (const locId of new Set(originals.map((row) => row.locationId))) {
+      const loc = await findLocation(tx, scope.id, locId);
+      assertFacilityAccess(access, loc.facilityId, "write", "Location");
+    }
   }
   const locationId = record.review.locationId!;
   const withdrawals = originals.filter((row) => row.quantity > 0);

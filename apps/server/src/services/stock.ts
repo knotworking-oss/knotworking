@@ -1,5 +1,5 @@
 import { foodFieldsByItem } from "./food-items";
-import { despatchReturns } from "@knotworking/db";
+import { despatches, despatchLines, despatchReturns } from "@knotworking/db";
 import { assertNoIncidentHold } from "./incident-holds";
 import { executeLedgerCommand } from "./ledger-command";
 import {
@@ -445,6 +445,14 @@ export async function listStockLevels(
 }
 
 /** Lots in FEFO order (earliest expiry first, no expiry last, then received date), with balances. */
+function lotView(lot: LotRow, access: FacilityAccess) {
+  const row = serializeLot(lot);
+  if (!access.all && row.statusNote?.startsWith("Customer return from ")) {
+    return { ...row, statusNote: "Customer return awaiting QA disposition" };
+  }
+  return row;
+}
+
 export async function listLots(
   db: Database,
   workspaceId: string,
@@ -569,7 +577,7 @@ export async function listLots(
     lots: rows.map(({ lot, item, supplierName }) => {
       const list = balances.get(lot.id) ?? [];
       return {
-        ...serializeLot(lot),
+        ...lotView(lot, access),
         item: itemSummary(item),
         supplierName,
         expiryState: classifyExpiry(lot.expiresOn, day),
@@ -622,8 +630,8 @@ function movementQuery(db: Executor) {
 }
 
 /**
- * Redacts the stored purchase-order reference on receipt movements whose purchase order is at a
- * facility the caller can't see (covering pre-upgrade cross-site receipts and post-close location
+ * Redacts stored references on movements whose source purchase order or despatch is at a facility
+ * the caller can't see (covering pre-upgrade cross-site movements and post-close location
  * reassignments). Zero extra queries for all-facilities viewers.
  */
 async function redactHiddenOrderReferences(
@@ -633,27 +641,86 @@ async function redactHiddenOrderReferences(
   rows: MovementJoin[],
 ): Promise<MovementJoin[]> {
   if (access.all) return rows;
-  const receiptMovementIds = rows.filter((r) => r.movement.type === "receipt").map((r) => r.movement.id);
-  if (receiptMovementIds.length === 0) return rows;
-  const links = await db
-    .select({
-      movementId: purchaseReceipts.stockMovementId,
-      deliveryReference: purchaseReceipts.deliveryReference,
-      orderFacilityId: purchaseOrders.facilityId,
-    })
-    .from(purchaseReceipts)
-    .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
-    .where(
-      and(
-        eq(purchaseReceipts.workspaceId, workspaceId),
-        eq(purchaseOrders.workspaceId, workspaceId),
-        inArray(purchaseReceipts.stockMovementId, receiptMovementIds),
-      ),
-    );
   const redacted = new Map<string, string | null>();
-  for (const link of links) {
-    if (link.movementId && !canSeeFacility(access, link.orderFacilityId)) {
-      redacted.set(link.movementId, link.deliveryReference ?? null);
+  const receiptMovementIds = rows.filter((r) => r.movement.type === "receipt").map((r) => r.movement.id);
+  if (receiptMovementIds.length > 0) {
+    const links = await db
+      .select({
+        movementId: purchaseReceipts.stockMovementId,
+        deliveryReference: purchaseReceipts.deliveryReference,
+        orderFacilityId: purchaseOrders.facilityId,
+      })
+      .from(purchaseReceipts)
+      .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
+      .where(
+        and(
+          eq(purchaseReceipts.workspaceId, workspaceId),
+          eq(purchaseOrders.workspaceId, workspaceId),
+          inArray(purchaseReceipts.stockMovementId, receiptMovementIds),
+        ),
+      );
+    for (const link of links) {
+      if (link.movementId && !canSeeFacility(access, link.orderFacilityId)) {
+        redacted.set(link.movementId, link.deliveryReference ?? null);
+      }
+    }
+  }
+  const despatchMovementIds = rows.filter((r) => r.movement.type === "despatch").map((r) => r.movement.id);
+  if (despatchMovementIds.length > 0) {
+    const links = await db
+      .select({
+        movementId: despatchLines.movementId,
+        reversalMovementId: despatchLines.reversalMovementId,
+        despatchFacilityId: despatches.facilityId,
+        despatchFacilityDefaulted: despatches.facilityDefaulted,
+      })
+      .from(despatchLines)
+      .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+      .where(
+        and(
+          eq(despatchLines.workspaceId, workspaceId),
+          eq(despatches.workspaceId, workspaceId),
+          or(
+            inArray(despatchLines.movementId, despatchMovementIds),
+            inArray(despatchLines.reversalMovementId, despatchMovementIds),
+          ),
+        ),
+      );
+    for (const link of links) {
+      if (link.despatchFacilityDefaulted || !canSeeFacility(access, link.despatchFacilityId)) {
+        if (link.movementId) redacted.set(link.movementId, null);
+        if (link.reversalMovementId) redacted.set(link.reversalMovementId, null);
+      }
+    }
+  }
+  const returnMovementIds = rows
+    .filter((r) => r.movement.type === "customer_return")
+    .map((r) => r.movement.id);
+  if (returnMovementIds.length > 0) {
+    const links = await db
+      .select({
+        movementId: despatchReturns.movementId,
+        reversalMovementId: despatchReturns.reversalMovementId,
+        despatchFacilityId: despatches.facilityId,
+        despatchFacilityDefaulted: despatches.facilityDefaulted,
+      })
+      .from(despatchReturns)
+      .innerJoin(despatches, eq(despatches.id, despatchReturns.despatchId))
+      .where(
+        and(
+          eq(despatchReturns.workspaceId, workspaceId),
+          eq(despatches.workspaceId, workspaceId),
+          or(
+            inArray(despatchReturns.movementId, returnMovementIds),
+            inArray(despatchReturns.reversalMovementId, returnMovementIds),
+          ),
+        ),
+      );
+    for (const link of links) {
+      if (link.despatchFacilityDefaulted || !canSeeFacility(access, link.despatchFacilityId)) {
+        redacted.set(link.movementId, null);
+        if (link.reversalMovementId) redacted.set(link.reversalMovementId, null);
+      }
     }
   }
   if (redacted.size === 0) return rows;
@@ -737,12 +804,27 @@ export async function getLot(
   const safeMovements = await redactHiddenOrderReferences(db, workspaceId, access, movements);
   const reversed = new Set(safeMovements.map((m) => m.movement.reversesMovementId).filter(Boolean));
   const [origin] = await db
-    .select({ originalLotId: despatchReturns.originalLotId })
+    .select({
+      originalLotId: despatchReturns.originalLotId,
+      despatchFacilityId: despatches.facilityId,
+      despatchFacilityDefaulted: despatches.facilityDefaulted,
+    })
     .from(despatchReturns)
-    .where(and(eq(despatchReturns.workspaceId, workspaceId), eq(despatchReturns.lotId, id)));
-  const original = origin ? (await findLot(db, workspaceId, origin.originalLotId)).lot : null;
+    .innerJoin(despatches, eq(despatches.id, despatchReturns.despatchId))
+    .where(
+      and(
+        eq(despatchReturns.workspaceId, workspaceId),
+        eq(despatches.workspaceId, workspaceId),
+        eq(despatchReturns.lotId, id),
+      ),
+    );
+  const original =
+    origin &&
+    (access.all || (!origin.despatchFacilityDefaulted && canSeeFacility(access, origin.despatchFacilityId)))
+      ? (await findLot(db, workspaceId, origin.originalLotId)).lot
+      : null;
   return {
-    ...serializeLot(lot),
+    ...lotView(lot, access),
     statusChangedByName: statusChanger?.name ?? null,
     returnedFrom: original ? { lotId: original.id, lotCode: original.lotCode } : null,
     item: itemSummary(item),

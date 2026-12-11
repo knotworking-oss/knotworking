@@ -86,7 +86,7 @@ export const getCustomers = (
 ) => load((api) => unwrap(ws(api).customers.$get({ param: { slug }, query })));
 export const getDespatches = (
   slug: string,
-  query: { status?: "draft" | "confirmed" | "voided" | "all"; offset?: string } = {},
+  query: { status?: "draft" | "confirmed" | "voided" | "all"; facilityIds?: string; offset?: string } = {},
 ) => load((api) => unwrap(ws(api).despatch.$get({ param: { slug }, query })));
 export const getDespatch = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).despatch[":id"].$get({ param: { slug, id } })));

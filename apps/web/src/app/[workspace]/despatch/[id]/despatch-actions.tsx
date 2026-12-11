@@ -18,7 +18,9 @@ import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import { useWorkspace } from "@/lib/workspace-store";
 
 export function DespatchActions({ slug, despatch }: { slug: string; despatch: Despatch }) {
-  const { can } = useWorkspace();
+  const { canInFacility } = useWorkspace();
+  const canWriteHere = canInFacility("despatch", "write", despatch.facilityId);
+  const canManageHere = canInFacility("despatch", "manage", despatch.facilityId);
   const router = useRouter();
   const [confirmId] = useState(newId);
   const [voidId] = useState(newId);
@@ -59,7 +61,7 @@ export function DespatchActions({ slug, despatch }: { slug: string; despatch: De
       <Button asChild variant="outline">
         <Link href={`/${slug}/despatch/${despatch.id}/print`}>Print delivery note</Link>
       </Button>
-      {despatch.status === "draft" && !despatch.allocatedAt && can("despatch", "write") && (
+      {despatch.status === "draft" && !despatch.allocatedAt && canWriteHere && (
         <Button asChild variant="outline">
           <Link href={`/${slug}/despatch/${despatch.id}/edit`}>Edit draft</Link>
         </Button>
@@ -68,7 +70,7 @@ export function DespatchActions({ slug, despatch }: { slug: string; despatch: De
         !!despatch.packedAt &&
         !!despatch.loadCheck &&
         loadCheckPassed(despatch.loadCheck) &&
-        can("despatch", "manage") && (
+        canManageHere && (
           <Button
             onClick={() => {
               setError("");
@@ -78,7 +80,7 @@ export function DespatchActions({ slug, despatch }: { slug: string; despatch: De
             Confirm despatch
           </Button>
         )}
-      {despatch.status !== "voided" && can("despatch", "manage") && (
+      {despatch.status !== "voided" && canManageHere && (
         <Button
           variant="outline"
           onClick={() => {

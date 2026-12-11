@@ -122,6 +122,7 @@ const STAMPED_MODULE_ENTITIES: ReadonlySet<string> = new Set(
  */
 const ALL_FACILITIES_WHEN_NULL: ReadonlySet<string> = new Set([
   ...STAMPED_MODULE_ENTITIES,
+  "despatch",
   "purchase_invoice",
   "purchase_invoice_line",
   "purchase_credit_note",
@@ -157,7 +158,26 @@ export function filterChangesByFacility(
     ) {
       continue;
     }
-    if (facilityId === null || access.all || access.ids.has(facilityId)) out.push(change);
+    if (facilityId !== null && !access.all && !access.ids.has(facilityId)) continue;
+    if (!access.all && change.data) {
+      const { type, statusNote } = change.data;
+      if (change.entity === "stock_movement" && ["despatch", "customer_return"].includes(String(type))) {
+        out.push({ ...change, data: { ...change.data, reference: null } });
+        continue;
+      }
+      if (
+        change.entity === "stock_lot" &&
+        typeof statusNote === "string" &&
+        statusNote.startsWith("Customer return from ")
+      ) {
+        out.push({
+          ...change,
+          data: { ...change.data, statusNote: "Customer return awaiting QA disposition" },
+        });
+        continue;
+      }
+    }
+    out.push(change);
   }
   return out;
 }

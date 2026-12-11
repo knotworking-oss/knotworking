@@ -176,6 +176,9 @@ export default async function Page({
           />
         )}
         <SalesActions key={order.revision} slug={slug} order={order} />
+        {fulfilments && !boot.viewerFacilities.all && (
+          <p className="text-sm text-muted-foreground">Delivery totals cover the facilities you can view.</p>
+        )}
         {fulfilments && (fulfilments.lines.length > 0 || fulfilments.total > 0) && (
           <SalesDeliveryLinks
             key={`delivery-${order.revision}`}

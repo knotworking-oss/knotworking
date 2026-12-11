@@ -102,6 +102,8 @@ Routings and their versions are shared across the workspace. Changing them requi
 
 Work centre lists, job card lists and the work-centre schedule accept the switcher's facility filter. Opening a job card or work centre at an invisible facility returns 404. Automatic schedule plans check every proposed card's facility before applying.
 
+Despatches carry their ship-from facility (`despatches.facility_id`, required). Every line's stock location must belong to the despatch's facility; drafts, allocations, packing, load checks, confirmation, voiding, delivery proofs and customer returns check facility access under the workspace lock (including `commandId` replays). Moving a stock location is refused while a draft despatch picks from it; after confirmation, hidden despatch and return references are redacted from stock movement and return-lot views. Sales fulfilments, despatch-sourced customer invoices and order-status customer links respect despatch facility visibility, and the delivery note prints the ship-from facility's address. Return receipts follow their receiving location. Drafts can move between facilities before operations have been recorded. Distribution impact, lot recipients and quality incidents require all-facilities access.
+
 ## API
 
 All routes are under `/v1/workspaces/:slug`.
@@ -135,3 +137,5 @@ MCP offers `list_facilities` and `get_facility`, lists the visible facilities in
 `0166_purchasing_facilities` adds `facility_id` and `facility_defaulted` to `purchase_orders` (NOT NULL, backfilled from the delivery location else the workspace primary, with an insert trigger) and `purchase_invoices` (nullable, reconciled across version families from matched orders so unmatched and legacy multi-facility invoices remain null / all-facilities-only), and backfills `facility_id` on historical purchasing attachment sync changes and PO approval notifications.
 
 `0167_routing_work_centre_facilities` assigns a work centre to the batch facility if its non-cancelled, non-deleted job cards on live batches all agree. With conflicting or no evidence it uses the workspace primary and flags the centre for review in multi-site workspaces. A database trigger defaults omitted facilities on new centres to the primary. Historical work centre and job card sync changes are stamped with their centre or batch facility, respectively.
+
+`0168_despatch_facilities` adds `facility_id` (NOT NULL) and `facility_defaulted` to `despatches`, backfilling from `despatch_lines` -> `stock_locations` when all lines agree on one facility and defaulting empty or legacy multi-site despatches to the workspace primary. In multi-site workspaces, those defaulted records require all-facilities access. The migration backfills historical `despatch` sync stamps for records with a known facility, and adding a `BEFORE INSERT` primary-facility default trigger.

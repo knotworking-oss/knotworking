@@ -74,6 +74,7 @@ export interface NavAccess {
   can: (moduleId: ModuleId, level?: ModuleAccessLevel) => boolean;
   /** Not a guest. */
   canEdit: boolean;
+  allFacilities?: boolean;
   /** Whether a module is active in this environment, whatever the viewer's own level. */
   isActive: (moduleId: ModuleId) => boolean;
 }
@@ -759,7 +760,7 @@ export const navAreas: readonly NavArea[] = [
             label: "Live cases",
             path: "quality/incidents",
             icon: Network,
-            show: (a) => a.can("despatch") && a.can("production"),
+            show: (a) => a.allFacilities !== false && a.can("despatch") && a.can("production"),
           },
           { label: "Trends", path: "quality/trends", icon: TrendingUp, show: needs("items") },
           { label: "Audit records", path: "quality/records", icon: FileText },

@@ -9,11 +9,14 @@ import {
   newId,
 } from "@knotworking/core";
 import type { Hono } from "hono";
+import type { FakeFacilities } from "./fake-facilities";
 
 /** API-shape stand-in for MCP tests. Stock, locks and eligibility are tested against the real API. */
-export function mountFakeDespatch(app: Hono, ws: string) {
+export function mountFakeDespatch(app: Hono, ws: string, facilities?: FakeFacilities) {
   const customers: Record<string, any>[] = [];
   const despatches: Record<string, any>[] = [];
+  const visible = (facilityId?: string) =>
+    !facilities || !facilityId || facilities.visible().some((f) => f.id === facilityId);
   const err = (code: string) => ({ error: { code, message: code } });
   app.get(`${ws}/customers`, (c) => {
     const q = customerListQuerySchema.safeParse(c.req.query());
@@ -50,16 +53,19 @@ export function mountFakeDespatch(app: Hono, ws: string) {
   app.get(`${ws}/customers/:id/sites`, (c) =>
     customers.some((r) => r.id === c.req.param("id")) ? c.json({ sites: [] }) : c.json(err("not_found"), 404),
   );
-  app.get(`${ws}/despatch/:id/operations`, (c) =>
-    despatches.some((r) => r.id === c.req.param("id"))
+  app.get(`${ws}/despatch/:id/operations`, (c) => {
+    const row = despatches.find((r) => r.id === c.req.param("id"));
+    return row && visible(row.facilityId)
       ? c.json({ packages: [], events: [], proofs: [], returns: [] })
-      : c.json(err("not_found"), 404),
-  );
+      : c.json(err("not_found"), 404);
+  });
   app.get(`${ws}/despatch`, (c) => {
     const q = despatchListQuerySchema.safeParse(c.req.query());
     if (!q.success) return c.json(err("invalid_input"), 400);
     const rows = despatches.filter(
       (r) =>
+        visible(r.facilityId) &&
+        (!q.data.facilityIds || q.data.facilityIds.includes(r.facilityId)) &&
         (q.data.status === "all" || r.status === q.data.status) &&
         (!q.data.customerId || r.customerId === q.data.customerId) &&
         (!q.data.from || r.despatchedOn >= q.data.from) &&
@@ -104,29 +110,34 @@ export function mountFakeDespatch(app: Hono, ws: string) {
   });
   app.get(`${ws}/despatch/:id`, (c) => {
     const row = despatches.find((r) => r.id === c.req.param("id"));
-    return row ? c.json(row) : c.json(err("not_found"), 404);
+    return row && visible(row.facilityId) ? c.json(row) : c.json(err("not_found"), 404);
   });
   app.post(`${ws}/despatch`, async (c) => {
     const parsed = despatchDraftSchema.safeParse(await c.req.json());
     if (!parsed.success) return c.json(err("invalid_input"), 400);
     const customer = customers.find((r) => r.id === parsed.data.customerId);
     if (!customer) return c.json(err("not_found"), 404);
+    const facilityId = parsed.data.facilityId ?? facilities?.state.primaryFacilityId ?? newId();
+    if (!visible(facilityId)) return c.json(err("not_found"), 404);
     const row = {
       id: newId(),
       status: "draft",
       reference: `DN-${despatches.length + 1}`,
       customerName: customer.name,
       ...parsed.data,
+      facilityId,
     };
     despatches.push(row);
     return c.json(row, 201);
   });
   app.put(`${ws}/despatch/:id`, async (c) => {
     const row = despatches.find((r) => r.id === c.req.param("id"));
-    if (!row) return c.json(err("not_found"), 404);
+    if (!row || !visible(row.facilityId)) return c.json(err("not_found"), 404);
     const parsed = despatchDraftSchema.safeParse(await c.req.json());
     if (!parsed.success) return c.json(err("invalid_input"), 400);
-    Object.assign(row, parsed.data);
+    const facilityId = parsed.data.facilityId ?? row.facilityId;
+    if (!visible(facilityId)) return c.json(err("not_found"), 404);
+    Object.assign(row, parsed.data, { facilityId });
     return c.json(row);
   });
   return { customers, despatches };

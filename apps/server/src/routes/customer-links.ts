@@ -52,7 +52,7 @@ export const staffCustomerLinkRoutes = new Hono<WorkspaceEnv>()
       c.var.user.id,
       expectedRevision,
       expiresInHours,
-      params.kind === "order-status" && canRead(c, "despatch"),
+      params.kind === "order-status" && canRead(c, "despatch") && c.var.facilities.all,
     );
     const url = new URL("/public/customer-access", c.var.appUrl);
     url.hash = token;

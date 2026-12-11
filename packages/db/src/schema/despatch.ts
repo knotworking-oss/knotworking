@@ -1,7 +1,20 @@
 import type { UnitCode, DespatchLoadInput } from "@knotworking/core";
-import { date, index, jsonb, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  date,
+  foreignKey,
+  index,
+  jsonb,
+  numeric,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { customerDeliverySites, customers } from "./customers";
+import { facilities } from "./facilities";
 import { pk, ts, workspaceRef } from "./helpers";
 import { items } from "./items";
 import { stockLocations, stockLots, stockMovements } from "./stock";
@@ -12,6 +25,15 @@ export const despatches = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /**
+     * Ship-from facility. Every line's stock location must belong to it. A BEFORE INSERT trigger
+     * fills an omitted one from the workspace primary.
+     */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0168 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     reference: text("reference").notNull(),
     status: text("status").$type<"draft" | "confirmed" | "voided">().notNull().default("draft"),
     customerId: uuid("customer_id")
@@ -50,8 +72,14 @@ export const despatches = pgTable(
     voidReason: text("void_reason"),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "despatches_workspace_facility_fk",
+    }),
     uniqueIndex("despatches_workspace_reference_key").on(t.workspaceId, t.reference),
     index("despatches_workspace_date_idx").on(t.workspaceId, t.despatchedOn),
+    index("despatches_workspace_facility_date_idx").on(t.workspaceId, t.facilityId, t.despatchedOn),
     index("despatches_customer_idx").on(t.customerId),
   ],
 );

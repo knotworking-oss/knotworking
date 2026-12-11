@@ -120,7 +120,17 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
   ["DELETE", /^\/routings\/[^/]+(?:\/draft)?$/, "all_facilities"],
   ["PUT", /^\/routings\/[^/]+\/draft$/, "all_facilities"],
   ["POST", /^\/routings\/[^/]+\/draft\/approve$/, "all_facilities"],
-  ["*", /^\/quality\/(recall-impact|recall-tests)(?:\/|$)/, "all_facilities"],
+  // Despatch: every despatch belongs to its ship-from facility and its lines' locations must match.
+  // Forward impact and recipient reports remain all_facilities above.
+  ["GET", /^\/despatch(?:\/[^/]+(?:\/operations)?)?$/, "scoped"],
+  ["POST", /^\/despatch$/, "scoped"],
+  ["PUT", /^\/despatch\/[^/]+$/, "scoped"],
+  [
+    "POST",
+    /^\/despatch\/[^/]+\/(?:confirm|void|allocate|unallocate|pack|load-check|proof|returns|returns\/[^/]+\/void)$/,
+    "scoped",
+  ],
+  ["*", /^\/quality\/(recall-impact|recall-tests|incidents)(?:\/|$)/, "all_facilities"],
   ["GET", /^\/bi\/(snapshots|packs)\/[^/]+$/, "all_facilities"],
   // One rule per route, never a wildcard: a new facility route stays unclassified (and fails
   // `route-classification.test.ts`) until someone decides how it treats facility scope.

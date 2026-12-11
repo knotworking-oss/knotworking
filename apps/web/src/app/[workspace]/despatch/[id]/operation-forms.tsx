@@ -35,10 +35,16 @@ export function OperationForms({
   slug: string;
   despatch: Despatch;
   operations: DespatchOperations;
-  locations: { id: string; name: string }[];
+  locations: { id: string; name: string; facilityId?: string }[];
   today: string;
 }) {
-  const { can } = useWorkspace();
+  const { can, canInFacility, facilities, facilityAccess } = useWorkspace();
+  const activeFacilityIds = new Set(facilities.filter((f) => f.status === "active").map((f) => f.id));
+  const returnLocations = locations.filter(
+    (l) =>
+      !l.facilityId ||
+      (activeFacilityIds.has(l.facilityId) && canInFacility("despatch", "manage", l.facilityId)),
+  );
   const router = useRouter();
   const [action, setAction] = useState(
     d.status === "confirmed" ? "proof" : !d.allocatedAt ? "allocate" : !d.packedAt ? "pack" : "load",
@@ -71,7 +77,7 @@ export function OperationForms({
       }),
     ),
   );
-  if (!can("despatch", "manage") || d.status === "voided") return null;
+  if (!canInFacility("despatch", "manage", d.facilityId) || d.status === "voided") return null;
   const line = d.lines.find((l) => l.id === lineId) ?? d.lines[0]!;
   const updatePack = (i: number, patch: Partial<Package>) =>
     setPacks(packs.map((p, j) => (i === j ? { ...p, ...patch } : p)));
@@ -434,7 +440,7 @@ export function OperationForms({
             <F label="Return receipt location">
               <select className={selectClass} name="location" required>
                 <option value="">Choose a quarantine storage location</option>
-                {locations.map((l) => (
+                {returnLocations.map((l) => (
                   <option value={l.id} key={l.id}>
                     {l.name}
                   </option>
@@ -458,7 +464,7 @@ export function OperationForms({
               A new, separate lot is created in QA quarantine. The original shipment stays recorded. Existing
               incident holds follow the return automatically.
             </p>
-            {can("quality") && can("production") && (
+            {facilityAccess.all && can("quality") && can("production") && (
               <div className="grid gap-2">
                 <Button type="button" variant="outline" onClick={loadCases}>
                   Load open incident cases

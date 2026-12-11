@@ -19,7 +19,7 @@ export function QualityNav({ slug }: { slug: string }) {
     ...(store?.can("items") ? [{ href: `${base}/authenticity`, label: "Authenticity" }] : []),
     ...(store?.can("stock") ? [{ href: `${base}/recall-tests`, label: "Recall tests" }] : []),
     { href: `${base}/recall-impact`, label: "Recall impact" },
-    ...(store?.can("despatch") && store?.can("production")
+    ...(store?.facilityAccess.all && store.can("despatch") && store.can("production")
       ? [{ href: `${base}/incidents`, label: "Live cases" }]
       : []),
     ...(store?.can("items") ? [{ href: `${base}/trends`, label: "Trends" }] : []),

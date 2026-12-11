@@ -8,8 +8,11 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { FacilityPicker } from "@/components/facilities";
 import type { Customer, Despatch, StockLot } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useFacilitySelection } from "@/lib/facilities";
+import { useWorkspace } from "@/lib/workspace-store";
 
 type Line = { lotId: string; locationId: string; label: string; quantity: string; unit: UnitCode };
 export function DespatchEditor({
@@ -22,6 +25,26 @@ export function DespatchEditor({
   initial?: Despatch;
 }) {
   const router = useRouter();
+  const { facilities, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
+  const { selection } = useFacilitySelection();
+  const writableFacilities = facilities.filter(
+    (f) => f.status === "active" && canInFacility("despatch", "write", f.id),
+  );
+  const pickerFacilities =
+    initial && !writableFacilities.some((f) => f.id === initial.facilityId)
+      ? [...writableFacilities, ...facilities.filter((f) => f.id === initial.facilityId)]
+      : writableFacilities;
+  const [facilityId, setFacilityId] = useState<string | null>(() => {
+    if (initial) return initial.facilityId;
+    if (Array.isArray(selection) && selection.length === 1) {
+      const picked = writableFacilities.find((f) => f.id === selection[0]);
+      if (picked) return picked.id;
+    }
+    if (defaultFacilityId && writableFacilities.some((f) => f.id === defaultFacilityId)) {
+      return defaultFacilityId;
+    }
+    return writableFacilities.length === 1 ? writableFacilities[0]!.id : null;
+  });
   const [customer, setCustomer] = useState<{ id: string; name: string; address: string } | null>(
     initial ? { id: initial.customerId, name: initial.customerName, address: initial.customerAddress } : null,
   );
@@ -68,8 +91,15 @@ export function DespatchEditor({
         setCustomers(page.customers);
         setCustomerTotal(page.total);
       } else {
+        if (!facilityId) {
+          setError("Choose a ship-from facility before searching for lots");
+          return;
+        }
         const page = await unwrap(
-          ws().stock.lots.$get({ param: { slug }, query: { q: lotQuery, status: "available", limit: "50" } }),
+          ws().stock.lots.$get({
+            param: { slug },
+            query: { q: lotQuery, status: "available", facilityIds: facilityId, limit: "50" },
+          }),
         );
         setLots(
           page.lots.filter(
@@ -113,6 +143,7 @@ export function DespatchEditor({
     setError("");
     const f = new FormData(e.currentTarget);
     const json = {
+      ...(facilityId ? { facilityId } : {}),
       customerId: customer.id,
       deliverySiteId: siteId || null,
       deliveryAddress: address,
@@ -239,6 +270,22 @@ export function DespatchEditor({
             />
           </label>
           <div className="grid gap-3 sm:grid-cols-2">
+            <FacilityPicker
+              id="despatch-facility"
+              label="Ship from"
+              facilities={pickerFacilities}
+              value={facilityId}
+              noun={facilityNoun}
+              disabled={busy}
+              onChange={(next) => {
+                if (next !== facilityId && lines.length > 0) {
+                  setLines([]);
+                }
+                setLots([]);
+                setLotTotal(0);
+                setFacilityId(next);
+              }}
+            />
             <label className="space-y-1 text-sm">
               Despatch date
               <Input type="date" name="despatchedOn" defaultValue={initial?.despatchedOn ?? today} required />

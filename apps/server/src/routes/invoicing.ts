@@ -30,7 +30,14 @@ const idParam = z.object({ id: z.uuid() });
 
 export const invoicingRoutes = new Hono<WorkspaceEnv>()
   .get("/invoicing", validate("query", invoiceListSchema), async (c) =>
-    c.json(await listCustomerDocuments(c.var.db, c.var.workspace.id, c.req.valid("query").offset)),
+    c.json(
+      await listCustomerDocuments(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query").offset,
+        c.var.facilities,
+      ),
+    ),
   )
   .post("/invoicing", validate("json", invoiceDraftSchema), async (c) => {
     const input = c.req.valid("json");
@@ -40,7 +47,14 @@ export const invoicingRoutes = new Hono<WorkspaceEnv>()
       if (input.kind === "sales" && useDespatch) assertModule(c, "despatch", "read");
     }
     return c.json(
-      await draftCustomerDocument(c.var.db, c.var.workspace.id, c.var.user.id, input, useDespatch),
+      await draftCustomerDocument(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        input,
+        useDespatch,
+        c.var.facilities,
+      ),
       201,
     );
   })
@@ -54,7 +68,9 @@ export const invoicingRoutes = new Hono<WorkspaceEnv>()
       c.json(await saveInvoicingSettings(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"))),
   )
   .get("/invoicing/:id", validate("param", idParam), async (c) => {
-    return c.json(await getCustomerDocument(c.var.db, c.var.workspace.id, c.req.valid("param").id));
+    return c.json(
+      await getCustomerDocument(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+    );
   })
   .patch("/invoicing/:id", validate("param", idParam), validate("json", invoiceEditSchema), async (c) =>
     c.json(
@@ -64,6 +80,7 @@ export const invoicingRoutes = new Hono<WorkspaceEnv>()
         c.var.user.id,
         c.req.valid("param").id,
         c.req.valid("json"),
+        c.var.facilities,
       ),
     ),
   )
@@ -81,6 +98,7 @@ export const invoicingRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -102,7 +120,12 @@ export const invoicingRoutes = new Hono<WorkspaceEnv>()
     },
   )
   .get("/invoicing/:id/pdf", validate("param", idParam), async (c) => {
-    const doc = await findCustomerDocument(c.var.db, c.var.workspace.id, c.req.valid("param").id);
+    const doc = await findCustomerDocument(
+      c.var.db,
+      c.var.workspace.id,
+      c.req.valid("param").id,
+      c.var.facilities,
+    );
     const pdf = await customerDocumentPdf(doc);
     c.header("Content-Type", "application/pdf");
     c.header("Content-Disposition", `attachment; filename="${doc.number}.pdf"`);

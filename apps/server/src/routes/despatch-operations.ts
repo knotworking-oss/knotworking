@@ -26,7 +26,9 @@ import {
 const idParam = z.object({ id: z.uuid() });
 export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
   .get("/despatch/:id/operations", validate("param", idParam), async (c) =>
-    c.json(await getDespatchOperations(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(
+      await getDespatchOperations(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+    ),
   )
   .post(
     "/despatch/:id/allocate",
@@ -42,6 +44,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -59,6 +62,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -76,6 +80,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -93,6 +98,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -110,6 +116,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -132,6 +139,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("param").id,
           c.req.valid("json"),
           c.var.activeModules.includes("food_items"),
+          c.var.facilities,
         ),
         201,
       );
@@ -152,6 +160,7 @@ export const despatchOperationRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("param").id,
           c.req.valid("param").returnId,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   );

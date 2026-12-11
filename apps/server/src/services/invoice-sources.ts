@@ -1,9 +1,11 @@
 import {
+  ALL_FACILITIES,
   currencyDigits,
   itemBaseUnit,
   newId,
   roundQuantity,
   serviceQuoteAmount,
+  type FacilityAccess,
   type InvoiceLine,
   type InvoiceParty,
 } from "@knotworking/core";
@@ -25,6 +27,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { assertDespatchFacility, despatchFacilityPredicate } from "./despatch-facility";
 
 export const invoiceConflict = (message: string) => new ApiError(409, "invoice_conflict", message);
 type Claim = Pick<typeof claims.$inferInsert, "kind" | "sourceId" | "orderLineId" | "quantity">;
@@ -246,7 +249,12 @@ function shipmentPrice(quantity: number, order: typeof salesOrderLines.$inferSel
   return digits ? `${value.slice(0, -digits)}.${value.slice(-digits)}` : value;
 }
 
-async function shipments(db: Executor, ws: string, filter: { despatchId: string } | { orderId: string }) {
+async function shipments(
+  db: Executor,
+  ws: string,
+  filter: { despatchId: string } | { orderId: string },
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const byOrder = "orderId" in filter;
   return db
     .select({
@@ -274,6 +282,7 @@ async function shipments(db: Executor, ws: string, filter: { despatchId: string 
       and(
         eq(despatchLines.workspaceId, ws),
         eq(despatches.status, "confirmed"),
+        despatchFacilityPredicate(access),
         byOrder ? eq(salesFulfilments.orderId, filter.orderId) : eq(despatches.id, filter.despatchId),
       ),
     )
@@ -333,12 +342,14 @@ export async function despatchInvoiceSource(
   ws: string,
   id: string,
   currency: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<Source> {
   const [despatch] = await db
     .select()
     .from(despatches)
     .where(and(eq(despatches.workspaceId, ws), eq(despatches.id, id)));
   if (!despatch) throw notFound("Dispatch");
+  assertDespatchFacility(access, despatch, "read", "Dispatch");
   if (despatch.status !== "confirmed")
     throw invoiceConflict("Confirm the dispatch before drafting an invoice");
   const deliveries = await shipments(db, ws, { despatchId: id });
@@ -360,6 +371,7 @@ export async function salesInvoiceSource(
   ws: string,
   id: string,
   useDespatch: boolean,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<Source> {
   const [order] = await db
     .select()
@@ -375,7 +387,7 @@ export async function salesInvoiceSource(
     reference: order.reference,
   };
   const delivered = useDespatch
-    ? await billableShipments(db, ws, await shipments(db, ws, { orderId: id }), order.currency)
+    ? await billableShipments(db, ws, await shipments(db, ws, { orderId: id }, access), order.currency)
     : { lines: [], claims: [] };
   // A cancelled order can still bill a real delivery. Direct billing requires confirmation.
   if (order.status !== "confirmed") return { ...identity, ...delivered };

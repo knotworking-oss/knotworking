@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { unitCodes } from "./items";
+import { facilityIdsQuery } from "./stock";
 
 export const despatchLotParamSchema = z.object({ lotId: z.uuid() });
 
@@ -14,6 +15,8 @@ const optionalText = (max: number) =>
 
 export const despatchDraftSchema = z
   .object({
+    /** Ship-from facility. Optional: derived from the lines' stock locations when omitted. */
+    facilityId: z.uuid().optional(),
     customerId: z.uuid(),
     deliverySiteId: z.uuid().nullable().optional(),
     despatchedOn: z.iso.date(),
@@ -48,6 +51,8 @@ export const despatchListQuerySchema = z
   .object({
     status: z.enum([...despatchStatuses, "all"]).default("all"),
     customerId: z.uuid().optional(),
+    /** Comma-separated facility ids: narrows to those the caller can see (the switcher's selection). */
+    facilityIds: facilityIdsQuery,
     from: z.iso.date().optional(),
     to: z.iso.date().optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),

@@ -7,6 +7,8 @@ import {
   hasModuleLevel,
 } from "@knotworking/core";
 import {
+  despatches,
+  despatchLines,
   lockWorkspaceLog,
   purchaseOrders,
   recordChanges,
@@ -170,6 +172,26 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
               409,
               "location_has_open_orders",
               `${openOrder.reference} still delivers to ${location.name}; change its delivery location before moving this location to another facility`,
+            );
+          }
+          const [draftDespatch] = await tx
+            .select({ id: despatches.id, reference: despatches.reference })
+            .from(despatchLines)
+            .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+            .where(
+              and(
+                eq(despatchLines.workspaceId, workspace.id),
+                eq(despatches.workspaceId, workspace.id),
+                eq(despatchLines.locationId, id),
+                eq(despatches.status, "draft"),
+              ),
+            )
+            .limit(1);
+          if (draftDespatch) {
+            throw new ApiError(
+              409,
+              "location_has_draft_despatches",
+              `${draftDespatch.reference} still picks from ${location.name}; change or void that draft before moving this location to another facility`,
             );
           }
         }

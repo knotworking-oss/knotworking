@@ -778,6 +778,81 @@ Object.assign(FIXTURES, {
     ...routingSurfaces,
     mcp: "n/a: list_job_cards and get_job_card call the token routes exercised above",
   },
+  despatch: {
+    create: async (h, facilityId) => {
+      const customerId = await once("despatch-customer", async () => {
+        const res = await created(
+          h.req("owner", "POST", "/customers", {
+            code: "LEAK-CUST",
+            name: "Leak Test Customer",
+            address: "10 High St",
+          }),
+        );
+        return res.id as string;
+      });
+      const itemId = await once("despatch-item", async () => {
+        const res = await created(
+          h.req("owner", "POST", "/items", {
+            code: "LEAK-FG",
+            name: "Leak Finished Product",
+            type: "finished",
+            unit: "each",
+          }),
+        );
+        return res.id as string;
+      });
+      const loc = await storeAt(h, facilityId);
+      const receipt = await created(
+        h.req("owner", "POST", "/stock/receipts", {
+          locationId: loc,
+          itemId,
+          quantity: 10,
+          unit: "each",
+          receivedOn: DAY,
+          reason: "Opening stock",
+        }),
+      );
+      const lotId = receipt.id as string;
+      productionCache.set(`despatch-lot:${facilityId}`, lotId);
+      const draft = await created(
+        h.req("owner", "POST", "/despatch", {
+          facilityId,
+          customerId,
+          despatchedOn: DAY,
+          lines: [{ lotId, locationId: loc, quantity: 2, unit: "each" }],
+        }),
+      );
+      return draft.id as string;
+    },
+    list: "/despatch",
+    get: (id) => `/despatch/${id}`,
+    write: (id) => ({
+      method: "PUT",
+      path: `/despatch/${id}`,
+      json: {
+        customerId: productionCache.get("despatch-customer")!,
+        despatchedOn: DAY,
+        lines: [
+          {
+            lotId: [...productionCache.entries()].find(([k]) => k.startsWith("despatch-lot:"))![1],
+            locationId: [...productionCache.entries()].find(([k]) => k.startsWith("store:"))![1],
+            quantity: 1,
+            unit: "each",
+          },
+        ],
+      },
+    }),
+    bootstrap: "n/a: despatches are fetched on demand",
+    search: "n/a: despatches are not indexed for search",
+    exports: async (h) => {
+      const lot = [...productionCache.entries()].find(([k]) => k.startsWith("despatch-lot:"))![1];
+      expect((await h.req("restricted", "GET", `/despatch/lots/${lot}/impact.csv`)).status).toBe(403);
+      expect((await h.req("restricted", "GET", `/despatch/lots/${lot}/impact`)).status).toBe(403);
+      expect((await h.req("restricted", "GET", `/despatch/lots/${lot}/recipients`)).status).toBe(403);
+    },
+    bi: "n/a: despatch movements flow through the stock_movements BI dataset covered above",
+    mcp: "n/a: list_despatches, get_despatch and draft_despatch call the token routes exercised above",
+  },
 } satisfies Partial<Record<SyncEntityType, LeakFixture>>);
 
 /**
@@ -845,9 +920,17 @@ describe("facility leak suite", () => {
     restrictedId = boot.users.find((u: { email: string }) => u.email === "marcus@knotworking.dev").id;
     for (const email of ["marcus@knotworking.dev", "priya@knotworking.dev"]) {
       const id = boot.users.find((u: { email: string }) => u.email === email).id;
-      for (const module of ["items", "stock", "bi"])
+      for (const module of ["items", "stock", "bi", "customers"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "write" }));
-      for (const module of ["recipes", "food_items", "labels", "production", "purchasing", "routings"])
+      for (const module of [
+        "recipes",
+        "food_items",
+        "labels",
+        "production",
+        "purchasing",
+        "routings",
+        "despatch",
+      ])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "manage" }));
     }
     a = (await okJson(h.req("owner", "POST", "/facilities", { code: "A", name: "Facility A" }), 201)).id;
@@ -880,8 +963,8 @@ describe("facility leak suite", () => {
     expect(missingFixtures(entitiesNeedingFixtures())).toEqual([]);
     // It bites: a module declaring a scoped entity without a fixture fails here.
     expect(
-      missingFixtures(entitiesNeedingFixtures([{ module: "despatch", entity: "despatch", cls: "required" }])),
-    ).toEqual(["despatch"]);
+      missingFixtures(entitiesNeedingFixtures([{ module: "haccp", entity: "haccp_plan", cls: "optional" }])),
+    ).toEqual(["haccp_plan"]);
   });
 
   it("runs against every registered facility fixture", () => {

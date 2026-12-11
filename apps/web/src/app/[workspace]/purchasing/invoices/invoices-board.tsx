@@ -27,7 +27,7 @@ import { Plus, SlidersHorizontal, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { FacilityChip } from "@/components/facilities";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { InvoiceStatusBadge, MatchStatusBadge } from "@/components/invoice-badges";
 import { formatPrice } from "@/components/purchasing-badges";
@@ -107,6 +107,7 @@ export function InvoicesBoard({
 
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Supplier invoices</h2>
@@ -210,7 +211,9 @@ export function InvoicesBoard({
                       >
                         {i.invoiceNumber}
                       </Link>
-                      {showFacility && <FacilityChip facilityId={i.facilityId} facilities={facilities} />}
+                      {showFacility && (
+                        <FacilityChip facilityId={i.facilityId} facilities={facilities} showGroup />
+                      )}
                     </div>
                   </TableCell>
                   <TableCell data-label="Supplier">{i.supplier.name}</TableCell>

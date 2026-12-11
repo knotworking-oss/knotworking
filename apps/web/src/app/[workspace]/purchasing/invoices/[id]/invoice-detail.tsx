@@ -68,7 +68,9 @@ export function InvoiceDetailView({
         <div className="flex flex-col gap-1">
           <h2 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight">
             {inv.supplier.name}
-            {facilities.length > 1 && <FacilityChip facilityId={inv.facilityId} facilities={facilities} />}
+            {facilities.length > 1 && (
+              <FacilityChip facilityId={inv.facilityId} facilities={facilities} showGroup />
+            )}
             <InvoiceStatusBadge status={inv.status} version={inv.version} />
             <MatchStatusBadge status={inv.matchStatus} />
           </h2>

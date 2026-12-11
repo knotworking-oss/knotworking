@@ -34,7 +34,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
-import { FacilityPicker } from "@/components/facilities";
+import { FacilityPicker, SyncFacilityUrl } from "@/components/facilities";
 import { SupplierApprovalBadge } from "@/components/item-badges";
 import { formatPrice } from "@/components/purchasing-badges";
 import { stackedTable } from "@/components/stacked-table";
@@ -74,20 +74,26 @@ const initialRow = (s: PurchaseSuggestion): RowState => ({
 /** The proposal: editable per row, then created as draft orders in one go. */
 export function SuggestionsBoard({
   slug,
+  facility,
+  selectedFacilityId,
   data,
   options,
 }: {
   slug: string;
+  facility?: string | undefined;
+  selectedFacilityId?: string | null;
   data: PurchaseSuggestions;
   options: OrderOptions;
 }) {
   const [created, setCreated] = useState<PurchaseOrderRow[] | null>(null);
-  // Re-initialise the rows when the data changes (after creating drafts, `onDraft` moves).
-  const version = JSON.stringify(
+  // Re-initialise the rows when the data or filtered facility changes.
+  const version = JSON.stringify([
+    selectedFacilityId ?? null,
     data.groups.map((g) => g.suggestions.map((s) => [s.item.id, s.onDraft.base])),
-  );
+  ]);
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       {created && (
         <Alert>
           <CircleCheck />
@@ -111,18 +117,27 @@ export function SuggestionsBoard({
           </AlertDescription>
         </Alert>
       )}
-      <SuggestionsForm key={version} slug={slug} data={data} options={options} onCreated={setCreated} />
+      <SuggestionsForm
+        key={version}
+        slug={slug}
+        selectedFacilityId={selectedFacilityId ?? null}
+        data={data}
+        options={options}
+        onCreated={setCreated}
+      />
     </div>
   );
 }
 
 function SuggestionsForm({
   slug,
+  selectedFacilityId,
   data,
   options,
   onCreated,
 }: {
   slug: string;
+  selectedFacilityId: string | null;
   data: PurchaseSuggestions;
   options: OrderOptions;
   onCreated: (orders: PurchaseOrderRow[]) => void;
@@ -135,11 +150,13 @@ function SuggestionsForm({
   const writableFacilityIds = new Set(writableFacilities.map((f) => f.id));
   const canWrite = writableFacilities.length > 0;
   const initialFacility =
-    defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
-      ? defaultFacilityId
-      : writableFacilities.length === 1
-        ? writableFacilities[0]!.id
-        : null;
+    selectedFacilityId && writableFacilityIds.has(selectedFacilityId)
+      ? selectedFacilityId
+      : defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
+        ? defaultFacilityId
+        : writableFacilities.length === 1
+          ? writableFacilities[0]!.id
+          : null;
   const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const eligibleLocations = options.locations.filter(
     (l) => writableFacilityIds.has(l.facilityId) && (!facilityId || l.facilityId === facilityId),

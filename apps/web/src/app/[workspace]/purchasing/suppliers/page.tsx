@@ -13,6 +13,7 @@ import {
 } from "@knotworking/ui/components/table";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { SyncFacilityUrl } from "@/components/facilities";
 import { SupplierApprovalBadge } from "@/components/item-badges";
 import { PageHeader } from "@/components/page-header";
 import { PerformancePercent } from "@/components/purchasing-badges";
@@ -72,6 +73,7 @@ export default async function SupplierPerformancePage({
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
         <div className="workspace-content flex flex-col gap-4 py-8">
+          <SyncFacilityUrl facility={search.facility} />
           <PurchasingNav slug={slug} />
           <div>
             <h2 className="text-xl font-semibold tracking-tight">Supplier performance</h2>

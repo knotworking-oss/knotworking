@@ -94,23 +94,26 @@ export function InvoiceDialog({
 }) {
   const currency = useWorkspaceCurrency();
   const router = useRouter();
-  const { facilities, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
+  const { facilities, facilityAccess, defaultFacilityId, facilityNoun, canInFacility } = useWorkspace();
   const revision = Boolean(invoice?.supersedesId);
   const writableFacilities = facilities.filter(
     (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
   );
   const pickerFacilities =
-    invoice && !writableFacilities.some((f) => f.id === invoice.facilityId)
+    invoice?.facilityId && !writableFacilities.some((f) => f.id === invoice.facilityId)
       ? [...facilities.filter((f) => f.id === invoice.facilityId), ...writableFacilities]
       : writableFacilities;
   const writableFacilityIds = new Set(writableFacilities.map((f) => f.id));
-  const initialFacility =
-    invoice?.facilityId ??
-    (defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
-      ? defaultFacilityId
-      : writableFacilities.length === 1
-        ? writableFacilities[0]!.id
-        : null);
+  const writableKey = writableFacilities.map((f) => f.id).join(",");
+  const initialFacility = invoice
+    ? invoice.facilityId
+    : facilityAccess.all
+      ? null
+      : defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
+        ? defaultFacilityId
+        : writableFacilities.length === 1
+          ? writableFacilities[0]!.id
+          : null;
   const [supplierId, setSupplierId] = useState(invoice?.supplierId ?? "");
   const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const [invoiceNumber, setInvoiceNumber] = useState(invoice?.invoiceNumber ?? "");
@@ -132,22 +135,22 @@ export function InvoiceDialog({
       purchasingApi().orders.$get({ param: { slug }, query: { supplierId, status: "all", limit: "200" } }),
     )
       .then((r) => {
-        if (live)
+        if (live) {
+          const activeWritable = new Set(writableKey ? writableKey.split(",") : []);
           setOrders(
             r.orders
               .filter(
-                (o) =>
-                  (o.status === "sent" || o.status === "closed") &&
-                  canInFacility("purchasing", "write", o.facilityId),
+                (o) => (o.status === "sent" || o.status === "closed") && activeWritable.has(o.facilityId),
               )
               .map((o) => ({ id: o.id, reference: o.reference, state: o.state, facilityId: o.facilityId })),
           );
+        }
       })
       .catch(() => live && setOrders([]));
     return () => {
       live = false;
     };
-  }, [slug, supplierId, canInFacility]);
+  }, [slug, supplierId, writableKey]);
 
   async function addOrder(orderId: string) {
     try {
@@ -215,7 +218,7 @@ export function InvoiceDialog({
       : revision && invoice
         ? orders.filter((o) => o.facilityId === invoice.facilityId)
         : orders;
-  const needsFacility = !hasOrderLines && pickerFacilities.length > 1 && !facilityId;
+  const needsFacility = !hasOrderLines && !facilityAccess.all && pickerFacilities.length > 0 && !facilityId;
   const net = parsed.reduce((sum, p) => sum + (p.quantity ?? 0) * (p.unitPrice ?? 0), 0);
   const vatValue = parseNumber(vat);
 
@@ -245,7 +248,9 @@ export function InvoiceDialog({
           dueDate: dueDate || null,
           vat: vatValue ?? 0,
           notes: notes.trim() || null,
-          ...(!revision && !hasOrderLines && facilityId && (!invoice || facilityId !== invoice.facilityId)
+          ...(!revision &&
+          !hasOrderLines &&
+          (invoice ? facilityId !== invoice.facilityId : facilityId !== null)
             ? { facilityId }
             : {}),
           lines: parsed.map(({ line, quantity, unitPrice }) =>
@@ -346,6 +351,7 @@ export function InvoiceDialog({
           id="inv-facility"
           facilities={pickerFacilities}
           value={facilityId}
+          mode={facilityAccess.all && !hasOrderLines ? "optional" : "required"}
           disabled={revision || hasOrderLines}
           noun={facilityNoun}
           onChange={setFacilityId}

@@ -26,7 +26,7 @@ import { Plus, SlidersHorizontal } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { FacilityChip } from "@/components/facilities";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import {
   formatPrice,
   OverdueBadge,
@@ -115,6 +115,7 @@ export function OrdersBoard({
 
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Purchase orders</h2>

@@ -71,7 +71,13 @@ export default async function SuggestionsPage({
             </Button>
           </form>
           {result.data ? (
-            <SuggestionsBoard slug={slug} data={result.data} options={options} />
+            <SuggestionsBoard
+              slug={slug}
+              facility={search.facility}
+              selectedFacilityId={selected !== "all" && selected.length === 1 ? selected[0] : null}
+              data={result.data}
+              options={options}
+            />
           ) : (
             <Alert>
               <Factory />

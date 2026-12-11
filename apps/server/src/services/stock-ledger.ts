@@ -3,6 +3,7 @@ import { workspaceToday } from "./time-zone";
 import { despatchAllocated } from "./despatch-allocations";
 /** Shared stock ledger contract: units, tenant-scoped lookups, balances, serializers and posting. */
 import {
+  ALL_FACILITIES,
   lotLocationKey,
   roundQuantity,
   itemBaseUnit,
@@ -25,7 +26,7 @@ import {
   type Transaction,
 } from "@knotworking/db";
 import { type SQL, and, eq, inArray, isNull, sql } from "drizzle-orm";
-import { facilityPredicate } from "../middleware/facilities";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { ApiError, badRequest, notFound } from "../errors";
 type ItemRow = typeof items.$inferSelect;
 type LocationRow = typeof stockLocations.$inferSelect;
@@ -175,9 +176,16 @@ export async function findLocation(db: Executor, workspaceId: string, id: string
   return row;
 }
 
-/** A location stock may be put into: it must not be archived. */
-export async function findActiveLocation(db: Executor, workspaceId: string, id: string) {
+/** A location stock may be put into: it must be authorized for the caller and not archived. */
+export async function findActiveLocation(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "write",
+) {
   const row = await findLocation(db, workspaceId, id);
+  assertFacilityAccess(access, row.facilityId, needed, "Location");
   if (row.status !== "active") throw archivedLocation(row.name);
   return row;
 }

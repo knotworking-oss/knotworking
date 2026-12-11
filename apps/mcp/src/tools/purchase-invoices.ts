@@ -394,7 +394,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
   // ── Credit notes ──
   const creditHeader = (n: {
     id: string;
-    facilityId: string;
+    facilityId: string | null;
     creditNoteNumber: string;
     status: string;
     creditDate: string;

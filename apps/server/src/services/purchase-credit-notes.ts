@@ -63,20 +63,33 @@ const strip = <T extends { workspaceId: string; deletedAt: Date | null }>(row: T
   return rest;
 };
 
-const noteChange = (row: NoteRow, facilityId: string): ChangeInput => ({
+const noteChange = (row: NoteRow, facilityId: string | null): ChangeInput => ({
   entity: "purchase_credit_note",
   entityId: row.id,
   action: "upsert",
   facilityId,
   data: strip(row),
 });
-const noteLineChange = (row: NoteLineRow, facilityId: string): ChangeInput => ({
+const noteLineChange = (row: NoteLineRow, facilityId: string | null): ChangeInput => ({
   entity: "purchase_credit_note_line",
   entityId: row.id,
   action: "upsert",
   facilityId,
   data: strip(row),
 });
+
+function assertInvoiceAccess(
+  access: FacilityAccess,
+  facilityId: string | null,
+  needed: "read" | "write",
+  what = "Credit note",
+) {
+  if (facilityId === null) {
+    if (!access.all) throw notFound(what);
+    return;
+  }
+  assertFacilityAccess(access, facilityId, needed, what);
+}
 
 // ─── Lookups ─────────────────────────────────────────────────────────────────
 
@@ -251,7 +264,7 @@ export async function getCreditNote(
 ) {
   const note = await findNote(db, workspaceId, id);
   const invoice = await findInvoice(db, workspaceId, note.invoiceId);
-  assertFacilityAccess(access, invoice.facilityId, "read", "Credit note");
+  assertInvoiceAccess(access, invoice.facilityId, "read", "Credit note");
   const [loaded] = await loadNotes(db, [note]);
   return { ...loaded!.summary, lines: loaded!.lines };
 }
@@ -521,12 +534,16 @@ async function assertNumberFree(
     )
     .limit(1);
   if (taken) {
-    throw new ApiError(
-      409,
-      "duplicate_credit_note_number",
-      `This supplier already has a credit note numbered ${number}`,
-      canSeeFacility(access, taken.facilityId) ? { creditNoteId: taken.id } : undefined,
-    );
+    const visible = taken.facilityId === null ? access.all : canSeeFacility(access, taken.facilityId);
+    if (visible) {
+      throw new ApiError(
+        409,
+        "duplicate_credit_note_number",
+        `This supplier already has a credit note numbered ${number}`,
+        { creditNoteId: taken.id },
+      );
+    }
+    throw new ApiError(409, "credit_note_number_unavailable", "This credit note number isn't available");
   }
 }
 
@@ -556,7 +573,7 @@ export async function createCreditNote(
     return await db.transaction(async (tx) => {
       await lockWorkspaceLog(tx, workspaceId);
       const invoice = await findInvoice(tx, workspaceId, input.invoiceId);
-      assertFacilityAccess(access, invoice.facilityId, "write", "Invoice");
+      assertInvoiceAccess(access, invoice.facilityId, "write", "Invoice");
       assertCreditable(invoice);
       await assertNumberFree(tx, workspaceId, invoice.supplierId, input.creditNoteNumber, access);
       const values = await lineValues(tx, invoice, input.lines);
@@ -603,7 +620,7 @@ export async function updateCreditNote(
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
     const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
-    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
+    assertInvoiceAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "draft") throw immutable(current);
     const { lines: lineInput, ...header } = patch;
     if (
@@ -663,7 +680,7 @@ export async function deleteCreditNote(
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
     const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
-    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
+    assertInvoiceAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "draft") throw immutable(current);
     const now = new Date();
     const lines = await tx
@@ -702,7 +719,7 @@ export async function approveCreditNote(
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
     const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
-    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
+    assertInvoiceAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "draft") {
       throw new ApiError(
         409,
@@ -741,7 +758,7 @@ export async function voidCreditNote(
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
     const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
-    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
+    assertInvoiceAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "approved") {
       throw new ApiError(
         409,
@@ -772,6 +789,7 @@ export async function approvedCreditLines(
   db: Executor,
   workspaceId: string,
   orderLineIds: readonly string[],
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   if (!orderLineIds.length) return [];
   return db
@@ -784,6 +802,7 @@ export async function approvedCreditLines(
     })
     .from(purchaseCreditNoteLines)
     .innerJoin(purchaseCreditNotes, eq(purchaseCreditNotes.id, purchaseCreditNoteLines.creditNoteId))
+    .innerJoin(purchaseInvoices, eq(purchaseInvoices.id, purchaseCreditNotes.invoiceId))
     .where(
       and(
         eq(purchaseCreditNoteLines.workspaceId, workspaceId),
@@ -792,6 +811,8 @@ export async function approvedCreditLines(
         isNull(purchaseCreditNoteLines.deletedAt),
         eq(purchaseCreditNotes.status, "approved"),
         isNull(purchaseCreditNotes.deletedAt),
+        isNull(purchaseInvoices.deletedAt),
+        facilityPredicate(access, purchaseInvoices.facilityId, "required"),
       ),
     );
 }

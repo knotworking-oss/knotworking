@@ -51,7 +51,7 @@ import { alias } from "drizzle-orm/pg-core";
 import { ApiError, badRequest, notFound } from "../errors";
 import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { itemSummary, num } from "./ports/stock";
-import { assertActiveFacility, chooseNewFacility } from "./production-facilities";
+import { assertActiveFacility } from "./production-facilities";
 
 /**
  * Purchasing module: supplier invoices and the three-way match (order, delivery, invoice).
@@ -97,13 +97,27 @@ const invoiceChange = (row: InvoiceRow): ChangeInput => ({
   facilityId: row.facilityId,
   data: strip(row),
 });
-const invoiceLineChange = (row: InvoiceLineRow, facilityId: string): ChangeInput => ({
+const invoiceLineChange = (row: InvoiceLineRow, facilityId: string | null): ChangeInput => ({
   entity: "purchase_invoice_line",
   entityId: row.id,
   action: "upsert",
   facilityId,
   data: strip(row),
 });
+
+/** Group-only invoices (`facilityId === null`) are visible and writable only with all-facilities access. */
+function assertInvoiceAccess(
+  access: FacilityAccess,
+  facilityId: string | null,
+  needed: "read" | "write",
+  what = "Invoice",
+) {
+  if (facilityId === null) {
+    if (!access.all) throw notFound(what);
+    return;
+  }
+  assertFacilityAccess(access, facilityId, needed, what);
+}
 
 // ─── Tolerances ──────────────────────────────────────────────────────────────
 
@@ -488,7 +502,7 @@ export async function getInvoice(
   access: FacilityAccess = ALL_FACILITIES,
 ) {
   const invoice = await findInvoice(db, workspaceId, id);
-  assertFacilityAccess(access, invoice.facilityId, "read", "Invoice");
+  assertInvoiceAccess(access, invoice.facilityId, "read", "Invoice");
   const [loaded] = await loadInvoices(db, workspaceId, [invoice]);
   const versions = await db
     .select({
@@ -656,12 +670,16 @@ async function assertNumberFree(
     )
     .limit(1);
   if (taken) {
-    throw new ApiError(
-      409,
-      "duplicate_invoice_number",
-      `This supplier already has an invoice numbered ${invoiceNumber}`,
-      canSeeFacility(access, taken.facilityId) ? { invoiceId: taken.id } : undefined,
-    );
+    const visible = taken.facilityId === null ? access.all : canSeeFacility(access, taken.facilityId);
+    if (visible) {
+      throw new ApiError(
+        409,
+        "duplicate_invoice_number",
+        `This supplier already has an invoice numbered ${invoiceNumber}`,
+        { invoiceId: taken.id },
+      );
+    }
+    throw new ApiError(409, "invoice_number_unavailable", "This invoice number isn't available");
   }
 }
 
@@ -762,7 +780,7 @@ export async function createInvoice(
     const supplier = await findSupplier(tx, workspaceId, input.supplierId);
     await assertNumberFree(tx, workspaceId, supplier.id, input.invoiceNumber, access);
     const { values, orderFacilityId } = await lineValues(tx, workspaceId, supplier.id, input.lines, access);
-    let facilityId: string;
+    let facilityId: string | null;
     if (orderFacilityId) {
       if (input.facilityId && input.facilityId !== orderFacilityId) {
         throw new ApiError(
@@ -774,15 +792,19 @@ export async function createInvoice(
       assertFacilityAccess(access, orderFacilityId, "write", "Facility");
       await assertActiveFacility(tx, workspaceId, orderFacilityId);
       facilityId = orderFacilityId;
+    } else if (input.facilityId) {
+      assertFacilityAccess(access, input.facilityId, "write", "Facility");
+      await assertActiveFacility(tx, workspaceId, input.facilityId);
+      facilityId = input.facilityId;
     } else {
-      facilityId = await chooseNewFacility(
-        tx,
-        workspaceId,
-        actorId,
-        access,
-        input.facilityId,
-        "supplier invoice",
-      );
+      if (!access.all) {
+        throw new ApiError(
+          403,
+          "facility_scope_required",
+          "Unmatched supplier invoices need all-facilities access, or choose a facility",
+        );
+      }
+      facilityId = null;
     }
     const [invoice] = await tx
       .insert(purchaseInvoices)
@@ -837,7 +859,7 @@ export async function updateInvoice(
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findInvoice(tx, workspaceId, id);
-    assertFacilityAccess(access, current.facilityId, "write", "Invoice");
+    assertInvoiceAccess(access, current.facilityId, "write", "Invoice");
     if (current.status !== "draft") throw immutable(current);
     const { lines: lineInput, ...header } = patch;
     const supplierId = header.supplierId ?? current.supplierId;
@@ -919,8 +941,18 @@ export async function updateInvoice(
     }
     const movedFacility = nextFacilityId !== current.facilityId;
     if (movedFacility) {
-      assertFacilityAccess(access, nextFacilityId, "write", "Facility");
-      await assertActiveFacility(tx, workspaceId, nextFacilityId);
+      if (nextFacilityId === null) {
+        if (!access.all) {
+          throw new ApiError(
+            403,
+            "facility_scope_required",
+            "Unmatched supplier invoices need all-facilities access, or choose a facility",
+          );
+        }
+      } else {
+        assertFacilityAccess(access, nextFacilityId, "write", "Facility");
+        await assertActiveFacility(tx, workspaceId, nextFacilityId);
+      }
     }
     const [row] = await tx
       .update(purchaseInvoices)
@@ -935,6 +967,7 @@ export async function updateInvoice(
     changes.push(invoiceChange(row!));
     if (movedFacility) {
       for (const site of [current.facilityId, nextFacilityId]) {
+        if (!site) continue;
         changes.push({
           entity: "facility_scope",
           entityId: site,
@@ -985,7 +1018,7 @@ export async function deleteInvoice(
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findInvoice(tx, workspaceId, id);
-    assertFacilityAccess(access, current.facilityId, "write", "Invoice");
+    assertInvoiceAccess(access, current.facilityId, "write", "Invoice");
     if (current.status !== "draft") throw immutable(current);
     const now = new Date();
     const lines = await tx
@@ -1021,7 +1054,7 @@ export async function reviseInvoice(
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findInvoice(tx, workspaceId, id);
-    assertFacilityAccess(access, current.facilityId, "write", "Invoice");
+    assertInvoiceAccess(access, current.facilityId, "write", "Invoice");
     if (current.status !== "approved") {
       throw new ApiError(
         409,
@@ -1125,7 +1158,18 @@ export async function approveInvoice(
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findInvoice(tx, workspaceId, id);
-    assertFacilityAccess(access, current.facilityId, "write", "Invoice");
+    assertInvoiceAccess(access, current.facilityId, "write", "Invoice");
+    if (current.supersedesId) {
+      const prior = await findInvoice(tx, workspaceId, current.supersedesId);
+      assertInvoiceAccess(access, prior.facilityId, "write", "Invoice");
+      if (prior.facilityId !== current.facilityId) {
+        throw new ApiError(
+          400,
+          "facility_mismatch",
+          "A revision must belong to the same facility as the invoice it supersedes",
+        );
+      }
+    }
     if (current.status !== "draft") {
       throw new ApiError(
         409,
@@ -1225,6 +1269,7 @@ export async function approvedInvoiceLines(
   db: Executor,
   workspaceId: string,
   orderLineIds: readonly string[],
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   if (!orderLineIds.length) return [];
   return db
@@ -1247,6 +1292,7 @@ export async function approvedInvoiceLines(
         isNull(purchaseInvoiceLines.deletedAt),
         eq(purchaseInvoices.status, "approved"),
         isNull(purchaseInvoices.deletedAt),
+        facilityPredicate(access, purchaseInvoices.facilityId, "required"),
       ),
     )
     .orderBy(asc(purchaseInvoices.approvedAt), asc(purchaseInvoiceLines.id));

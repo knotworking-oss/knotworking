@@ -2,6 +2,7 @@ import {
   attachmentTargets,
   isAttachmentTargetType,
   type AttachmentTargetType,
+  type FacilityAccess,
   type ModuleId,
 } from "@knotworking/core";
 import {
@@ -40,6 +41,8 @@ import {
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
 import type { PgColumn } from "drizzle-orm/pg-core";
+import { notFound } from "../errors";
+import { assertFacilityAccess } from "../middleware/facilities";
 import { findExpenseReceiptClaim } from "./expenses";
 
 /**
@@ -58,15 +61,48 @@ export interface AttachmentTarget {
   module: ModuleId;
   load(db: Executor, workspaceId: string, id: string): Promise<{ locked: boolean } | null>;
   /**
-   * The record's facility when its entity is facility-scoped (docs/plans/multi-site.md, section 5):
-   * its own column or its anchor's. Absent for targets that aren't scoped (every target today);
-   * a module that scopes a target adds it. Listing, downloading, attaching and deleting check it,
-   * and the attachment's sync changes carry it.
+   * Resolves the record's facility when its entity is facility-scoped (docs/plans/multi-site.md,
+   * section 5): returns `{ facilityId }` when the live record exists (`facilityId: null` for a
+   * group-only record like an unmatched invoice), or `null` when the record is missing or
+   * soft-deleted (so checks fail closed instead of treating a deleted parent as unscoped). Absent
+   * for unscoped targets.
    */
-  facility?(db: Executor, workspaceId: string, id: string): Promise<string | null>;
+  facility?(db: Executor, workspaceId: string, id: string): Promise<{ facilityId: string | null } | null>;
 }
 
-/** The facility of the record a file hangs on, or null (tasks, documents and unscoped targets). */
+/** Whether attachments on this target type are facility-scoped. */
+export function isScopedAttachmentTarget(entityType?: string | null): boolean {
+  return Boolean(
+    entityType && isAttachmentTargetType(entityType) && attachmentTargetRegistry[entityType].facility,
+  );
+}
+
+/**
+ * Checks facility access for a file on a scoped target. Unscoped targets return `null`. Scoped
+ * targets fail closed (404) when the parent is missing or soft-deleted, require `all` access for
+ * group-only parents (`facilityId: null`), and enforce `needed` otherwise.
+ */
+export async function assertAttachmentFacility(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess,
+  parent: { entityType?: string | null; entityId?: string | null },
+  needed: "read" | "write" = "read",
+): Promise<string | null> {
+  if (!parent.entityType || !parent.entityId || !isAttachmentTargetType(parent.entityType)) return null;
+  const resolve = attachmentTargetRegistry[parent.entityType].facility;
+  if (!resolve) return null;
+  const resolved = await resolve(db, workspaceId, parent.entityId);
+  if (!resolved) throw notFound("Attachment");
+  if (resolved.facilityId === null) {
+    if (!access.all) throw notFound("Attachment");
+    return null;
+  }
+  assertFacilityAccess(access, resolved.facilityId, needed, "Attachment");
+  return resolved.facilityId;
+}
+
+/** The facility of the record a file hangs on, or null (tasks, documents, unscoped, or group-only). */
 export async function attachmentFacility(
   db: Executor,
   workspaceId: string,
@@ -74,7 +110,8 @@ export async function attachmentFacility(
 ): Promise<string | null> {
   if (!parent.entityType || !parent.entityId || !isAttachmentTargetType(parent.entityType)) return null;
   const resolve = attachmentTargetRegistry[parent.entityType].facility;
-  return resolve ? resolve(db, workspaceId, parent.entityId) : null;
+  if (!resolve) return null;
+  return (await resolve(db, workspaceId, parent.entityId))?.facilityId ?? null;
 }
 
 interface TargetTable {
@@ -129,7 +166,7 @@ const targets: Record<
             isNull(purchaseOrders.deletedAt),
           ),
         );
-      return row?.facilityId ?? null;
+      return row ? { facilityId: row.facilityId } : null;
     },
   },
   // Approved invoices are immutable (a correction is a new version), and so is their evidence.
@@ -147,7 +184,7 @@ const targets: Record<
             isNull(purchaseInvoices.deletedAt),
           ),
         );
-      return row?.facilityId ?? null;
+      return row ? { facilityId: row.facilityId } : null;
     },
   },
   // An audit is final once completed or cancelled; its working papers can be added to until then.
@@ -174,7 +211,7 @@ const targets: Record<
             isNull(purchaseOrders.deletedAt),
           ),
         );
-      return row?.facilityId ?? null;
+      return row ? { facilityId: row.facilityId } : null;
     },
   },
   // A single line of a delivery (the receipt row itself): its own photos, never locked for the same reason.
@@ -194,7 +231,7 @@ const targets: Record<
             isNull(purchaseOrders.deletedAt),
           ),
         );
-      return row?.facilityId ?? null;
+      return row ? { facilityId: row.facilityId } : null;
     },
   },
   // Append-only: a calibration is never edited, so its certificate is final once filed.

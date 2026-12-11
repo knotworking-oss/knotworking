@@ -724,7 +724,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
       purchase_order_line: "derived:purchase_order",
       purchase_receipt: "derived:purchase_order",
       purchase_order_email: "derived:purchase_order",
-      purchase_invoice: "required",
+      purchase_invoice: "optional",
       purchase_invoice_line: "derived:purchase_invoice",
       purchase_credit_note: "derived:purchase_invoice",
       purchase_credit_note_line: "derived:purchase_credit_note",

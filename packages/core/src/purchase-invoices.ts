@@ -488,9 +488,10 @@ export const purchaseInvoiceCreateSchema = z
     supplierId: z.uuid(),
     /**
      * The facility the invoice is for. Default: the facility of the purchase orders it matches,
-     * else the caller's default or only writable facility (or the primary for all-facilities).
+     * or null (group-only, all-facilities access) for an unmatched invoice unless a facility is
+     * chosen explicitly.
      */
-    facilityId: z.uuid().optional(),
+    facilityId: z.uuid().nullable().optional(),
     /** The supplier's own invoice number; unique per supplier. */
     invoiceNumber: requiredText(60),
     invoiceDate: isoDate,
@@ -507,7 +508,7 @@ export type PurchaseInvoiceCreateInput = z.infer<typeof purchaseInvoiceCreateSch
 export const purchaseInvoiceUpdateSchema = z
   .object({
     supplierId: z.uuid(),
-    facilityId: z.uuid(),
+    facilityId: z.uuid().nullable(),
     invoiceNumber: requiredText(60),
     invoiceDate: isoDate,
     dueDate: isoDate.nullable(),

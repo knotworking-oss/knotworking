@@ -104,7 +104,7 @@ async function adjustmentMovements(
         visibleLocationFilter(db, workspaceId, access, stockMovements.locationId),
       ),
     );
-  const loaded = await loadGraph(db, workspaceId, [], [...new Set(rows.map((r) => r.lotId))]);
+  const loaded = await loadGraph(db, workspaceId, [], [...new Set(rows.map((r) => r.lotId))], access);
   return {
     loaded,
     movements: rows.map((r) => ({
@@ -253,6 +253,8 @@ async function liveReport(
     db,
     workspaceId,
     rows.map((r) => r.id),
+    [],
+    access,
   );
   const rates = await absorptionRateEntries(db, workspaceId);
   const outputs = [...new Set(rows.map((r) => r.outputItemId))]
@@ -693,6 +695,7 @@ export async function getStockValuation(
     workspaceId,
     [],
     rows.map((r) => r.lot.id),
+    access,
   );
   const valuation = stockValuation({
     units: new Map(rows.map((r) => [r.item.id, r.item.unit])),

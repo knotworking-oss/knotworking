@@ -11,8 +11,10 @@ import {
 import { users, workspaceMembers, workspaces, type Database } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { notFound } from "../errors";
+import { assertAttachmentFacility } from "./attachment-targets";
 import { findAttachment } from "./attachments";
 import { assertExpenseReceiptRead } from "./expenses";
+import { loadFacilityAccess } from "./facility-access";
 import { assertCandidateVisible, recruitmentViewer } from "./recruitment";
 import { memberModuleLevels } from "./module-access";
 
@@ -178,5 +180,9 @@ export async function redeemAttachmentLink(
       throw gone;
     });
   }
+  const facilities = await loadFacilityAccess(db, payload.w, { userId: payload.u, role: member.role });
+  await assertAttachmentFacility(db, payload.w, facilities, row, "read").catch(() => {
+    throw gone;
+  });
   return row;
 }

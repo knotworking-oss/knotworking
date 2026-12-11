@@ -64,7 +64,7 @@ describe("module route table", () => {
       { module: "purchasing", entity: "purchase_order_line", cls: "derived:purchase_order" },
       { module: "purchasing", entity: "purchase_receipt", cls: "derived:purchase_order" },
       { module: "purchasing", entity: "purchase_order_email", cls: "derived:purchase_order" },
-      { module: "purchasing", entity: "purchase_invoice", cls: "required" },
+      { module: "purchasing", entity: "purchase_invoice", cls: "optional" },
       { module: "purchasing", entity: "purchase_invoice_line", cls: "derived:purchase_invoice" },
       { module: "purchasing", entity: "purchase_credit_note", cls: "derived:purchase_invoice" },
       { module: "purchasing", entity: "purchase_credit_note_line", cls: "derived:purchase_credit_note" },

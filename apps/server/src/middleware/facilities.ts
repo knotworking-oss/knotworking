@@ -115,6 +115,23 @@ const STAMPED_MODULE_ENTITIES: ReadonlySet<string> = new Set(
     .filter((e) => mustStampFacility(e.cls))
     .map((e) => e.entity),
 );
+/**
+ * Entities whose null-stamped sync changes are visible ONLY with all-facilities access:
+ * required/derived-from-required entities (legacy pre-upgrade events) plus supplier invoices and
+ * credit notes (where null means an unmatched or legacy multi-facility group-only invoice).
+ */
+const ALL_FACILITIES_WHEN_NULL: ReadonlySet<string> = new Set([
+  ...STAMPED_MODULE_ENTITIES,
+  "purchase_invoice",
+  "purchase_invoice_line",
+  "purchase_credit_note",
+  "purchase_credit_note_line",
+]);
+/** Attachment target types whose parent entity is facility-scoped (including receipt lines). */
+const STAMPED_ATTACHMENT_TARGETS: ReadonlySet<string> = new Set([
+  ...ALL_FACILITIES_WHEN_NULL,
+  "purchase_receipt_line",
+]);
 
 /**
  * Drops sync-log changes stamped with a facility the viewer can't see, after module filtering.
@@ -127,9 +144,19 @@ export function filterChangesByFacility(
 ): SyncChange[] {
   const out: SyncChange[] = [];
   for (const { facilityId, ...change } of changes) {
-    // Legacy events of module entities that now need a stamp (stock locations and movements,
-    // production lines and batches and their records) predate it. Only group viewers can replay them.
-    if (!access.all && facilityId === null && STAMPED_MODULE_ENTITIES.has(change.entity)) continue;
+    // Legacy events of required/derived entities and group-only supplier invoices/credit notes
+    // carry a null stamp and are visible only to all-facilities viewers.
+    if (!access.all && facilityId === null && ALL_FACILITIES_WHEN_NULL.has(change.entity)) continue;
+    // Historical or group-only attachments on scoped module records likewise stay hidden.
+    if (
+      !access.all &&
+      facilityId === null &&
+      change.entity === "attachment" &&
+      typeof change.data?.entityType === "string" &&
+      STAMPED_ATTACHMENT_TARGETS.has(change.data.entityType)
+    ) {
+      continue;
+    }
     if (facilityId === null || access.all || access.ids.has(facilityId)) out.push(change);
   }
   return out;

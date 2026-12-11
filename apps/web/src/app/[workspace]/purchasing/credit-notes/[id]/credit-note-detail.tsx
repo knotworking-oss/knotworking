@@ -60,7 +60,9 @@ export function CreditNoteDetailView({
         <div className="flex flex-col gap-1">
           <h2 className="flex flex-wrap items-center gap-2 text-xl font-semibold tracking-tight">
             {cn.supplier.name}
-            {facilities.length > 1 && <FacilityChip facilityId={cn.facilityId} facilities={facilities} />}
+            {facilities.length > 1 && (
+              <FacilityChip facilityId={cn.facilityId} facilities={facilities} showGroup />
+            )}
             <CreditNoteStatusBadge status={cn.status} />
           </h2>
           <p className="text-sm text-muted-foreground">

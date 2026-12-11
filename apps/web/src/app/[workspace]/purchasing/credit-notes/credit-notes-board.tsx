@@ -25,7 +25,7 @@ import { Plus, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
-import { FacilityChip } from "@/components/facilities";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { CreditNoteStatusBadge } from "@/components/invoice-badges";
 import { formatPrice } from "@/components/purchasing-badges";
 import { useWorkspaceCurrency } from "@/lib/workspace-time";
@@ -99,6 +99,7 @@ export function CreditNotesBoard({
 
   return (
     <div className="flex flex-col gap-4">
+      <SyncFacilityUrl facility={facility} />
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Supplier credit notes</h2>
@@ -195,7 +196,9 @@ export function CreditNotesBoard({
                       >
                         {c.creditNoteNumber}
                       </Link>
-                      {showFacility && <FacilityChip facilityId={c.facilityId} facilities={facilities} />}
+                      {showFacility && (
+                        <FacilityChip facilityId={c.facilityId} facilities={facilities} showGroup />
+                      )}
                     </div>
                   </TableCell>
                   <TableCell data-label="Supplier">{c.supplier.name}</TableCell>

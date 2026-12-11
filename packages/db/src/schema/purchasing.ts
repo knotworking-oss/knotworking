@@ -296,13 +296,12 @@ export const purchaseInvoices = pgTable(
     workspaceId: workspaceRef(),
     /**
      * The facility the invoice is for: the facility of the orders it matches (all its order lines
-     * are on orders there), or chosen for an invoice of charges only. Its lines and credit notes
-     * follow it. A BEFORE INSERT trigger fills an omitted one with the workspace primary.
+     * are on orders there), or explicitly chosen for a site charge-only invoice. Null for an
+     * unmatched or legacy multi-facility invoice, which is visible only with all-facilities access.
+     * Its lines and credit notes follow it.
      */
-    facilityId: uuid("facility_id")
-      .notNull()
-      .default(sql`null`),
-    /** Assigned to the primary during the 0166 upgrade of a multi-facility workspace: for review. */
+    facilityId: uuid("facility_id"),
+    /** Flagged during the 0166 upgrade for legacy multi-facility invoices requiring admin review. */
     facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     supplierId: uuid("supplier_id").notNull(),
     invoiceNumber: text("invoice_number").notNull(),

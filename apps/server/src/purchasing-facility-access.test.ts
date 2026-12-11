@@ -53,6 +53,7 @@ describe("purchasing facility access", () => {
       "items",
       "recipes",
       "stock",
+      "sales",
       "demand",
       "purchasing",
       "production",
@@ -282,8 +283,41 @@ describe("purchasing facility access", () => {
     );
     expect(dup.status).toBe(409);
     const dupBody = await dup.json();
-    expect(dupBody.error.code).toBe("duplicate_invoice_number");
+    expect(dupBody.error.code).toBe("invoice_number_unavailable");
     expect(JSON.stringify(dupBody)).not.toContain(southInvoice.id);
+    expect(JSON.stringify(dupBody)).not.toContain("already has");
+
+    // Unmatched charge-only invoices stay group-only (null facility) and require all-facilities access.
+    const unmatchedByOwner = await ok(
+      req("POST", "/purchasing/invoices", {
+        supplierId,
+        invoiceNumber: "INV-GROUP-1",
+        invoiceDate: day,
+        lines: [{ kind: "charge", description: "Head office fee", quantity: 1, unitPrice: 25 }],
+      }),
+      201,
+    );
+    expect(unmatchedByOwner.facilityId).toBeNull();
+    expect((await req("GET", `/purchasing/invoices/${unmatchedByOwner.id}`, undefined, member)).status).toBe(
+      404,
+    );
+    const memberInvoices = await ok(req("GET", "/purchasing/invoices?status=all", undefined, member));
+    expect(JSON.stringify(memberInvoices)).not.toContain(unmatchedByOwner.id);
+    expect(
+      (
+        await req(
+          "POST",
+          "/purchasing/invoices",
+          {
+            supplierId,
+            invoiceNumber: "INV-GROUP-2",
+            invoiceDate: day,
+            lines: [{ kind: "charge", description: "Unscoped charge", quantity: 1, unitPrice: 5 }],
+          },
+          member,
+        )
+      ).status,
+    ).toBe(403);
   });
 
   it("scopes approval notifications, attachments, accounting prep, lot costing and supplier_otif", async () => {
@@ -379,12 +413,15 @@ describe("purchasing facility access", () => {
       getPreparableInvoice(ctx.handle.db, workspace.id, conn.id, southInvoice.id, northOnlyAccess),
     ).rejects.toMatchObject({ status: 404 });
 
-    // Costing lot detail hides South's PO receipt from North-only member even though some of the lot is at North.
+    // Costing lot detail hides South's PO receipt AND derived receipt/invoice price from North-only member.
     const lotCost = await ok(req("GET", `/costing/lots/${sharedLotId}`, undefined, member));
-    expect(JSON.stringify(lotCost.receipts)).not.toContain(southOrder.id);
-    expect(JSON.stringify(lotCost.receipts)).not.toContain(southOrder.reference);
+    expect(lotCost.receipts).toEqual([]);
+    expect(lotCost.source).toBe("missing");
+    expect(lotCost.unitCost).toBeNull();
     const ownerLotCost = await ok(req("GET", `/costing/lots/${sharedLotId}`, undefined, owner));
     expect(JSON.stringify(ownerLotCost.receipts)).toContain(southOrder.id);
+    expect(ownerLotCost.source).toBe("invoice");
+    expect(ownerLotCost.unitCost).toBe(3);
 
     // Receive the remaining 9 kg on North's order so North is 100% OTIF while South is 0% (overall 50%).
     await ok(
@@ -434,5 +471,105 @@ describe("purchasing facility access", () => {
     );
     expect(otifAll.rows[0]?.supplier_otif).toBe(50);
     expect(otifNorth.rows[0]?.supplier_otif).toBe(100);
+  });
+
+  it("closes review regressions: link revocation, receiving replay, demand supply, reassignment, cross-site ref, archived location, moved approval", async () => {
+    // 1. Signed attachment link stops working once member loses access to the PO's facility.
+    await restrict([{ facilityId: north, cap: "full" }]);
+    const upload = async (entityType: string, entityId: string) => {
+      const form = new FormData();
+      form.set("entityType", entityType);
+      form.set("entityId", entityId);
+      form.set("file", new File(["spec"], "spec.txt", { type: "text/plain" }));
+      const res = await ctx.app.request("/v1/workspaces/acme/attachments", {
+        method: "POST",
+        body: form,
+        headers: { cookie: owner, origin: "http://localhost:3000" },
+      });
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { id: string }).id;
+    };
+    const northFile = await upload("purchase_order", northOrder.id);
+    const link = await ok(req("GET", `/attachments/${northFile}/link`, undefined, member));
+    const linkPath = new URL(link.url).pathname.replace(/^\/api/, "");
+    expect((await ctx.app.request(linkPath)).status).toBe(200);
+    await restrict([{ facilityId: south, cap: "full" }]);
+    expect((await ctx.app.request(linkPath)).status).toBe(404);
+
+    // 2. Receiving commandId replay re-checks facility access after access is revoked.
+    await restrict([{ facilityId: north, cap: "full" }]);
+    const cmdId = newId();
+    const replayOrder = await ok(
+      req("POST", "/purchasing/orders", {
+        supplierId,
+        deliveryLocationId: northStore,
+        expectedOn: day,
+        lines: [{ kind: "stock", itemId: flourId, quantity: 5, unit: "kg", unitPrice: 3 }],
+      }),
+      201,
+    );
+    await ok(req("POST", `/purchasing/orders/${replayOrder.id}/send`, { orderedOn: day }));
+    const payload = {
+      commandId: cmdId,
+      receivedOn: day,
+      lines: [{ lineId: replayOrder.lines[0].id, outcome: "accepted", quantity: 2, locationId: northStore }],
+    };
+    await ok(req("POST", `/purchasing/orders/${replayOrder.id}/receipts`, payload, member), 201);
+    await restrict([{ facilityId: south, cap: "full" }]);
+    expect((await req("POST", `/purchasing/orders/${replayOrder.id}/receipts`, payload, member)).status).toBe(
+      404,
+    );
+
+    // 3. Cross-site receipt does not leak North's PO reference into South's stock ledger.
+    const southMoves = await ok(req("GET", `/stock/movements?locationId=${southStore}`, undefined, member));
+    expect(JSON.stringify(southMoves)).not.toContain(northOrder.reference);
+
+    // 4. Demand material plan hides South's PO from North-only member.
+    await restrict([{ facilityId: north, cap: "full" }]);
+    const planNorth = await ok(req("GET", "/demand/material-plan", undefined, member));
+    expect(JSON.stringify(planNorth)).not.toContain(southOrder.reference);
+    expect(JSON.stringify(planNorth)).not.toContain(southOrder.id);
+
+    // 5. Reassigning a stock location is refused while an open PO delivers there.
+    const reassign = await req("PUT", `/facilities/assignments/stock/${northStore}`, { facilityId: south });
+    expect(reassign.status).toBe(409);
+    expect((await reassign.json()).error.code).toBe("location_has_open_orders");
+
+    // 6. An archived location at South answers 404 (not 409 naming South's location) to North-only member.
+    const archivedSouthLoc = await ok(
+      req("POST", "/stock/locations", { name: "Secret South Vault", facilityId: south }),
+      201,
+    );
+    await ok(req("PATCH", `/stock/locations/${archivedSouthLoc.id}`, { status: "archived" }));
+    const useArchived = await req(
+      "POST",
+      "/purchasing/orders",
+      {
+        supplierId,
+        deliveryLocationId: archivedSouthLoc.id,
+        lines: [{ kind: "stock", itemId: flourId, quantity: 1, unit: "kg" }],
+      },
+      member,
+    );
+    expect(useArchived.status).toBe(404);
+    expect(JSON.stringify(await useArchived.json())).not.toContain("Secret South Vault");
+
+    // 7. Moving a draft PO from North to South hides its approval notification from North-only manager.
+    await ok(req("PUT", "/purchasing/settings", { sendApprovalThreshold: 10 }));
+    const movable = await ok(
+      req("POST", "/purchasing/orders", {
+        supplierId,
+        facilityId: north,
+        expectedOn: day,
+        lines: [{ kind: "non_stock", description: "Audit", quantity: 1, unitPrice: 100 }],
+      }),
+      201,
+    );
+    const beforeMove = await ok(req("GET", "/notifications?limit=50", undefined, member));
+    expect(JSON.stringify(beforeMove)).toContain(movable.id);
+    await ok(req("PATCH", `/purchasing/orders/${movable.id}`, { facilityId: south }));
+    const afterMove = await ok(req("GET", "/notifications?limit=50", undefined, member));
+    expect(JSON.stringify(afterMove)).not.toContain(movable.id);
+    await ok(req("PUT", "/purchasing/settings", { sendApprovalThreshold: null }));
   });
 });

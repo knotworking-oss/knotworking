@@ -1,6 +1,7 @@
 import {
   addedMentions,
   canApproveSopVersion,
+  canSeeFacility,
   describeNotification,
   facilityCap,
   hasModuleLevel,
@@ -799,6 +800,28 @@ function scope(workspaceId: string, userId: string, see: NotificationVisibility 
   if (see.facilities) {
     const inScope = facilityPredicate(see.facilities, notifications.facilityId, "optional");
     if (inScope) where.push(inScope);
+    if (!see.facilities.all) {
+      // Purchase-order approval notifications require current `full` access at the order's current facility
+      // (and never leak legacy unstamped approval rows).
+      const writableIds = [...see.facilities.ids].filter((id) => facilityCap(see.facilities!, id) === "full");
+      if (writableIds.length === 0) {
+        where.push(ne(notifications.type, "purchase_order_approval_needed"));
+      } else {
+        where.push(
+          or(
+            ne(notifications.type, "purchase_order_approval_needed"),
+            sql`exists (
+              select 1 from purchase_orders po
+              where po.workspace_id = ${notifications.workspaceId}
+                and po.deleted_at is null
+                and (${notifications.data}->>'subjectId') ~ '^[0-9a-fA-F-]{36}$'
+                and po.id = (${notifications.data}->>'subjectId')::uuid
+                and po.facility_id = any(${`{${writableIds.join(",")}}`}::uuid[])
+            )`,
+          )!,
+        );
+      }
+    }
   }
   if (see.modules) {
     if (!see.modules.includes("food_items")) where.push(ne(notifications.type, "recipe_allergen_drift"));
@@ -1048,7 +1071,7 @@ export async function sendNotificationEmails(
         .leftJoin(documents, onDocument)
         .where(and(owned, visible));
       const [recipient] = await db
-        .select({ email: users.email, enabled: workspaceMembers.notifyEmail })
+        .select({ email: users.email, enabled: workspaceMembers.notifyEmail, role: workspaceMembers.role })
         .from(workspaceMembers)
         .innerJoin(users, eq(users.id, workspaceMembers.userId))
         .where(
@@ -1073,9 +1096,35 @@ export async function sendNotificationEmails(
       const active = await getActiveWorkspaceModules(db, n.workspaceId, available);
       const access = (await memberAccess(db, n.workspaceId, active)).get(n.userId);
       const owner = n.module ?? (n.taskId ? "tasks" : n.data.documentId ? "docs" : null);
+      let facilityHidden = false;
+      if (recipient) {
+        const facAccess = await loadFacilityAccess(db, n.workspaceId, {
+          userId: n.userId,
+          role: recipient.role,
+        });
+        if (n.type === "purchase_order_approval_needed") {
+          const subjectId = typeof n.data.subjectId === "string" ? n.data.subjectId : null;
+          const [po] = subjectId
+            ? await db
+                .select({ facilityId: purchaseOrders.facilityId })
+                .from(purchaseOrders)
+                .where(
+                  and(
+                    eq(purchaseOrders.workspaceId, n.workspaceId),
+                    eq(purchaseOrders.id, subjectId),
+                    isNull(purchaseOrders.deletedAt),
+                  ),
+                )
+            : [];
+          facilityHidden = !po || facilityCap(facAccess, po.facilityId) !== "full";
+        } else if (n.facilityId != null) {
+          facilityHidden = !canSeeFacility(facAccess, n.facilityId);
+        }
+      }
       if (
         !subjectVisible ||
         !recipient?.enabled ||
+        facilityHidden ||
         preference?.email === false ||
         (owner && !hasModuleLevel(access?.[owner], "read")) ||
         (n.type === "expense_claim_submitted" && !hasModuleLevel(access?.expenses, "manage")) ||

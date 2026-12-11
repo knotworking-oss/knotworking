@@ -8,9 +8,10 @@ import {
   type MaterialConversionLineage,
   type MaterialSelection,
 } from "@knotworking/core";
-import { materialConversions, type Database } from "@knotworking/db";
-import { desc, eq } from "drizzle-orm";
+import { materialConversions, productionBatches, purchaseOrders, type Database } from "@knotworking/db";
+import { and, desc, eq, isNull, or } from "drizzle-orm";
 import { ApiError, badRequest } from "../errors";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { executeLedgerCommand } from "./ledger-command";
 import { projectMaterialPlan } from "./material-planning";
 import { deliverNotifications, type NotificationRow } from "./notifications";
@@ -30,9 +31,14 @@ const stalePlan = () =>
     "Material requirements changed. Refresh and review the plan again.",
   );
 
-export async function listMaterialConversions(db: Database, workspaceId: string, offset: number) {
+export async function listMaterialConversions(
+  db: Database,
+  workspaceId: string,
+  offset: number,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const pageSize = 50;
-  const conversions = await db
+  const baseQuery = db
     .select({
       id: materialConversions.id,
       commandId: materialConversions.commandId,
@@ -43,8 +49,37 @@ export async function listMaterialConversions(db: Database, workspaceId: string,
       purchaseLineId: materialConversions.purchaseLineId,
       createdAt: materialConversions.createdAt,
     })
-    .from(materialConversions)
-    .where(eq(materialConversions.workspaceId, workspaceId))
+    .from(materialConversions);
+  const conversions = await (
+    access.all
+      ? baseQuery.where(eq(materialConversions.workspaceId, workspaceId))
+      : baseQuery
+          .leftJoin(
+            purchaseOrders,
+            and(
+              eq(purchaseOrders.id, materialConversions.destinationId),
+              eq(purchaseOrders.workspaceId, workspaceId),
+              isNull(purchaseOrders.deletedAt),
+            ),
+          )
+          .leftJoin(
+            productionBatches,
+            and(
+              eq(productionBatches.id, materialConversions.destinationId),
+              eq(productionBatches.workspaceId, workspaceId),
+              isNull(productionBatches.deletedAt),
+            ),
+          )
+          .where(
+            and(
+              eq(materialConversions.workspaceId, workspaceId),
+              or(
+                facilityPredicate(access, purchaseOrders.facilityId),
+                facilityPredicate(access, productionBatches.facilityId),
+              ),
+            ),
+          )
+  )
     .orderBy(desc(materialConversions.createdAt), desc(materialConversions.id))
     .limit(pageSize + 1)
     .offset(offset);
@@ -71,7 +106,7 @@ export async function convertMaterialProposals(
     input,
     input,
     async (tx) => {
-      const plan = await projectMaterialPlan(tx, workspaceId, input.query);
+      const plan = await projectMaterialPlan(tx, workspaceId, input.query, access);
       if (plan.snapshot !== input.snapshot) throw stalePlan();
 
       const periods = new Map<string, { item: PlannedItem; period: Period }>();
@@ -203,6 +238,45 @@ export async function convertMaterialProposals(
         purchaseLineId: materialConversions.purchaseLineId,
       });
       return { commandId: input.commandId, conversions: created };
+    },
+    async (tx) => {
+      // On replay of an earlier commandId, verify the actor still has write access at every
+      // destination facility produced by that command.
+      if (access.all) return;
+      const existing = await tx
+        .select({
+          poFacilityId: purchaseOrders.facilityId,
+          batchFacilityId: productionBatches.facilityId,
+        })
+        .from(materialConversions)
+        .leftJoin(
+          purchaseOrders,
+          and(
+            eq(purchaseOrders.id, materialConversions.destinationId),
+            eq(purchaseOrders.workspaceId, workspaceId),
+            isNull(purchaseOrders.deletedAt),
+          ),
+        )
+        .leftJoin(
+          productionBatches,
+          and(
+            eq(productionBatches.id, materialConversions.destinationId),
+            eq(productionBatches.workspaceId, workspaceId),
+            isNull(productionBatches.deletedAt),
+          ),
+        )
+        .where(
+          and(
+            eq(materialConversions.workspaceId, workspaceId),
+            eq(materialConversions.actorId, actorId),
+            eq(materialConversions.commandId, input.commandId),
+          ),
+        );
+      for (const row of existing) {
+        const fac = row.poFacilityId ?? row.batchFacilityId;
+        if (!fac) throw new ApiError(404, "not_found", "Conversion destination not found");
+        assertFacilityAccess(access, fac, "write", "Conversion");
+      }
     },
   );
   void deliverNotifications(db, notified);

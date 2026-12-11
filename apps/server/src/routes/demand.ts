@@ -76,13 +76,20 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
       ? { available: false as const, missing }
       : {
           available: true as const,
-          ...(await getMaterialPlan(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+          ...(await getMaterialPlan(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
         };
     return c.json(plan);
   })
   .get("/demand/material-conversions", validate("query", conversionListQuery), async (c) => {
     for (const module of materialPlanModules) assertModule(c, module, "read");
-    return c.json(await listMaterialConversions(c.var.db, c.var.workspace.id, c.req.valid("query").offset));
+    return c.json(
+      await listMaterialConversions(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query").offset,
+        c.var.facilities,
+      ),
+    );
   })
   .post("/demand/material-conversions", validate("json", materialConversionSchema), async (c) => {
     for (const module of materialPlanModules) assertModule(c, module, "read");

@@ -27927,8 +27927,7 @@
           "name": "facility_id",
           "type": "uuid",
           "primaryKey": false,
-          "notNull": true,
-          "default": "null"
+          "notNull": false
         },
         "facility_defaulted": {
           "name": "facility_defaulted",

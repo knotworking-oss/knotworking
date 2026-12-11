@@ -1014,7 +1014,10 @@ describe("facility leak suite", () => {
     // whose code ends in "@B" are at B.
     const target = attachmentTargetRegistry.item;
     const facilityOfItem = new Map<string, string>();
-    target.facility = async (_db, _ws, id) => facilityOfItem.get(id) ?? null;
+    target.facility = async (_db, _ws, id) => {
+      const f = facilityOfItem.get(id);
+      return f ? { facilityId: f } : null;
+    };
     try {
       const itemAt = async (facilityId: string, code: string) => {
         const item = await okJson(

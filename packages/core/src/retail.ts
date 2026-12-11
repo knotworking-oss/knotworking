@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { unitCodes, type UnitCode } from "./items";
+import { facilityIdsQuery } from "./stock";
 
 const id = z.uuid();
 const quantity = z.number().positive().max(1_000_000_000);
@@ -12,6 +13,10 @@ const text = (max: number) =>
     .max(max)
     .regex(/^[^\x00-\x1f\p{Surrogate}]+$/u, "Use text without control characters");
 export const retailReasonSchema = text(240);
+export const retailListQuerySchema = z.object({
+  offset: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  facilityIds: facilityIdsQuery,
+});
 export const retailInputSchema = z.discriminatedUnion("kind", [
   z
     .object({
@@ -20,6 +25,7 @@ export const retailInputSchema = z.discriminatedUnion("kind", [
       quantity,
       unit,
       reason: retailReasonSchema,
+      facilityId: id.optional(),
       locationId: id.optional(),
       lotId: id.optional(),
       locationLabel: text(120).optional(),
@@ -33,12 +39,14 @@ export const retailInputSchema = z.discriminatedUnion("kind", [
       .array(z.object({ sku: text(100).toLowerCase(), itemId: id }))
       .max(500)
       .default([]),
+    facilityId: id.optional(),
     locationId: id.optional(),
   }),
   z.object({
     kind: z.literal("count"),
     lotId: id,
     locationId: id,
+    facilityId: id.optional(),
     unit,
     quantity: z.number().min(0).max(1_000_000_000),
     reason: retailReasonSchema,

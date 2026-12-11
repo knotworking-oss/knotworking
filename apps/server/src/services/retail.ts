@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  ALL_FACILITIES,
   type FacilityAccess,
   CsvSyntaxError,
   itemBaseUnit,
@@ -22,8 +23,8 @@ import {
   recordChanges,
   retailRecords,
   retailSaleKeys,
-  stockMovements,
   stockLocations,
+  stockMovements,
   users,
   type Database,
   type Executor,
@@ -31,8 +32,9 @@ import {
 } from "@knotworking/db";
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
-import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertActiveFacility, chooseNewFacility } from "./production-facilities";
 import {
   findLocation,
   balanceAt,
@@ -289,11 +291,44 @@ async function planSales(
   }
 }
 
-async function checkRetailLocation(db: Executor, scope: Scope, id?: string | null) {
-  if (!scope.access || scope.access.all) return;
-  if (!id) throw badRequest("Choose a stock location for this facility");
-  const location = await findLocation(db, scope.id, id);
-  assertFacilityAccess(scope.access, location.facilityId, "write", "Location");
+async function resolveRetailFacility(
+  tx: Executor,
+  scope: Scope,
+  actorId: string,
+  input: RetailInput,
+): Promise<string> {
+  const access = scope.access ?? ALL_FACILITIES;
+  if (input.locationId) {
+    if (input.facilityId) {
+      assertFacilityAccess(access, input.facilityId, "write", "Facility");
+      await assertActiveFacility(tx, scope.id, input.facilityId);
+    }
+    const location = await findLocation(tx, scope.id, input.locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
+    if (input.facilityId && input.facilityId !== location.facilityId) {
+      throw new ApiError(409, "facility_mismatch", "Choose a stock location at the selected facility");
+    }
+    await assertActiveFacility(tx, scope.id, location.facilityId);
+    return location.facilityId;
+  }
+  const what =
+    input.kind === "pos_import" ? "till import" : input.kind === "waste" ? "waste record" : "stock count";
+  return chooseNewFacility(tx, scope.id, actorId, access, input.facilityId, what);
+}
+
+async function checkStoredRetailAccess(
+  tx: Executor,
+  scope: Scope,
+  record: Pick<RecordRow, "facilityId" | "facilityDefaulted" | "review">,
+) {
+  const access = scope.access ?? ALL_FACILITIES;
+  if (access.all) return;
+  if (record.facilityDefaulted) throw notFound("Retail record");
+  assertFacilityAccess(access, record.facilityId, "write", "Retail record");
+  if (record.review.locationId) {
+    const location = await findLocation(tx, scope.id, record.review.locationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
+  }
 }
 
 async function plan(db: Executor, scope: Scope, input: RetailInput) {
@@ -309,7 +344,10 @@ async function plan(db: Executor, scope: Scope, input: RetailInput) {
   };
   if (input.kind === "pos_import" && scope.stockEnabled && !input.locationId)
     review.errors.push({ row: 1, message: "Choose the location from which to deduct sales" });
-  if (input.locationId) review.locationName = (await findActiveLocation(db, scope.id, input.locationId)).name;
+  if (input.locationId)
+    review.locationName = (
+      await findActiveLocation(db, scope.id, input.locationId, scope.access ?? ALL_FACILITIES, "write")
+    ).name;
   const today = await workspaceToday(db, scope.id);
   if (input.kind === "pos_import") await planSales(db, scope, input, today, review);
   else {
@@ -344,30 +382,35 @@ async function plan(db: Executor, scope: Scope, input: RetailInput) {
   return review;
 }
 
-export async function previewRetail(db: Database, scope: Scope, input: RetailInput) {
+export async function previewRetail(db: Database, scope: Scope, actorId: string, input: RetailInput) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, scope.id);
-    await checkRetailLocation(tx, scope, input.locationId);
+    const facilityId = await resolveRetailFacility(tx, scope, actorId, input);
     const preview = await plan(tx, scope, input);
-    return { ...preview, review: hash([input, preview]), totals: retailItemTotals(preview.lines) };
+    return {
+      ...preview,
+      facilityId,
+      review: hash([input, facilityId, preview]),
+      totals: retailItemTotals(preview.lines),
+    };
   });
 }
 
-const recordFilter = ({ scope, kind }: Context, id?: string) =>
-  and(
+const recordFilter = ({ scope, kind }: Context, id?: string, facilityIds?: readonly string[]) => {
+  const access = scope.access ?? ALL_FACILITIES;
+  const scoped = narrowFacilityAccess(access, facilityIds);
+  return and(
     eq(retailRecords.workspaceId, scope.id),
     eq(retailRecords.kind, kind),
     id ? eq(retailRecords.id, id) : undefined,
-    scope.access && !scope.access.all
-      ? sql`(${retailRecords.review}->>'locationId')::uuid in (
-      select id from ${stockLocations} where ${stockLocations.workspaceId} = ${scope.id}
-      and ${facilityPredicate(scope.access, stockLocations.facilityId)})`
-      : undefined,
+    !access.all ? eq(retailRecords.facilityDefaulted, false) : undefined,
+    facilityPredicate(scoped, retailRecords.facilityId),
   );
+};
 
 type RecordRow = typeof retailRecords.$inferSelect;
 export function retailResponse(record: RecordRow, stockReadable: boolean) {
-  const { requestHash, ...data } = record;
+  const { requestHash: _hash, facilityDefaulted: _defaulted, ...data } = record;
   return {
     ...data,
     review: stockReadable
@@ -385,11 +428,16 @@ export function retailResponse(record: RecordRow, stockReadable: boolean) {
   };
 }
 
-export async function retailHistory(db: Database, context: Context, offset: number) {
+export async function retailHistory(
+  db: Database,
+  context: Context,
+  offset: number,
+  facilityIds?: readonly string[],
+) {
   const records = await db
     .select()
     .from(retailRecords)
-    .where(recordFilter(context))
+    .where(recordFilter(context, undefined, facilityIds))
     .orderBy(desc(retailRecords.appliedAt), desc(retailRecords.id))
     .limit(26)
     .offset(offset);
@@ -400,10 +448,35 @@ export async function retailHistory(db: Database, context: Context, offset: numb
     ? await db.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, ids))
     : [];
   const names = new Map(people.map((person) => [person.id, person.name]));
+  const access = context.scope.access ?? ALL_FACILITIES;
+  let visibleLocations: Set<string> | undefined;
+  if (!access.all) {
+    const locationIds = [
+      ...new Set(records.map((r) => r.review.locationId).filter((id): id is string => Boolean(id))),
+    ];
+    visibleLocations = new Set(
+      locationIds.length
+        ? (
+            await db
+              .select({ id: stockLocations.id })
+              .from(stockLocations)
+              .where(
+                and(
+                  eq(stockLocations.workspaceId, context.scope.id),
+                  inArray(stockLocations.id, locationIds),
+                  facilityPredicate(access, stockLocations.facilityId),
+                ),
+              )
+          ).map((r) => r.id)
+        : [],
+    );
+  }
   return records.map((record) => ({
     ...record,
     actorName: names.get(record.actorId ?? "") ?? null,
     reversedByName: names.get(record.reversedBy ?? "") ?? null,
+    locationVisible:
+      !visibleLocations || !record.review.locationId || visibleLocations.has(record.review.locationId),
   }));
 }
 
@@ -417,14 +490,13 @@ export async function applyRetail(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, scope.id);
-    await checkRetailLocation(tx, scope, input.locationId);
     const requestHash = hash([input, reviewed]);
     const [existing] = await tx
       .select()
       .from(retailRecords)
       .where(and(eq(retailRecords.workspaceId, scope.id), eq(retailRecords.id, id)));
     if (existing) {
-      await checkRetailLocation(tx, scope, existing.review.locationId);
+      await checkStoredRetailAccess(tx, scope, existing);
       if (existing.requestHash !== requestHash)
         throw new ApiError(
           409,
@@ -433,8 +505,9 @@ export async function applyRetail(
         );
       return existing;
     }
+    const facilityId = await resolveRetailFacility(tx, scope, actorId, input);
     const review = await plan(tx, scope, input);
-    if (review.errors.length || reviewed !== hash([input, review]))
+    if (review.errors.length || reviewed !== hash([input, facilityId, review]))
       throw new ApiError(
         409,
         "review_stale",
@@ -475,6 +548,8 @@ export async function applyRetail(
       .values({
         workspaceId: scope.id,
         id,
+        facilityId,
+        facilityDefaulted: false,
         kind: input.kind,
         requestHash,
         review,
@@ -499,6 +574,13 @@ async function reverseStock(
     .select()
     .from(stockMovements)
     .where(and(eq(stockMovements.workspaceId, scope.id), inArray(stockMovements.id, record.movementIds)));
+  const access = scope.access ?? ALL_FACILITIES;
+  if (!access.all) {
+    for (const locId of new Set(originals.map((row) => row.locationId))) {
+      const loc = await findLocation(tx, scope.id, locId);
+      assertFacilityAccess(access, loc.facilityId, "write", "Location");
+    }
+  }
   const locationId = record.review.locationId!;
   const withdrawals = originals.filter((row) => row.quantity > 0);
   if (withdrawals.length) {
@@ -549,9 +631,18 @@ export async function reverseRetail(
   return db.transaction(async (tx) => {
     const { scope } = context;
     await lockWorkspaceLog(tx, scope.id);
-    const [record] = await tx.select().from(retailRecords).where(recordFilter(context, id));
+    const [record] = await tx
+      .select()
+      .from(retailRecords)
+      .where(
+        and(
+          eq(retailRecords.workspaceId, scope.id),
+          eq(retailRecords.kind, context.kind),
+          eq(retailRecords.id, id),
+        ),
+      );
     if (!record) throw notFound("Retail record");
-    await checkRetailLocation(tx, scope, record.review.locationId);
+    await checkStoredRetailAccess(tx, scope, record);
     if (record.movementIds.length) assertStockManage();
     if (record.reversedAt) {
       if (record.reversalReason !== reason)
@@ -567,7 +658,13 @@ export async function reverseRetail(
         reversalReason: reason,
         reversalMovementIds,
       })
-      .where(recordFilter(context, id))
+      .where(
+        and(
+          eq(retailRecords.workspaceId, scope.id),
+          eq(retailRecords.kind, context.kind),
+          eq(retailRecords.id, id),
+        ),
+      )
       .returning();
     return updated!;
   });

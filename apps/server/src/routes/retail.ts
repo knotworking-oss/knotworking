@@ -1,6 +1,7 @@
 import {
   retailApplySchema,
   retailInputSchema,
+  retailListQuerySchema,
   retailReasonSchema,
   type RetailInput,
   type RetailKind,
@@ -40,26 +41,22 @@ function checkInput(c: Context<WorkspaceEnv>, kind: RetailKind, input: RetailInp
 function retailRoutes(kind: RetailKind) {
   const moduleId = kind === "count" ? "stock" : kind;
   return new Hono<WorkspaceEnv>()
-    .get(
-      "/",
-      validate("query", z.object({ offset: z.coerce.number().int().min(0).max(1_000_000).default(0) })),
-      async (c) => {
-        const { offset } = c.req.valid("query");
-        const records = await retailHistory(c.var.db, { scope: scopeFor(c), kind }, offset);
-        return c.json({
-          records: records.slice(0, 25).map(({ actorName, reversedByName, ...record }) => ({
-            ...retailResponse(record, canRead(c, "stock")),
-            actorName,
-            reversedByName,
-          })),
-          stockEnabled: scopeFor(c).stockEnabled,
-          nextOffset: records.length > 25 ? offset + 25 : null,
-        });
-      },
-    )
+    .get("/", validate("query", retailListQuerySchema), async (c) => {
+      const { offset, facilityIds } = c.req.valid("query");
+      const records = await retailHistory(c.var.db, { scope: scopeFor(c), kind }, offset, facilityIds);
+      return c.json({
+        records: records.slice(0, 25).map(({ actorName, reversedByName, locationVisible, ...record }) => ({
+          ...retailResponse(record, canRead(c, "stock") && locationVisible),
+          actorName,
+          reversedByName,
+        })),
+        stockEnabled: scopeFor(c).stockEnabled,
+        nextOffset: records.length > 25 ? offset + 25 : null,
+      });
+    })
     .post("/preview", validate("json", retailInputSchema), async (c) => {
       const input = c.req.valid("json");
-      return c.json(await previewRetail(c.var.db, checkInput(c, kind, input), input));
+      return c.json(await previewRetail(c.var.db, checkInput(c, kind, input), c.var.user.id, input));
     })
     .post("/apply", forbidTokens, validate("json", retailApplySchema), async (c) => {
       const { input, commandId, review } = c.req.valid("json");

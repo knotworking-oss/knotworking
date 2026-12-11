@@ -1,4 +1,5 @@
 import {
+  ALL_FACILITIES,
   convertUnitPrice,
   currencyDigits,
   itemBaseUnit,
@@ -6,6 +7,7 @@ import {
   roundQuantity,
   salesLineValue,
   salesTotal,
+  type FacilityAccess,
   type SalesActionInput,
   type SalesCommitmentsQuery,
   type SalesCreateInput,
@@ -37,6 +39,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, isNull, lte, ne, or, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertDespatchFacility, despatchFacilityPredicate } from "./despatch-facility";
 import { assertNoCrmLinkOnCustomerChange } from "./crm-quote-link";
 import { findCustomer } from "./customers";
 import { findDeliverySite } from "./customer-sites";
@@ -268,7 +271,12 @@ export async function createSalesOrder(db: Database, ws: string, actor: string, 
 }
 
 /** All amounts in the original base unit. A real return does not silently create a replacement order. */
-export async function fulfilmentTotals(db: Executor, ws: string, orderIds: string[]) {
+export async function fulfilmentTotals(
+  db: Executor,
+  ws: string,
+  orderIds: string[],
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await db
     .select({
       lineId: fulfilments.orderLineId,
@@ -287,6 +295,7 @@ export async function fulfilmentTotals(db: Executor, ws: string, orderIds: strin
         eq(despatchLines.workspaceId, ws),
         eq(despatches.workspaceId, ws),
         eq(despatches.status, "confirmed"),
+        despatchFacilityPredicate(access),
       ),
     )
     .groupBy(fulfilments.orderLineId);
@@ -669,22 +678,34 @@ export async function getSalesFulfilments(
   ws: string,
   id: string,
   q: SalesPageQuery = { limit: 50, offset: 0 },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(
     async (tx) => {
       const row = await salesSnapshot(tx, ws, id);
-      const { totals } = await fulfilmentTotals(tx, ws, [id]);
-      const where = and(eq(fulfilments.workspaceId, ws), eq(fulfilments.orderId, id));
+      const { totals } = await fulfilmentTotals(tx, ws, [id], access);
+      const visibleWhere = and(
+        eq(fulfilments.workspaceId, ws),
+        eq(fulfilments.orderId, id),
+        eq(despatchLines.workspaceId, ws),
+        eq(despatches.workspaceId, ws),
+        despatchFacilityPredicate(access),
+      );
       const rows = await tx
         .select({ link: fulfilments, delivery: despatchLines, despatch: despatches })
         .from(fulfilments)
         .innerJoin(despatchLines, eq(despatchLines.id, fulfilments.despatchLineId))
         .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
-        .where(and(where, eq(despatchLines.workspaceId, ws), eq(despatches.workspaceId, ws)))
+        .where(visibleWhere)
         .orderBy(desc(fulfilments.createdAt), desc(fulfilments.id))
         .limit(q.limit)
         .offset(q.offset);
-      const [total] = await tx.select({ n: count() }).from(fulfilments).where(where);
+      const [total] = await tx
+        .select({ n: count() })
+        .from(fulfilments)
+        .innerJoin(despatchLines, eq(despatchLines.id, fulfilments.despatchLineId))
+        .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+        .where(visibleWhere);
       return {
         lines: row.lines
           .filter((line) => !line.nonStock)
@@ -720,64 +741,90 @@ export async function linkSalesFulfilment(
   actor: string,
   id: string,
   input: SalesFulfilInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  return executeLedgerCommand(db, ws, actor, "sales.fulfil", input, { id, ...input }, async (tx) => {
-    const order = await findSalesOrder(tx, ws, id);
-    reviewed(order, input.expectedRevision);
-    if (order.kind !== "order" || order.status !== "confirmed")
-      throw conflict("Confirm an order before linking deliveries");
-    const line = (await orderLines(tx, ws, id)).find((l) => l.id === input.orderLineId);
-    if (!line) throw notFound("Order line");
-    if (line.nonStock) throw conflict("Service lines do not take despatch deliveries");
-    const [delivery] = await tx
-      .select({ line: despatchLines, header: despatches })
-      .from(despatchLines)
-      .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
-      .where(
-        and(
-          eq(despatchLines.workspaceId, ws),
-          eq(despatches.workspaceId, ws),
-          eq(despatchLines.id, input.despatchLineId),
-        ),
-      );
-    if (!delivery) throw notFound("Despatch line");
-    if (
-      delivery.header.status !== "confirmed" ||
-      delivery.header.customerId !== order.customerId ||
-      delivery.header.deliverySiteId !== order.deliverySiteId ||
-      delivery.line.itemId !== line.itemId ||
-      itemBaseUnit({ unit: delivery.line.itemUnit }) !== line.baseUnit
-    )
-      throw conflict("Delivery must be confirmed for this customer, site, item and base unit");
-    const [linked] = await tx
-      .select({ id: fulfilments.id })
-      .from(fulfilments)
-      .where(
-        and(
-          eq(fulfilments.workspaceId, ws),
-          eq(fulfilments.despatchLineId, input.despatchLineId),
-          isNull(fulfilments.voidedAt),
-        ),
-      );
-    if (linked) throw conflict("This despatch line is already assigned to an order");
-    await assertInvoiceFulfilmentUnclaimed(tx, ws, input.despatchLineId, line.id, false);
-    const { totals } = await fulfilmentTotals(tx, ws, [id]);
-    if (roundQuantity((totals.get(line.id)?.shipped ?? 0) + delivery.line.quantity) > line.baseQuantity)
-      throw conflict("Delivery exceeds the remaining order quantity; amend the order first");
-    await tx.insert(fulfilments).values({
-      workspaceId: ws,
-      orderId: id,
-      orderLineId: line.id,
-      despatchLineId: input.despatchLineId,
-      reason: input.reason,
-      createdBy: actor,
-    });
-    await tx
-      .update(orders)
-      .set({ revision: order.revision + 1, updatedAt: new Date() })
-      .where(eq(orders.id, id));
-    return record(tx, ws, actor, id, "delivery_linked", input.reason);
-  });
+  return executeLedgerCommand(
+    db,
+    ws,
+    actor,
+    "sales.fulfil",
+    input,
+    { id, ...input },
+    async (tx) => {
+      const order = await findSalesOrder(tx, ws, id);
+      reviewed(order, input.expectedRevision);
+      if (order.kind !== "order" || order.status !== "confirmed")
+        throw conflict("Confirm an order before linking deliveries");
+      const line = (await orderLines(tx, ws, id)).find((l) => l.id === input.orderLineId);
+      if (!line) throw notFound("Order line");
+      if (line.nonStock) throw conflict("Service lines do not take despatch deliveries");
+      const [delivery] = await tx
+        .select({ line: despatchLines, header: despatches })
+        .from(despatchLines)
+        .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+        .where(
+          and(
+            eq(despatchLines.workspaceId, ws),
+            eq(despatches.workspaceId, ws),
+            eq(despatchLines.id, input.despatchLineId),
+          ),
+        );
+      if (!delivery) throw notFound("Despatch line");
+      assertDespatchFacility(access, delivery.header, "write", "Despatch line");
+      if (
+        delivery.header.status !== "confirmed" ||
+        delivery.header.customerId !== order.customerId ||
+        delivery.header.deliverySiteId !== order.deliverySiteId ||
+        delivery.line.itemId !== line.itemId ||
+        itemBaseUnit({ unit: delivery.line.itemUnit }) !== line.baseUnit
+      )
+        throw conflict("Delivery must be confirmed for this customer, site, item and base unit");
+      const [linked] = await tx
+        .select({ id: fulfilments.id })
+        .from(fulfilments)
+        .where(
+          and(
+            eq(fulfilments.workspaceId, ws),
+            eq(fulfilments.despatchLineId, input.despatchLineId),
+            isNull(fulfilments.voidedAt),
+          ),
+        );
+      if (linked) throw conflict("This despatch line is already assigned to an order");
+      await assertInvoiceFulfilmentUnclaimed(tx, ws, input.despatchLineId, line.id, false);
+      const { totals } = await fulfilmentTotals(tx, ws, [id]);
+      if (roundQuantity((totals.get(line.id)?.shipped ?? 0) + delivery.line.quantity) > line.baseQuantity)
+        throw conflict("Delivery exceeds the remaining order quantity; amend the order first");
+      await tx.insert(fulfilments).values({
+        workspaceId: ws,
+        orderId: id,
+        orderLineId: line.id,
+        despatchLineId: input.despatchLineId,
+        reason: input.reason,
+        createdBy: actor,
+      });
+      await tx
+        .update(orders)
+        .set({ revision: order.revision + 1, updatedAt: new Date() })
+        .where(eq(orders.id, id));
+      return record(tx, ws, actor, id, "delivery_linked", input.reason);
+    },
+    async (tx) => {
+      if (access.all) return;
+      const [delivery] = await tx
+        .select({ facilityId: despatches.facilityId, facilityDefaulted: despatches.facilityDefaulted })
+        .from(despatchLines)
+        .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+        .where(
+          and(
+            eq(despatchLines.workspaceId, ws),
+            eq(despatches.workspaceId, ws),
+            eq(despatchLines.id, input.despatchLineId),
+          ),
+        );
+      if (!delivery) throw notFound("Despatch line");
+      assertDespatchFacility(access, delivery, "write", "Despatch line");
+    },
+  );
 }
 export async function unlinkSalesFulfilment(
   db: Database,
@@ -786,6 +833,7 @@ export async function unlinkSalesFulfilment(
   id: string,
   linkId: string,
   input: SalesActionInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return executeLedgerCommand(
     db,
@@ -800,12 +848,27 @@ export async function unlinkSalesFulfilment(
       // Links can't be added to a cancelled order, so its delivery evidence can't be removed either.
       if (order.status === "cancelled") throw conflict("A cancelled order's delivery links are retained");
       const [link] = await tx
-        .select()
+        .select({
+          link: fulfilments,
+          facilityId: despatches.facilityId,
+          facilityDefaulted: despatches.facilityDefaulted,
+        })
         .from(fulfilments)
-        .where(and(eq(fulfilments.workspaceId, ws), eq(fulfilments.orderId, id), eq(fulfilments.id, linkId)));
+        .innerJoin(despatchLines, eq(despatchLines.id, fulfilments.despatchLineId))
+        .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+        .where(
+          and(
+            eq(fulfilments.workspaceId, ws),
+            eq(fulfilments.orderId, id),
+            eq(fulfilments.id, linkId),
+            eq(despatchLines.workspaceId, ws),
+            eq(despatches.workspaceId, ws),
+          ),
+        );
       if (!link) throw notFound("Fulfilment link");
-      if (link.voidedAt) throw conflict("This link is already corrected");
-      await assertInvoiceFulfilmentUnclaimed(tx, ws, link.despatchLineId, link.orderLineId, true);
+      assertDespatchFacility(access, link, "write", "Fulfilment link");
+      if (link.link.voidedAt) throw conflict("This link is already corrected");
+      await assertInvoiceFulfilmentUnclaimed(tx, ws, link.link.despatchLineId, link.link.orderLineId, true);
       await tx
         .update(fulfilments)
         .set({ voidedAt: new Date(), voidedBy: actor, voidReason: input.reason })
@@ -815,6 +878,25 @@ export async function unlinkSalesFulfilment(
         .set({ revision: order.revision + 1, updatedAt: new Date() })
         .where(eq(orders.id, id));
       return record(tx, ws, actor, id, "delivery_link_corrected", input.reason);
+    },
+    async (tx) => {
+      if (access.all) return;
+      const [link] = await tx
+        .select({ facilityId: despatches.facilityId, facilityDefaulted: despatches.facilityDefaulted })
+        .from(fulfilments)
+        .innerJoin(despatchLines, eq(despatchLines.id, fulfilments.despatchLineId))
+        .innerJoin(despatches, eq(despatches.id, despatchLines.despatchId))
+        .where(
+          and(
+            eq(fulfilments.workspaceId, ws),
+            eq(fulfilments.orderId, id),
+            eq(fulfilments.id, linkId),
+            eq(despatchLines.workspaceId, ws),
+            eq(despatches.workspaceId, ws),
+          ),
+        );
+      if (!link) throw notFound("Fulfilment link");
+      assertDespatchFacility(access, link, "write", "Fulfilment link");
     },
   );
 }

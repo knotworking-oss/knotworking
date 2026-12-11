@@ -8,6 +8,8 @@ import {
   despatchRecipientQuerySchema,
 } from "@knotworking/core";
 import { z } from "zod";
+import { ToolError } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import { READ, type ToolContext } from "./shared";
 
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false };
@@ -121,6 +123,7 @@ export function registerDespatchTools({ define, slugOf, workspaceParam }: ToolCo
       );
     },
   );
+  const { facilityIds: _omitFacilityIds, ...listShape } = despatchListQuerySchema.shape;
   define(
     "list_despatches",
     {
@@ -128,16 +131,22 @@ export function registerDespatchTools({ define, slugOf, workspaceParam }: ToolCo
       resource: { name: "despatches", op: "list" },
       title: "List despatches",
       description:
-        "Read customer-linked despatches by status, customer and date range. Drafts have not withdrawn stock; voided records remain in history. Paged.",
+        "Read customer-linked despatches by status, customer, facility and date range. Drafts have not withdrawn stock; voided records remain in history. Paged.",
       annotations: READ,
-      input: { workspace: workspaceParam, ...despatchListQuerySchema.shape },
+      input: { workspace: workspaceParam, facility: facilityParam, ...listShape },
     },
-    async ({ workspace, ...q }, api) => {
+    async ({ workspace, facility, ...q }, api) => {
       const slug = await slugOf(api, workspace);
+      const site = facility ? await resolveFacility(api, slug, facility, "filter") : null;
       return api.call(
         api.client.v1.workspaces[":slug"].despatch.$get({
           param: { slug },
-          query: { ...q, limit: String(q.limit), offset: String(q.offset) },
+          query: {
+            ...q,
+            ...(site ? { facilityIds: site.id } : {}),
+            limit: String(q.limit),
+            offset: String(q.offset),
+          },
         }),
       );
     },
@@ -149,7 +158,7 @@ export function registerDespatchTools({ define, slugOf, workspaceParam }: ToolCo
       resource: { name: "despatches", op: "get" },
       title: "Get despatch",
       description:
-        "Read a despatch's original recipient details, lot/location quantities and confirmation or correction evidence by UUID.",
+        "Read a despatch's ship-from facility, original recipient details, lot/location quantities and confirmation or correction evidence by UUID.",
       annotations: READ,
       input: { workspace: workspaceParam, despatch_id: z.uuid() },
     },
@@ -164,12 +173,22 @@ export function registerDespatchTools({ define, slugOf, workspaceParam }: ToolCo
       module: "despatch",
       title: "Draft despatch",
       description:
-        "Create or replace a draft customer delivery. Customer, lot and location references are UUIDs. Quantities include units. No stock is withdrawn: a manager signed in to the app must confirm physical despatch. Confirmation and void are never available to API tokens.",
+        "Create or replace a draft customer delivery. Customer, lot and location references are UUIDs; every line's location must belong to the ship-from facility (optional `facility` code or UUID, otherwise derived from the lines' locations). Quantities include units. No stock is withdrawn: a manager signed in to the app must confirm physical despatch. Confirmation and void are never available to API tokens.",
       annotations: WRITE,
-      input: { workspace: workspaceParam, despatch_id: z.uuid().optional(), draft: despatchDraftSchema },
+      input: {
+        workspace: workspaceParam,
+        facility: facilityParam,
+        despatch_id: z.uuid().optional(),
+        draft: despatchDraftSchema,
+      },
     },
-    async ({ workspace, despatch_id: id, draft: json }, api) => {
+    async ({ workspace, facility, despatch_id: id, draft }, api) => {
       const slug = await slugOf(api, workspace);
+      const site = facility ? await resolveFacility(api, slug, facility, "write") : null;
+      if (site && draft.facilityId && draft.facilityId !== site.id) {
+        throw new ToolError("invalid_input", "Use the same facility in facility and draft.facilityId.");
+      }
+      const json = { ...draft, ...(site ? { facilityId: site.id } : {}) };
       const routes = api.client.v1.workspaces[":slug"].despatch;
       return id
         ? api.call(routes[":id"].$put({ param: { slug, id }, json }))

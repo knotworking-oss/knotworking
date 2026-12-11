@@ -80,4 +80,29 @@ describe("customer and despatch tools", () => {
       (await reader.call("create_customer", { code: "NO", name: "No", address: "Address" })).isError,
     ).toBe(true);
   });
+
+  it("targets and filters despatches by facility code", async () => {
+    const { call, fake } = await session({ defaultWorkspace: "acme" });
+    const outlet = fake.facilities.add("OUTLET", "Outlet");
+    const c = await call("create_customer", { code: "FAC", name: "Facility Buyer", address: "1 High St" });
+    const draft = {
+      customerId: c.data.id,
+      despatchedOn: "2026-11-14",
+      lines: [{ lotId: newId(), locationId: newId(), quantity: 2, unit: "kg" }],
+    };
+    const saved = await call("draft_despatch", { facility: "OUTLET", draft });
+    expect(saved.isError).toBe(false);
+    expect(saved.data.facilityId).toBe(outlet.id);
+    const atOutlet = await call("list_despatches", { facility: "OUTLET" });
+    expect(atOutlet.data.despatches.map((d: { id: string }) => d.id)).toEqual([saved.data.id]);
+    const atMain = await call("list_despatches", { facility: "MAIN" });
+    expect(atMain.data.despatches).toEqual([]);
+    const mismatch = await call("draft_despatch", {
+      facility: "OUTLET",
+      draft: { ...draft, facilityId: fake.facilities.state.primaryFacilityId },
+    });
+    expect(mismatch.isError).toBe(true);
+    fake.facilities.restrict([fake.facilities.state.primaryFacilityId]);
+    expect((await call("list_despatches", { facility: "OUTLET" })).isError).toBe(true);
+  });
 });

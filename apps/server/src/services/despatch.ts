@@ -1,6 +1,7 @@
 import { findDeliverySite } from "./customer-sites";
 import { assertNoIncidentHold } from "./incident-holds";
 import {
+  ALL_FACILITIES,
   lotLocationKey,
   loadCheckPassed,
   roundQuantity,
@@ -10,6 +11,7 @@ import {
   type DespatchListQuery,
   type DespatchRecipientQuery,
   type DespatchVoidInput,
+  type FacilityAccess,
   isDespatchableItem,
 } from "@knotworking/core";
 import {
@@ -18,17 +20,22 @@ import {
   despatchReturns,
   despatchProofs,
   despatchHandlingUnits,
+  despatchOperationEvents,
+  stockLocations,
   lockWorkspaceLog,
   recordChanges,
   type ChangeInput,
   type Database,
   type Executor,
 } from "@knotworking/db";
-import { and, asc, count, desc, eq, gte, lte, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gte, inArray, isNull, lte, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { assertDespatchFacility, despatchFacilityPredicate } from "./despatch-facility";
 import { findCustomer } from "./customers";
 import { assertInvoiceAllowsDespatchCorrection } from "./invoice-sources";
 import { executeLedgerCommand } from "./ledger-command";
+import { assertActiveFacility } from "./production-facilities";
 import { onHandOf, reservedByLot, reservedByLotLocation } from "./reservations-core";
 import {
   assertAvailable,
@@ -47,8 +54,10 @@ export const despatchChange = (row: Despatch): ChangeInput => ({
   entity: "despatch",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityDefaulted ? null : row.facilityId,
   data: {
     id: row.id,
+    facilityId: row.facilityId,
     reference: row.reference,
     customerId: row.customerId,
     status: row.status,
@@ -57,14 +66,59 @@ export const despatchChange = (row: Despatch): ChangeInput => ({
   },
 });
 
-export async function findDespatch(db: Executor, workspaceId: string, id: string) {
+export async function findDespatch(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(despatches)
     .where(and(eq(despatches.workspaceId, workspaceId), eq(despatches.id, id)));
   if (!row) throw notFound("Despatch");
+  assertDespatchFacility(access, row, needed);
   return row;
 }
+
+/**
+ * Authorizes a despatch and every stock location referenced by its lines at `needed` level.
+ * Used as the `executeLedgerCommand` `authorize` hook so replays also re-verify access if the
+ * caller's scope changed or a location was reassigned.
+ */
+export async function authorizeDespatchAndLines(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "write",
+) {
+  const row = await findDespatch(db, workspaceId, id, access, needed);
+  if (access.all) return row;
+  const lines = await linesOf(db, workspaceId, id);
+  const locationIds = [...new Set(lines.map((l) => l.locationId))];
+  if (locationIds.length > 0) {
+    const locs = await db
+      .select({ id: stockLocations.id, facilityId: stockLocations.facilityId })
+      .from(stockLocations)
+      .where(
+        and(
+          eq(stockLocations.workspaceId, workspaceId),
+          inArray(stockLocations.id, locationIds),
+          isNull(stockLocations.deletedAt),
+        ),
+      );
+    const byId = new Map(locs.map((l) => [l.id, l.facilityId]));
+    for (const locId of locationIds) {
+      const fac = byId.get(locId);
+      if (!fac) throw notFound("Location");
+      assertFacilityAccess(access, fac, needed, "Location");
+    }
+  }
+  return row;
+}
+
 export const linesOf = (db: Executor, workspaceId: string, id: string) =>
   db
     .select()
@@ -72,8 +126,13 @@ export const linesOf = (db: Executor, workspaceId: string, id: string) =>
     .where(and(eq(despatchLines.workspaceId, workspaceId), eq(despatchLines.despatchId, id)))
     .orderBy(asc(despatchLines.id));
 
-export async function getDespatch(db: Executor, workspaceId: string, id: string) {
-  const row = await findDespatch(db, workspaceId, id);
+export async function getDespatch(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const row = await findDespatch(db, workspaceId, id, access, "read");
   const lines = await linesOf(db, workspaceId, id);
   return {
     ...view(row),
@@ -84,9 +143,17 @@ export async function getDespatch(db: Executor, workspaceId: string, id: string)
   };
 }
 
-export async function listDespatches(db: Database, workspaceId: string, query: DespatchListQuery) {
+export async function listDespatches(
+  db: Database,
+  workspaceId: string,
+  query: DespatchListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const scoped = narrowFacilityAccess(access, query.facilityIds);
   const where = and(
     eq(despatches.workspaceId, workspaceId),
+    despatchFacilityPredicate(access),
+    query.facilityIds ? facilityPredicate(scoped, despatches.facilityId) : undefined,
     query.status === "all" ? undefined : eq(despatches.status, query.status),
     query.customerId ? eq(despatches.customerId, query.customerId) : undefined,
     query.from ? gte(despatches.despatchedOn, query.from) : undefined,
@@ -130,11 +197,16 @@ export async function recipient(
   };
 }
 
-async function draftLines(db: Executor, workspaceId: string, input: DespatchDraftInput) {
+async function draftLines(
+  db: Executor,
+  workspaceId: string,
+  input: DespatchDraftInput,
+  access: FacilityAccess,
+) {
   const lines = [];
   for (const line of input.lines) {
     const { lot, item } = await findLot(db, workspaceId, line.lotId);
-    const location = await findActiveLocation(db, workspaceId, line.locationId);
+    const location = await findActiveLocation(db, workspaceId, line.locationId, access, "write");
     if (!isDespatchableItem(item.type) || item.status !== "active")
       throw new ApiError(
         409,
@@ -142,6 +214,7 @@ async function draftLines(db: Executor, workspaceId: string, input: DespatchDraf
         "Choose an active finished product, merchandise or spare part",
       );
     lines.push({
+      facilityId: location.facilityId,
       lotId: lot.id,
       locationId: location.id,
       itemId: item.id,
@@ -164,18 +237,56 @@ export async function saveDespatchDraft(
   actorId: string,
   input: DespatchDraftInput,
   id?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const existing = id ? await findDespatch(tx, workspaceId, id) : null;
+    const existing = id ? await findDespatch(tx, workspaceId, id, access, "write") : null;
     if (existing && existing.status !== "draft")
       throw new ApiError(409, "despatch_immutable", "Only a draft can be edited");
     if (existing?.allocatedAt)
       throw new ApiError(409, "despatch_allocated", "Release the allocation before editing this draft");
+    if (input.facilityId) assertFacilityAccess(access, input.facilityId, "write", "Facility");
     const customer = await recipient(tx, workspaceId, input.customerId, input.deliverySiteId);
-    const lines = await draftLines(tx, workspaceId, input);
+    const lines = await draftLines(tx, workspaceId, input, access);
+    const lineFacilities = [...new Set(lines.map((l) => l.facilityId))];
+    if (lineFacilities.length > 1)
+      throw new ApiError(
+        409,
+        "facility_mismatch",
+        "Every line on a despatch must come from locations at the same facility",
+      );
+    const targetFacilityId = input.facilityId ?? lineFacilities[0]!;
+    if (lineFacilities[0] !== targetFacilityId)
+      throw new ApiError(
+        409,
+        "facility_mismatch",
+        "Every line's location must belong to the despatch's facility",
+      );
+    await assertActiveFacility(tx, workspaceId, targetFacilityId);
+    if (existing && (existing.facilityDefaulted || existing.facilityId !== targetFacilityId)) {
+      const [event] = await tx
+        .select({ id: despatchOperationEvents.id })
+        .from(despatchOperationEvents)
+        .where(
+          and(
+            eq(despatchOperationEvents.workspaceId, workspaceId),
+            eq(despatchOperationEvents.despatchId, existing.id),
+          ),
+        )
+        .limit(1);
+      if (event) {
+        throw new ApiError(
+          409,
+          "despatch_facility_locked",
+          "Void this draft and create a new one to change its facility after operations have been recorded",
+        );
+      }
+    }
     const header = {
       ...customer,
+      facilityId: targetFacilityId,
+      facilityDefaulted: false,
       deliveryAddress: input.deliverySiteId
         ? customer.deliveryAddress
         : (input.deliveryAddress ?? customer.customerAddress),
@@ -211,9 +322,19 @@ export async function saveDespatchDraft(
     }
     await tx
       .insert(despatchLines)
-      .values(lines.map((line) => ({ ...line, workspaceId, despatchId: row.id })));
-    await recordChanges(tx, workspaceId, actorId, [despatchChange(row)]);
-    return getDespatch(tx, workspaceId, row.id);
+      .values(lines.map(({ facilityId: _f, ...line }) => ({ ...line, workspaceId, despatchId: row.id })));
+    const changes = [despatchChange(row)];
+    if (existing && !existing.facilityDefaulted && existing.facilityId !== row.facilityId) {
+      changes.unshift({
+        entity: "facility_scope",
+        entityId: existing.facilityId,
+        action: "upsert",
+        facilityId: existing.facilityId,
+        data: { reason: "reassigned" },
+      });
+    }
+    await recordChanges(tx, workspaceId, actorId, changes);
+    return getDespatch(tx, workspaceId, row.id, access);
   });
 }
 
@@ -224,6 +345,7 @@ export async function confirmDespatch(
   actorId: string,
   id: string,
   input: DespatchConfirmInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return executeLedgerCommand(
     db,
@@ -233,7 +355,7 @@ export async function confirmDespatch(
     input,
     { id, ...input },
     async (tx) => {
-      const row = await findDespatch(tx, workspaceId, id);
+      const row = await findDespatch(tx, workspaceId, id, access, "write");
       if (row.status !== "draft")
         throw new ApiError(409, "despatch_immutable", "This despatch is no longer a draft");
       if (row.updatedAt.toISOString() !== input.expectedUpdatedAt)
@@ -271,7 +393,13 @@ export async function confirmDespatch(
       const changes: ChangeInput[] = [];
       for (const line of lines) {
         const { lot, item } = await findLot(tx, workspaceId, line.lotId);
-        const location = await findActiveLocation(tx, workspaceId, line.locationId);
+        const location = await findActiveLocation(tx, workspaceId, line.locationId, access, "write");
+        if (location.facilityId !== row.facilityId)
+          throw new ApiError(
+            409,
+            "facility_mismatch",
+            "Every line's location must belong to the despatch's facility",
+          );
         if (!isDespatchableItem(item.type) || item.status !== "active")
           throw new ApiError(
             409,
@@ -342,7 +470,10 @@ export async function confirmDespatch(
         .where(eq(despatches.id, id))
         .returning();
       await recordChanges(tx, workspaceId, actorId, [...changes, despatchChange(confirmed!)]);
-      return getDespatch(tx, workspaceId, id);
+      return getDespatch(tx, workspaceId, id, access);
+    },
+    async (tx) => {
+      await authorizeDespatchAndLines(tx, workspaceId, id, access, "write");
     },
   );
 }
@@ -354,6 +485,7 @@ export async function voidDespatch(
   actorId: string,
   id: string,
   input: DespatchVoidInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return executeLedgerCommand(
     db,
@@ -363,7 +495,7 @@ export async function voidDespatch(
     input,
     { id, ...input },
     async (tx) => {
-      const row = await findDespatch(tx, workspaceId, id);
+      const row = await findDespatch(tx, workspaceId, id, access, "write");
       if (row.status === "voided")
         throw new ApiError(409, "already_voided", "This despatch has already been voided");
       const lines = row.status === "confirmed" ? await linesOf(tx, workspaceId, id) : [];
@@ -406,7 +538,7 @@ export async function voidDespatch(
           ),
         );
       for (const line of lines) {
-        await findActiveLocation(tx, workspaceId, line.locationId);
+        await findActiveLocation(tx, workspaceId, line.locationId, access, "write");
         const [movement] = await insertMovements(tx, workspaceId, [
           {
             lotId: line.lotId,
@@ -432,7 +564,10 @@ export async function voidDespatch(
         .where(eq(despatches.id, id))
         .returning();
       await recordChanges(tx, workspaceId, actorId, [...changes, despatchChange(voided!)]);
-      return getDespatch(tx, workspaceId, id);
+      return getDespatch(tx, workspaceId, id, access);
+    },
+    async (tx) => {
+      await authorizeDespatchAndLines(tx, workspaceId, id, access, "write");
     },
   );
 }

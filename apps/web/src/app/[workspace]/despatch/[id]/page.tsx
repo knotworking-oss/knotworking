@@ -10,6 +10,7 @@ import {
 } from "@knotworking/ui/components/table";
 import Link from "next/link";
 import { DistributionOperationsRecord } from "@/components/distribution-operations-record";
+import { FacilityChip } from "@/components/facilities";
 import { ReturnReceipts } from "@/components/return-receipts";
 import { OperationForms } from "./operation-forms";
 import { PageHeader } from "@/components/page-header";
@@ -51,7 +52,16 @@ export default async function DespatchPage({
         <div className="workspace-content flex flex-col gap-5 py-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-xl font-semibold">{d.reference}</h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xl font-semibold">{d.reference}</h2>
+                {d.facilityDefaulted ? (
+                  <Badge variant="outline">Unverified ship-from facility</Badge>
+                ) : (
+                  boot.facilities.length > 1 && (
+                    <FacilityChip facilityId={d.facilityId} facilities={boot.facilities} />
+                  )
+                )}
+              </div>
               <p className="text-sm text-muted-foreground">
                 {printDate(d.despatchedOn)} · {d.customerCode}
               </p>
@@ -76,7 +86,7 @@ export default async function DespatchPage({
             slug={slug}
             despatch={d}
             operations={operations}
-            locations={locations.locations}
+            locations={locations.locations.filter((l) => l.status === "active")}
             today={today}
           />
           <DistributionOperationsRecord

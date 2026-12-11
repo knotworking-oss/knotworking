@@ -10,13 +10,18 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
     getDespatchOperations(slug, id),
     getBootstrap(slug),
   ]);
+  const facility = boot.facilities.find((f) => f.id === d.facilityId);
   return (
     <PrintPage crumbs={<Link href={`/${slug}/despatch/${id}`}>{d.reference} / Pick list</Link>}>
       <PrintHeading
         workspace={boot.workspace.name}
         timeZone={boot.workspace.timeZone}
         title="Pick list and handling units"
-        subtitle={d.reference}
+        subtitle={
+          facility && boot.facilities.length > 1
+            ? `${d.reference} · ${facility.name} (${facility.code})`
+            : d.reference
+        }
       />
       {d.status === "draft" && !d.allocatedAt && (
         <PrintNotice strong>No current stock allocation — review and allocate before picking.</PrintNotice>

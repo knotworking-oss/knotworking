@@ -1251,7 +1251,7 @@ export function createFakeApi() {
   mountFakeWorkforce(app, ws);
   const hseModule = mountFakeHse(app, ws);
   mountFakeSales(app, ws);
-  mountFakeDespatch(app, ws);
+  mountFakeDespatch(app, ws, facilities);
   const demandModule = mountFakeDemand(app, ws, itemsModule);
   const productionModule = mountFakeProduction(app, ws, {
     items: itemsModule.items,

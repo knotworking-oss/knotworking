@@ -1,9 +1,11 @@
 import {
+  ALL_FACILITIES,
   currencyDigits,
   itemBaseUnit,
   newId,
   roundQuantity,
   serviceQuoteAmount,
+  type FacilityAccess,
   type InvoiceLine,
   type InvoiceParty,
 } from "@knotworking/core";
@@ -25,6 +27,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { assertDespatchFacility } from "./despatch-facility";
 
 export const invoiceConflict = (message: string) => new ApiError(409, "invoice_conflict", message);
 type Claim = Pick<typeof claims.$inferInsert, "kind" | "sourceId" | "orderLineId" | "quantity">;
@@ -333,12 +336,14 @@ export async function despatchInvoiceSource(
   ws: string,
   id: string,
   currency: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<Source> {
   const [despatch] = await db
     .select()
     .from(despatches)
     .where(and(eq(despatches.workspaceId, ws), eq(despatches.id, id)));
   if (!despatch) throw notFound("Dispatch");
+  assertDespatchFacility(access, despatch, "read", "Dispatch");
   if (despatch.status !== "confirmed")
     throw invoiceConflict("Confirm the dispatch before drafting an invoice");
   const deliveries = await shipments(db, ws, { despatchId: id });
@@ -360,7 +365,14 @@ export async function salesInvoiceSource(
   ws: string,
   id: string,
   useDespatch: boolean,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<Source> {
+  if (useDespatch && !access.all)
+    throw new ApiError(
+      403,
+      "facility_scope_required",
+      "Billing a sales order's deliveries requires access to every facility in the workspace",
+    );
   const [order] = await db
     .select()
     .from(salesOrders)

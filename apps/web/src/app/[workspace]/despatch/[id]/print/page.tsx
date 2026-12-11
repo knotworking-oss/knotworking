@@ -9,6 +9,7 @@ export default async function DeliveryNotePage({
 }) {
   const { workspace: slug, id } = await params;
   const [d, boot] = await Promise.all([getDespatch(slug, id), getBootstrap(slug)]);
+  const facility = d.facilityDefaulted ? undefined : boot.facilities.find((f) => f.id === d.facilityId);
   return (
     <PrintPage crumbs={<Link href={`/${slug}/despatch/${id}`}>{d.reference} / Delivery note</Link>}>
       <PrintHeading
@@ -22,7 +23,19 @@ export default async function DeliveryNotePage({
           {d.status === "draft" ? "Draft — not despatched" : "Voided — not a valid delivery note"}
         </PrintNotice>
       )}
-      <div className="my-5 grid grid-cols-2 gap-6">
+      <div className="my-5 grid grid-cols-3 gap-6">
+        <section>
+          <h2 className="font-semibold">Ship from</h2>
+          <p>{boot.workspace.name}</p>
+          {d.facilityDefaulted && <p>Ship-from facility unverified</p>}
+          {facility && (boot.facilities.length > 1 || facility.address || facility.phone) && (
+            <p className="font-medium">
+              {facility.name} ({facility.code})
+            </p>
+          )}
+          {facility?.address && <p className="whitespace-pre-line">{facility.address}</p>}
+          {facility?.phone && <p>{facility.phone}</p>}
+        </section>
         <section>
           <h2 className="font-semibold">Customer</h2>
           <p>

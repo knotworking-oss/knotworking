@@ -167,6 +167,7 @@ export const salesRoutes = new Hono<WorkspaceEnv>()
           c.var.workspace.id,
           c.req.valid("param").id,
           c.req.valid("query"),
+          c.var.facilities,
         ),
       ),
   )
@@ -185,6 +186,7 @@ export const salesRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -204,6 +206,7 @@ export const salesRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("param").id,
           c.req.valid("param").linkId,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )

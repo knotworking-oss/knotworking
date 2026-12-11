@@ -27,10 +27,20 @@ import { validate } from "../validate";
 const idParam = z.object({ id: z.uuid() });
 export const despatchRoutes = new Hono<WorkspaceEnv>()
   .get("/despatch", validate("query", despatchListQuerySchema), async (c) =>
-    c.json(await listDespatches(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listDespatches(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post("/despatch", validate("json", despatchDraftSchema), async (c) =>
-    c.json(await saveDespatchDraft(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await saveDespatchDraft(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        undefined,
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   .get(
     "/despatch/lots/:lotId/recipients",
@@ -65,7 +75,7 @@ export const despatchRoutes = new Hono<WorkspaceEnv>()
     },
   )
   .get("/despatch/:id", validate("param", idParam), async (c) =>
-    c.json(await getDespatch(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await getDespatch(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .put("/despatch/:id", validate("param", idParam), validate("json", despatchDraftSchema), async (c) =>
     c.json(
@@ -75,6 +85,7 @@ export const despatchRoutes = new Hono<WorkspaceEnv>()
         c.var.user.id,
         c.req.valid("json"),
         c.req.valid("param").id,
+        c.var.facilities,
       ),
     ),
   )
@@ -92,6 +103,7 @@ export const despatchRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -109,6 +121,7 @@ export const despatchRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   );

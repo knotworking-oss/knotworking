@@ -558,6 +558,10 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: [],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: {
+      // Legacy multi-facility despatches use a group-only null stamp.
+      despatch: "optional",
+    },
     syncEntities: ["despatch"],
   },
   demand: {

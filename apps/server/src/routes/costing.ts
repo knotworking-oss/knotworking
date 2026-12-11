@@ -90,7 +90,15 @@ export const costingRoutes = new Hono<WorkspaceEnv>()
     ),
   )
   .get("/costing/adjustments", validate("query", costingAdjustmentsQuerySchema), async (c) =>
-    c.json(await getAdjustmentCosts(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c))),
+    c.json(
+      await getAdjustmentCosts(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        todayIn(c),
+        c.var.facilities,
+      ),
+    ),
   )
   .get("/costing/export.csv", validate("query", costingExportQuerySchema), async (c) => {
     const file = await costingExport(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c));

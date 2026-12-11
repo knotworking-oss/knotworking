@@ -341,6 +341,54 @@ describe("facility reports", () => {
       201,
     );
   });
+  it("creates a member's location at the one facility they can write at", async () => {
+    await ok(
+      req("PUT", `/members/${memberId}/facility-access`, {
+        scope: "selected",
+        facilities: [{ facilityId: north, cap: "read" }, { facilityId: south }],
+      }),
+    );
+    const created = await ok(req("POST", "/stock/locations", { name: "Member store" }, member), 201);
+    expect(created.facilityId).toBe(south);
+    await ok(req("PATCH", `/stock/locations/${created.id}`, { status: "archived" }));
+    await ok(restrict([north]));
+  });
+
+  it("leaves another facility's waste out of a restricted member's adjustment costs", async () => {
+    // Costing reads need its source modules too.
+    const costing = ["recipes", "production", "purchasing", "costing"];
+    for (const module of costing) await ok(access(module, "read"));
+    await ok(restrict([north]));
+    // Waste is posted now, inside the default window (this month).
+    const path = `/costing/adjustments?itemId=${itemId}`;
+    const before = await ok(req("GET", path, undefined, member));
+    const ownerBefore = await ok(req("GET", path));
+    const receipt = await ok(
+      req("POST", "/stock/receipts", {
+        locationId: locations[1],
+        itemId,
+        quantity: 3,
+        unit: "kg",
+        receivedOn: day,
+        lotCode: "SOUTH-WASTE",
+      }),
+      201,
+    );
+    await ok(
+      req("POST", "/stock/waste", {
+        lotId: receipt.id,
+        locationId: locations[1],
+        quantity: 3,
+        unit: "kg",
+        reason: "Dropped", // all of it, so later balance totals are unchanged
+      }),
+      201,
+    );
+    expect(await ok(req("GET", path))).not.toEqual(ownerBefore);
+    expect(await ok(req("GET", path, undefined, member))).toEqual(before);
+    for (const module of costing) await ok(access(module, null));
+  });
+
   it("reflects a workspace transfer and then moves the remaining balance with the location", async () => {
     await ok(
       req("POST", "/stock/transfers", {

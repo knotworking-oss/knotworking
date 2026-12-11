@@ -3,6 +3,7 @@ import { despatchReturns } from "@knotworking/db";
 import { assertNoIncidentHold } from "./incident-holds";
 import { executeLedgerCommand } from "./ledger-command";
 import {
+  facilityCap,
   ALL_FACILITIES,
   type FacilityAccess,
   addDays,
@@ -204,16 +205,19 @@ export async function createLocation(
         .select({ preferred: workspaceMembers.defaultFacilityId })
         .from(workspaceMembers)
         .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, actorId)));
-      const active = await tx
-        .select({ id: facilities.id })
-        .from(facilities)
-        .where(
-          and(
-            eq(facilities.workspaceId, workspaceId),
-            eq(facilities.status, "active"),
-            facilityPredicate(access, facilities.id),
-          ),
-        );
+      // Only facilities the member can write at: read-only ones can't hold a new location.
+      const active = (
+        await tx
+          .select({ id: facilities.id })
+          .from(facilities)
+          .where(
+            and(
+              eq(facilities.workspaceId, workspaceId),
+              eq(facilities.status, "active"),
+              facilityPredicate(access, facilities.id),
+            ),
+          )
+      ).filter((f) => facilityCap(access, f.id) === "full");
       selected =
         active.find((f) => f.id === membership?.preferred)?.id ??
         (active.length === 1 ? active[0]!.id : undefined);

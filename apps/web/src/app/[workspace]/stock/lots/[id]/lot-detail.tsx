@@ -92,11 +92,24 @@ export function LotDetail({
   children?: ReactNode;
 }) {
   const dateTime = useFormatDateTime();
-  const { can } = useWorkspace();
-  const canWrite = can("stock", "write");
+  const { can, canInFacility, facilities } = useWorkspace();
+  // Stock moves only at locations whose facility is active and grants this member the level.
+  const facilityOf = new Map(locations.map((l) => [l.id, l.facilityId]));
+  const activeFacilities = new Set(facilities.filter((f) => f.status === "active").map((f) => f.id));
+  const allows = (level: "write" | "manage", locationId: string) => {
+    const facilityId = facilityOf.get(locationId);
+    return (
+      facilityId !== undefined &&
+      activeFacilities.has(facilityId) &&
+      canInFacility("stock", level, facilityId)
+    );
+  };
+  const writable = locations.filter((l) => allows("write", l.id));
+  const manageable = locations.filter((l) => allows("manage", l.id));
+  const canWrite = can("stock", "write") && writable.length > 0;
   const canManage = can("stock", "manage");
   const [action, setAction] = useState<Action | null>(null);
-  const hasStock = lot.balances.length > 0;
+  const hasStock = lot.balances.some((b) => allows("write", b.locationId));
 
   return (
     <div className="workspace-content flex flex-col gap-6 py-8">
@@ -129,9 +142,11 @@ export function LotDetail({
           )}
           {canManage && (
             <>
-              <Button variant="outline" onClick={() => setAction({ kind: "adjust" })}>
-                <SlidersHorizontal data-icon="inline-start" /> Adjust
-              </Button>
+              {manageable.length > 0 && (
+                <Button variant="outline" onClick={() => setAction({ kind: "adjust" })}>
+                  <SlidersHorizontal data-icon="inline-start" /> Adjust
+                </Button>
+              )}
               {releaseCheck && (
                 <Button variant="outline" onClick={() => setAction({ kind: "status" })}>
                   <ShieldCheck data-icon="inline-start" /> Change status
@@ -236,15 +251,19 @@ export function LotDetail({
                     {[m.reason, m.reference].filter(Boolean).join(" · ") || "—"}
                   </TableCell>
                   <TableCell className="pr-4 text-right">
-                    {canManage && !m.reversed && !m.reversesMovementId && !fromBatch(m) && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        onClick={() => setAction({ kind: "reverse", movement: m })}
-                      >
-                        <Undo2 data-icon="inline-start" /> Reverse
-                      </Button>
-                    )}
+                    {canManage &&
+                      allows("manage", m.locationId) &&
+                      !m.reversed &&
+                      !m.reversesMovementId &&
+                      !fromBatch(m) && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setAction({ kind: "reverse", movement: m })}
+                        >
+                          <Undo2 data-icon="inline-start" /> Reverse
+                        </Button>
+                      )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -292,7 +311,7 @@ export function LotDetail({
           kind={action.kind}
           slug={slug}
           lot={lot}
-          locations={locations}
+          locations={action.kind === "adjust" ? manageable : writable}
           onClose={() => setAction(null)}
         />
       )}
@@ -433,11 +452,13 @@ function MovementDialog({
   locations: StockLocation[];
   onClose: () => void;
 }) {
-  const sources = lot.balances.map((b) => ({
-    id: b.locationId,
-    name: b.locationName,
-    detail: formatAmount(b.amount),
-  }));
+  const sources = lot.balances
+    .filter((b) => locations.some((l) => l.id === b.locationId))
+    .map((b) => ({
+      id: b.locationId,
+      name: b.locationName,
+      detail: formatAmount(b.amount),
+    }));
   // Adjustments may also add stock at a location that holds none of this lot.
   const adjustable = [
     ...sources,

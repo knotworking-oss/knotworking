@@ -73,7 +73,7 @@ export function StockLevels({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can, canInFacility } = useWorkspace();
+  const { can, canInFacility, facilities } = useWorkspace();
   const { selection, offered } = useFacilitySelection();
   const selected = formatFacilityParam(selection, offered);
   // This page aggregates on the server; carry a persisted selection into its URL.
@@ -84,7 +84,10 @@ export function StockLevels({
       router.replace(`${pathname}?${params}`);
     }
   }, [filters.facility, selected, pathname, router]);
-  const writable = locations.filter((l) => canInFacility("stock", "write", l.facilityId));
+  const activeFacilities = new Set(facilities.filter((f) => f.status === "active").map((f) => f.id));
+  const writable = locations.filter(
+    (l) => activeFacilities.has(l.facilityId) && canInFacility("stock", "write", l.facilityId),
+  );
   const canWrite = can("stock", "write");
   const [query, setQuery] = useState(filters.q ?? "");
   const [receiving, setReceiving] = useState(false);

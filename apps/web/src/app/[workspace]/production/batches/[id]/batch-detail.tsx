@@ -133,7 +133,7 @@ export function BatchDetail({
 }) {
   const dateTime = useFormatDateTime();
   const router = useRouter();
-  const { can, canInFacility } = useWorkspace();
+  const { can, canInFacility, facilityAccess } = useWorkspace();
   const canActAt = useCanActAt();
   const terms = recipeTerms(can("food_items"));
   // At the batch's facility: a read-only cap there shows the batch without its actions.
@@ -143,7 +143,8 @@ export function BatchDetail({
   const writableLines = lines.filter((l) => canActAt("production", "write", l.facilityId));
   const writableLocations = locations.filter((l) => canActAt("production", "write", l.facilityId));
   // Releasing a lot is the stock module's QA sign-off: `manage` on stock, a signed-in person.
-  const canRelease = can("stock", "manage");
+  // The release routes act on the lot everywhere, so they need every facility too.
+  const canRelease = can("stock", "manage") && facilityAccess.all;
   const [action, setAction] = useState<Action | null>(null);
   const [busy, setBusy] = useState(false);
   const open = batch.status === "planned" || batch.status === "in_progress";

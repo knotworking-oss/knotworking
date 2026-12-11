@@ -65,7 +65,8 @@ export function DevicesView({
 }: {
   slug: string;
   devices: ProductionDevice[];
-  lines: { id: string; name: string; facilityId: string }[];
+  /** Every line, inactive ones included (a device keeps its line's facility); new devices go on active ones. */
+  lines: { id: string; name: string; facilityId: string; active: boolean }[];
   equipment: { id: string; name: string }[];
 }) {
   const router = useRouter();
@@ -78,7 +79,7 @@ export function DevicesView({
       ? canInFacility("production", "manage", facilityId)
       : facilityAccess.all && can("production", "manage");
   };
-  const offeredLines = lines.filter((l) => canActAt("production", "manage", l.facilityId));
+  const offeredLines = lines.filter((l) => l.active && canActAt("production", "manage", l.facilityId));
   const groupDevices = facilityAccess.all && can("production", "manage");
   const canManage = groupDevices || offeredLines.length > 0;
   const dateTime = useFormatDateTime();

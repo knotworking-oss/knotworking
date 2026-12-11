@@ -580,6 +580,25 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["demand", "sales", "haccp", "labels", "specifications", "costing", "food_items"],
     defaultAccess: "none",
     defaultActive: true,
+    // Lines and batches carry a facility. Line configuration and line records follow the line, batch
+    // records the batch. Days off and devices without a line are group records.
+    facilityScope: {
+      production_line: "required",
+      production_batch: "required",
+      production_record: "derived:production_batch",
+      production_line_recipe: "derived:production_line",
+      production_reservation: "derived:production_batch",
+      production_non_working_day: "optional",
+      production_line_shift: "derived:production_line",
+      production_changeover: "derived:production_line",
+      production_downtime: "derived:production_line",
+      production_reject: "derived:production_batch",
+      production_labour: "derived:production_batch",
+      production_packing_run: "derived:production_batch",
+      production_packing_check: "derived:production_packing_run",
+      production_device: "optional",
+      production_device_reading: "derived:production_device",
+    },
     syncEntities: [
       "production_batch",
       "production_record",

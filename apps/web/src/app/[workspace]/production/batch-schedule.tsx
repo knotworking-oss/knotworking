@@ -34,6 +34,7 @@ import { BatchStatusBadge } from "@/components/production-badges";
 import { formatAmount } from "@/components/stock-badges";
 import type { ProductionBatch, RecipeRow, StockLocation } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useCanActAt, useFacilityFilter, useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { recipeTerms } from "@/lib/recipe-terms";
 
@@ -53,8 +54,8 @@ export function BatchSchedule({
   from,
   to,
   today,
-  batches,
-  earlier,
+  batches: allBatches,
+  earlier: allEarlier,
   recipes,
   locations,
 }: {
@@ -68,7 +69,14 @@ export function BatchSchedule({
   locations: StockLocation[];
 }) {
   const { can } = useWorkspace();
-  const canWrite = can("production", "write");
+  const canActAt = useCanActAt();
+  // The facility switcher narrows the schedule to the selected sites.
+  const { filter } = useFacilityFilter();
+  const batches = filter(allBatches, (b) => b.facilityId);
+  const earlier = filter(allEarlier, (b) => b.facilityId);
+  // Plans go where the member can write: they see others' batches without the action.
+  const canWrite = useWritableFacilities("production").length > 0;
+  const writableLocations = locations.filter((l) => canActAt("production", "write", l.facilityId));
   const [planning, setPlanning] = useState<string | null>(null);
   const days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
   const base = `/${slug}/production`;
@@ -147,7 +155,7 @@ export function BatchSchedule({
           slug={slug}
           plannedOn={planning}
           recipes={recipes}
-          locations={locations}
+          locations={writableLocations}
           onClose={() => setPlanning(null)}
         />
       )}
@@ -240,7 +248,12 @@ function PlanBatchDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const terms = recipeTerms(useWorkspace().can("food_items"));
+  const { can, defaultFacilityId } = useWorkspace();
+  const terms = recipeTerms(can("food_items"));
+  const sites = useWritableFacilities("production");
+  const [facilityId, setFacilityId] = useState(
+    sites.find((f) => f.id === defaultFacilityId)?.id ?? sites[0]?.id ?? "",
+  );
   const [recipeId, setRecipeId] = useState(recipes[0]?.id ?? "");
   const [plannedOn, setPlannedOn] = useState(initialDate);
   const [mode, setMode] = useState<"batches" | "output">("batches");
@@ -269,7 +282,8 @@ function PlanBatchDialog({
             recipeId,
             plannedOn,
             ...size,
-            ...(locationId !== NONE ? { outputLocationId: locationId } : {}),
+            // An output location places the batch at its facility; otherwise the one chosen here.
+            ...(locationId !== NONE ? { outputLocationId: locationId } : facilityId ? { facilityId } : {}),
             ...(batchCode.trim() ? { batchCode: batchCode.trim() } : {}),
             ...(notes.trim() ? { notes: notes.trim() } : {}),
           },
@@ -406,6 +420,28 @@ function PlanBatchDialog({
                 </SelectContent>
               </Select>
             </Field>
+            {locationId === NONE && sites.length > 1 && (
+              <Field>
+                <FieldLabel id="plan-facility-label">Facility</FieldLabel>
+                <Select value={facilityId} onValueChange={setFacilityId}>
+                  <SelectTrigger aria-labelledby="plan-facility-label" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {sites.map((f) => (
+                        <SelectItem key={f.id} value={f.id}>
+                          {f.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FieldDescription>
+                  Where the batch is made. A line set later moves it to the line&apos;s.
+                </FieldDescription>
+              </Field>
+            )}
             <Field>
               <FieldLabel htmlFor="plan-code">Batch code (optional)</FieldLabel>
               <Input

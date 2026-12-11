@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   groupMaterialPurchases,
   purchaseOrderCreateSchema,
   productionBatchCreateSchema,
@@ -54,6 +56,11 @@ export async function convertMaterialProposals(
   workspaceId: string,
   actorId: string,
   input: MaterialConversionInput,
+  /**
+   * The caller's facilities: a batch goes at its line's or output location's facility (needing
+   * write access there), else at the caller's default or only writable facility.
+   */
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const notified: NotificationRow[] = [];
   const result = await executeLedgerCommand(
@@ -160,7 +167,7 @@ export async function convertMaterialProposals(
           outputLocationId: selection.locationId,
         });
         if (!parsed.success) throw badRequest("The proposed batch exceeds the production sizing limits");
-        const batch = await insertBatch(tx, workspaceId, actorId, parsed.data);
+        const batch = await insertBatch(tx, workspaceId, actorId, parsed.data, access);
         if (
           batch.outputItemId !== item.id ||
           batch.recipeVersionId !== recipe.versionId ||

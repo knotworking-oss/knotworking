@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   expandNonWorkingDates,
   workingCalendar,
   type CalendarQuery,
@@ -16,6 +18,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import { notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
 
 /**
  * The production working-day calendar: days the workspace, or one line, does not produce. Advisory
@@ -29,16 +32,24 @@ const serializeDay = (row: DayRow) => {
   const { workspaceId: _ws, deletedAt: _d, ...rest } = row;
   return rest;
 };
-const dayChange = (row: DayRow): ChangeInput =>
+/** A line's day off is at the line's facility; a workspace-wide one (no line) is a group record. */
+const dayChange = (row: DayRow, facilityId: string | null): ChangeInput =>
   row.deletedAt
-    ? { entity: "production_non_working_day", entityId: row.id, action: "delete" }
-    : { entity: "production_non_working_day", entityId: row.id, action: "upsert", data: serializeDay(row) };
+    ? { entity: "production_non_working_day", entityId: row.id, action: "delete", facilityId }
+    : {
+        entity: "production_non_working_day",
+        entityId: row.id,
+        action: "upsert",
+        facilityId,
+        data: serializeDay(row),
+      };
 
 /** The days off between two dates (inclusive), optionally those that apply to one line. */
 export async function listNonWorkingDays(
   db: Executor,
   workspaceId: string,
   query: Pick<CalendarQuery, "from" | "to"> & { lineId?: string },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const rows = await db
     .select({ day: productionNonWorkingDays, lineName: productionLines.name })
@@ -50,6 +61,8 @@ export async function listNonWorkingDays(
         isNull(productionNonWorkingDays.deletedAt),
         gte(productionNonWorkingDays.date, query.from),
         lte(productionNonWorkingDays.date, query.to),
+        // Workspace-wide days and the visible lines' days.
+        facilityPredicate(access, productionLines.facilityId, "optional"),
         query.lineId
           ? or(isNull(productionNonWorkingDays.lineId), eq(productionNonWorkingDays.lineId, query.lineId))
           : undefined,
@@ -87,9 +100,10 @@ export async function addNonWorkingDays(
   const lineId = input.lineId ?? null;
   const created = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    let facilityId: string | null = null;
     if (lineId) {
       const [line] = await tx
-        .select({ id: productionLines.id })
+        .select({ id: productionLines.id, facilityId: productionLines.facilityId })
         .from(productionLines)
         .where(
           and(
@@ -99,6 +113,7 @@ export async function addNonWorkingDays(
           ),
         );
       if (!line) throw notFound("Production line");
+      facilityId = line.facilityId;
     }
     if (dates.length === 0) return [];
     const have = await tx
@@ -119,7 +134,12 @@ export async function addNonWorkingDays(
       .insert(productionNonWorkingDays)
       .values(fresh.map((date) => ({ workspaceId, date, lineId, reason: input.reason ?? null })))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, rows.map(dayChange));
+    await recordChanges(
+      tx,
+      workspaceId,
+      actorId,
+      rows.map((row) => dayChange(row, facilityId)),
+    );
     return rows;
   });
   return {
@@ -145,6 +165,12 @@ export async function removeNonWorkingDay(db: Database, workspaceId: string, act
       )
       .returning();
     if (!row) throw notFound("Non-working day");
-    await recordChanges(tx, workspaceId, actorId, [dayChange(row)]);
+    const [line] = row.lineId
+      ? await tx
+          .select({ facilityId: productionLines.facilityId })
+          .from(productionLines)
+          .where(eq(productionLines.id, row.lineId))
+      : [];
+    await recordChanges(tx, workspaceId, actorId, [dayChange(row, line?.facilityId ?? null)]);
   });
 }

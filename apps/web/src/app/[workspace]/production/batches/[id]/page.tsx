@@ -103,11 +103,12 @@ export default async function BatchPage({ params }: Props) {
           outputCardId={jobCards?.jobCards.at(-1)?.id ?? null}
         />
         {jobCards && <BatchJobCardsPanel slug={slug} data={jobCards} currency={currency} />}
-        <BatchPackingPanel slug={slug} packing={packing} />
+        <BatchPackingPanel slug={slug} packing={packing} facilityId={batch.facilityId} />
         <BatchPerformancePanel
           slug={slug}
           performance={performance}
           lineId={batch.line?.id ?? null}
+          facilityId={batch.facilityId}
           plannedOn={batch.plannedOn}
         />
         {cost && (

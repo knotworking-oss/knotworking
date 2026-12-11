@@ -33,6 +33,7 @@ import { GapBadge, PlanIssueBadge } from "@/components/production-badges";
 import { formatAmount } from "@/components/stock-badges";
 import type { PlanFromDemand } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { PLAN_RANGES, type PlanRange } from "./ranges";
 
@@ -71,8 +72,15 @@ export function PlanFromDemandGrid({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
-  const canWrite = can("production", "write");
+  const { can, defaultFacilityId } = useWorkspace();
+  // Batches are planned at a facility the member can write at: their default, or the one chosen.
+  const sites = useWritableFacilities("production");
+  const canWrite = sites.length > 0;
+  const [chosenFacility, setFacilityId] = useState<string | null>(null);
+  const facilityId =
+    sites.find((f) => f.id === chosenFacility)?.id ??
+    sites.find((f) => f.id === defaultFacilityId)?.id ??
+    sites[0]?.id;
   const canSeeRecipes = can("recipes", "read");
   /** Item id → the chosen recipe id, where the server could not pick one. */
   const [choices, setChoices] = useState<Record<string, string>>({});
@@ -146,6 +154,7 @@ export function PlanFromDemandGrid({
               recipeId: p.recipe.id,
               plannedOn: dateOf(p),
               batches: p.count!,
+              ...(facilityId ? { facilityId } : {}),
             })),
           },
         }),
@@ -365,13 +374,31 @@ export function PlanFromDemandGrid({
         <section className="flex flex-col gap-3">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h3 className="font-medium">Batches to create</h3>
-            <Button
-              onClick={() => void create()}
-              disabled={busy || selected.length === 0 || invalid.length > 0 || badDates.length > 0}
-            >
-              {busy ? <Spinner data-icon="inline-start" /> : <Factory data-icon="inline-start" />}
-              Create {selected.length} batch{selected.length === 1 ? "" : "es"}
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              {sites.length > 1 && (
+                <Select value={facilityId ?? ""} onValueChange={setFacilityId} disabled={busy}>
+                  <SelectTrigger aria-label="Facility" className="w-48">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {sites.map((f) => (
+                        <SelectItem key={f.id} value={f.id}>
+                          {f.name}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              )}
+              <Button
+                onClick={() => void create()}
+                disabled={busy || selected.length === 0 || invalid.length > 0 || badDates.length > 0}
+              >
+                {busy ? <Spinner data-icon="inline-start" /> : <Factory data-icon="inline-start" />}
+                Create {selected.length} batch{selected.length === 1 ? "" : "es"}
+              </Button>
+            </div>
           </div>
           {invalid.length > 0 && (
             <p className="text-sm text-destructive">

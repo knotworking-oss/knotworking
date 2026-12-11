@@ -1,4 +1,12 @@
-import { canSeeFacility, facilityCap, type FacilityAccess, type SyncChange } from "@knotworking/core";
+import {
+  canSeeFacility,
+  facilityAccessFromSnapshot,
+  facilityCap,
+  facilityScopedEntities,
+  mustStampFacility,
+  type FacilityAccess,
+  type SyncChange,
+} from "@knotworking/core";
 import type { StampedSyncChange } from "@knotworking/db";
 import { isNull, or, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
@@ -36,6 +44,18 @@ export function facilityPredicate(
   if (access.ids.size === 0) return nullable ?? sql`false`;
   const inScope = sql`${column} = any(${uuidArray(access.ids)})`;
   return nullable ? or(nullable, inScope) : inScope;
+}
+
+/**
+ * A list or report narrowed to the switcher's selection (`facilityIds`): it can only narrow the
+ * caller's visible facilities, never widen them. Without a selection, the caller's access.
+ */
+export function narrowFacilityAccess(access: FacilityAccess, ids?: readonly string[]): FacilityAccess {
+  if (!ids) return access;
+  return facilityAccessFromSnapshot(
+    false,
+    ids.filter((id) => canSeeFacility(access, id)).map((id) => ({ id, cap: "read" as const })),
+  );
 }
 
 /** `facilityPredicate` for the caller of a workspace route. */
@@ -89,6 +109,13 @@ export const requireAllFacilities = createMiddleware<WorkspaceEnv>(async (c, nex
   await next();
 });
 
+/** Module entities whose sync changes carry a facility stamp (core `facilityScope`). */
+const STAMPED_MODULE_ENTITIES: ReadonlySet<string> = new Set(
+  facilityScopedEntities()
+    .filter((e) => mustStampFacility(e.cls))
+    .map((e) => e.entity),
+);
+
 /**
  * Drops sync-log changes stamped with a facility the viewer can't see, after module filtering.
  * Unstamped changes (null) pass. The stamp itself is server-side only and never sent. The page's
@@ -100,13 +127,9 @@ export function filterChangesByFacility(
 ): SyncChange[] {
   const out: SyncChange[] = [];
   for (const { facilityId, ...change } of changes) {
-    // Legacy stock events predate location stamps. Only group viewers can replay them.
-    if (
-      !access.all &&
-      facilityId === null &&
-      (change.entity === "stock_location" || change.entity === "stock_movement")
-    )
-      continue;
+    // Legacy events of module entities that now need a stamp (stock locations and movements,
+    // production lines and batches and their records) predate it. Only group viewers can replay them.
+    if (!access.all && facilityId === null && STAMPED_MODULE_ENTITIES.has(change.entity)) continue;
     if (facilityId === null || access.all || access.ids.has(facilityId)) out.push(change);
   }
   return out;

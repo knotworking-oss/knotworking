@@ -126,6 +126,380 @@ const FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
   },
 };
 
+// ─── Production fixtures: one line and its records at each facility ─────────
+
+const DAY = "2026-01-05";
+const productionCache = new Map<string, string>();
+/** Runs `make` once per key, so fixtures share a facility's line, batches and lots. */
+async function once(key: string, make: () => Promise<string>): Promise<string> {
+  const hit = productionCache.get(key);
+  if (hit) return hit;
+  const id = await make();
+  productionCache.set(key, id);
+  return id;
+}
+/** A successful response's body (creates answer 200 or 201 by route). */
+async function created(res: Promise<Res>) {
+  const r = await res;
+  const body = await r.json();
+  expect(r.ok, JSON.stringify(body)).toBe(true);
+  return body;
+}
+/** The owner's newest sync change of an entity: the id of a record a route doesn't return. */
+async function newest(h: Harness, entity: SyncEntityType): Promise<string> {
+  let after = "0";
+  let id: string | undefined;
+  for (;;) {
+    const page = await created(h.req("owner", "GET", `/sync?after=${after}&limit=1000`));
+    for (const c of page.changes as { entity: string; entityId: string }[])
+      if (c.entity === entity) id = c.entityId;
+    if (!page.hasMore) break;
+    after = page.cursor;
+  }
+  expect(id, entity).toBeTruthy();
+  return id!;
+}
+const ingredientId = (h: Harness) =>
+  once("ingredient", async () => {
+    const item = { code: "LEAK-FLOUR", name: "Flour", type: "ingredient", unit: "kg" };
+    return (await created(h.req("owner", "POST", "/items", item))).id;
+  });
+const recipeId = (h: Harness) =>
+  once("recipe", async () => {
+    const product = await created(
+      h.req("owner", "POST", "/items", { code: "LEAK-LOAF", name: "Loaf", type: "finished", unit: "each" }),
+    );
+    const recipe = await created(
+      h.req("owner", "POST", "/recipes", {
+        code: "LEAK-LOAF",
+        name: "Loaf",
+        outputItemId: product.id,
+        draft: {
+          yieldQuantity: 1,
+          yieldUnit: "each",
+          lines: [{ itemId: await ingredientId(h), quantity: 1, unit: "kg" }],
+        },
+      }),
+    );
+    await created(h.req("owner", "POST", `/recipes/${recipe.id}/draft/approve`));
+    return recipe.id;
+  });
+const storeAt = (h: Harness, facilityId: string) =>
+  once(
+    `store:${facilityId}`,
+    async () =>
+      (
+        await created(
+          h.req("owner", "POST", "/stock/locations", { name: `Bakery ${facilityId.slice(-8)}`, facilityId }),
+        )
+      ).id,
+  );
+const lotAt = (h: Harness, facilityId: string) =>
+  once(`lot:${facilityId}`, async () => {
+    const receipt = await created(
+      h.req("owner", "POST", "/stock/receipts", {
+        locationId: await storeAt(h, facilityId),
+        itemId: await ingredientId(h),
+        quantity: 5,
+        unit: "kg",
+        receivedOn: DAY,
+      }),
+    );
+    return receipt.id;
+  });
+const lineAt = (h: Harness, facilityId: string) =>
+  once(
+    `line:${facilityId}`,
+    async () =>
+      (
+        await created(
+          h.req("owner", "POST", "/production/lines", { name: `Oven ${facilityId.slice(-8)}`, facilityId }),
+        )
+      ).id,
+  );
+const facilityOfBatch = new Map<string, string>();
+const planBatch = async (h: Harness, facilityId: string) => {
+  const batch = await created(
+    h.req("owner", "POST", "/production/batches", {
+      recipeId: await recipeId(h),
+      batches: 1,
+      plannedOn: DAY,
+      lineId: await lineAt(h, facilityId),
+      outputLocationId: await storeAt(h, facilityId),
+    }),
+  );
+  facilityOfBatch.set(batch.id, facilityId);
+  return batch.id as string;
+};
+const batchAt = (h: Harness, facilityId: string) =>
+  once(`batch:${facilityId}`, () => planBatch(h, facilityId));
+/** A started batch, for records, rejects, labour and packing. */
+const runningAt = (h: Harness, facilityId: string) =>
+  once(`running:${facilityId}`, async () => {
+    const id = await planBatch(h, facilityId);
+    await created(h.req("owner", "POST", `/production/batches/${id}/start`, {}));
+    return id;
+  });
+/** Packing needs the recipe's approved label: drafted by a member, approved by the owner. */
+const labelId = (h: Harness) =>
+  once("label", async () => {
+    const label = await created(
+      h.req("restricted", "POST", "/labelling/labels", {
+        recipeId: await recipeId(h),
+        includeNutrition: false,
+      }),
+    );
+    await created(h.req("owner", "POST", `/labelling/labels/${label.id}/approve`));
+    return label.id;
+  });
+const packingRunAt = (h: Harness, facilityId: string) =>
+  once(`packing:${facilityId}`, async () => {
+    const batch = await runningAt(h, facilityId);
+    await created(
+      h.req("owner", "POST", `/production/batches/${batch}/packing`, {
+        labelId: await labelId(h),
+        expectedDateCode: "BB 01 FEB 2026",
+        detectorRequired: false,
+      }),
+    );
+    return newest(h, "production_packing_run");
+  });
+const deviceAt = (h: Harness, facilityId: string) =>
+  once(`device:${facilityId}`, async () => {
+    const device = await created(
+      h.req("owner", "POST", "/production/devices", {
+        code: `SC-${facilityId.slice(-6)}`,
+        name: "Scale",
+        kind: "scale",
+        unit: "g",
+        lineId: await lineAt(h, facilityId),
+      }),
+    );
+    return device.id ?? newest(h, "production_device");
+  });
+
+/** For a fixture whose records are only read or written through their line or batch. */
+const via = (anchor: string) =>
+  ({
+    list: `n/a: read through their ${anchor}, whose fixture checks the list`,
+    get: `n/a: read through their ${anchor}, whose fixture checks the get`,
+    bootstrap: "n/a: production is fetched on demand",
+    search: "n/a: production is not indexed for search",
+    exports: "n/a: production has no export",
+    bi: "n/a: the production_batch fixture checks the production_batches dataset",
+    mcp: `n/a: MCP reads them through their ${anchor}'s token routes, exercised above`,
+  }) as const;
+const productionSurfaces = {
+  bootstrap: "n/a: production is fetched on demand",
+  search: "n/a: production is not indexed for search",
+  exports: "n/a: production has no export",
+  bi: "n/a: the production_batch fixture checks the production_batches dataset",
+} as const;
+
+const PRODUCTION_FIXTURES: Partial<Record<SyncEntityType, LeakFixture>> = {
+  production_line: {
+    create: lineAt,
+    list: "/production/lines",
+    get: "n/a: lines are read via the list",
+    write: (id) => ({ method: "PATCH", path: `/production/lines/${id}`, json: { name: "Changed" } }),
+    ...productionSurfaces,
+    mcp: "n/a: list_production_lines calls GET /production/lines, exercised by the token viewer",
+  },
+  production_batch: {
+    create: batchAt,
+    list: "/production/batches",
+    get: (id) => `/production/batches/${id}`,
+    write: (id) => ({ method: "PATCH", path: `/production/batches/${id}`, json: { notes: "Changed" } }),
+    ...productionSurfaces,
+    bi: async (h, ids) => {
+      const spec = {
+        dataset: "production_batches",
+        measures: ["batch_count"],
+        groupBy: [{ dim: "facility" }],
+      };
+      const [atA, atB] = [facilityOfBatch.get(ids.a)!, facilityOfBatch.get(ids.b)!];
+      for (const viewer of ["everyone", "restricted", "token"] as const) {
+        const res = await h.req(viewer, "GET", `/bi/query?spec=${encodeURIComponent(JSON.stringify(spec))}`);
+        const result = JSON.stringify(await res.json());
+        expect(res.status, result).toBe(200);
+        expect(result, viewer).toContain(atA);
+        expect(result.includes(atB), viewer).toBe(viewer === "everyone");
+      }
+    },
+    mcp: "n/a: list_ and get_production_batch call the token routes exercised above",
+  },
+  production_record: {
+    create: async (h, facilityId) => {
+      const batch = await runningAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", `/production/batches/${batch}/output`, { quantity: 1, unit: "each" }),
+      );
+      return newest(h, "production_record");
+    },
+    ...via("batch"),
+    write: "n/a: reversing a record is person-only; see the person-only production writes check",
+  },
+  production_line_recipe: {
+    create: async (h, facilityId) => {
+      const line = await lineAt(h, facilityId);
+      await created(
+        h.req("owner", "PUT", `/production/lines/${line}/recipes/${await recipeId(h)}`, {
+          rate: 10,
+          unit: "each",
+        }),
+      );
+      return newest(h, "production_line_recipe");
+    },
+    ...via("line"),
+    write: "n/a: rates are set through their line (PUT /production/lines/:id/recipes/:recipeId)",
+  },
+  production_reservation: {
+    create: async (h, facilityId) => {
+      const batch = await batchAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", `/production/batches/${batch}/reservations`, {
+          lines: [
+            {
+              lotId: await lotAt(h, facilityId),
+              locationId: await storeAt(h, facilityId),
+              quantity: 1,
+              unit: "kg",
+            },
+          ],
+        }),
+      );
+      return newest(h, "production_reservation");
+    },
+    ...via("batch"),
+    list: "/production/reservations",
+    write: (id) => ({ method: "PATCH", path: `/production/reservations/${id}`, json: { expiresOn: null } }),
+  },
+  production_non_working_day: {
+    create: async (h, facilityId) => {
+      const lineId = await lineAt(h, facilityId);
+      await created(h.req("owner", "POST", "/production/calendar", { from: DAY, lineId }));
+      return newest(h, "production_non_working_day");
+    },
+    ...via("line"),
+    list: `/production/calendar?from=${DAY}&to=${DAY}`,
+    write: (id) => ({ method: "DELETE", path: `/production/calendar/${id}` }),
+  },
+  production_line_shift: {
+    create: async (h, facilityId) => {
+      const line = await lineAt(h, facilityId);
+      await created(
+        h.req("owner", "PUT", `/production/lines/${line}/shifts`, {
+          shifts: [{ name: "Early", weekdays: [1, 2, 3, 4, 5], start: "06:00", end: "14:00" }],
+        }),
+      );
+      return newest(h, "production_line_shift");
+    },
+    ...via("line"),
+    write: "n/a: shifts are replaced through their line (PUT /production/lines/:id/shifts)",
+  },
+  production_changeover: {
+    create: async (h, facilityId) => {
+      const line = await lineAt(h, facilityId);
+      await created(
+        h.req("owner", "PUT", `/production/lines/${line}/changeovers`, {
+          rules: [{ fromRecipeId: await recipeId(h), toRecipeId: null, minutes: 15 }],
+        }),
+      );
+      return newest(h, "production_changeover");
+    },
+    ...via("line"),
+    write: "n/a: changeover rules are replaced through their line (PUT /production/lines/:id/changeovers)",
+  },
+  production_downtime: {
+    create: async (h, facilityId) => {
+      const lineId = await lineAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", "/production/downtime", {
+          lineId,
+          date: DAY,
+          minutes: 10,
+          reason: "cleaning",
+        }),
+      );
+      return newest(h, "production_downtime");
+    },
+    ...via("line"),
+    list: `/production/downtime?from=${DAY}&to=${DAY}`,
+    write: "n/a: voiding is person-only; see the person-only production writes check",
+  },
+  production_reject: {
+    create: async (h, facilityId) => {
+      const batch = await runningAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", `/production/batches/${batch}/rejects`, {
+          quantity: 1,
+          unit: "each",
+          reason: "setup_waste",
+        }),
+      );
+      return newest(h, "production_reject");
+    },
+    ...via("batch"),
+    write: "n/a: voiding is person-only; see the person-only production writes check",
+  },
+  production_labour: {
+    create: async (h, facilityId) => {
+      const batch = await runningAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", `/production/batches/${batch}/labour`, { people: 2, minutes: 30 }),
+      );
+      return newest(h, "production_labour");
+    },
+    ...via("batch"),
+    write: "n/a: voiding is person-only; see the person-only production writes check",
+  },
+  production_packing_run: {
+    create: packingRunAt,
+    ...via("batch"),
+    write: (id) => ({
+      method: "POST",
+      path: `/production/packing/${id}/checks`,
+      json: { kind: "line_clearance", items: {}, failureAction: "Line cleared again" },
+    }),
+  },
+  production_packing_check: {
+    create: async (h, facilityId) => {
+      const run = await packingRunAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", `/production/packing/${run}/checks`, {
+          kind: "line_clearance",
+          items: {},
+          failureAction: "Line cleared again",
+        }),
+      );
+      return newest(h, "production_packing_check");
+    },
+    ...via("batch"),
+    write: "n/a: voiding is person-only; see the person-only production writes check",
+  },
+  production_device: {
+    create: deviceAt,
+    ...via("line"),
+    list: "/production/devices",
+    write: (id) => ({ method: "PATCH", path: `/production/devices/${id}`, json: { name: "Changed" } }),
+  },
+  production_device_reading: {
+    create: async (h, facilityId) => {
+      const device = await deviceAt(h, facilityId);
+      await created(
+        h.req("owner", "POST", `/production/devices/${device}/readings`, {
+          readings: [{ readingId: "1", takenAt: new Date().toISOString(), value: 250, unit: "g" }],
+        }),
+      );
+      return newest(h, "production_device_reading");
+    },
+    ...via("device"),
+    write: "n/a: readings are append-only; the device fixture checks writes to the device",
+  },
+};
+
+Object.assign(FIXTURES, PRODUCTION_FIXTURES);
+
 /**
  * Platform entities with a test of their own instead of a fixture: attachments take their facility
  * from the record they hang on (the attachments surface), and `facility_scope` changes are about a
@@ -171,6 +545,16 @@ describe("facility leak suite", () => {
     return body;
   };
   const records = new Map<SyncEntityType, { a: string; b: string }>();
+  /** Every change a viewer can sync, across pages. */
+  const fullSync = async (viewer: Viewer) => {
+    const changes: unknown[] = [];
+    for (let after = "0"; ;) {
+      const page = await okJson(h.req(viewer, "GET", `/sync?after=${after}&limit=1000`));
+      changes.push(...page.changes);
+      if (!page.hasMore) return JSON.stringify(changes);
+      after = page.cursor;
+    }
+  };
 
   beforeAll(async () => {
     ctx = await makeApp({ seed: true });
@@ -183,6 +567,8 @@ describe("facility leak suite", () => {
       const id = boot.users.find((u: { email: string }) => u.email === email).id;
       for (const module of ["items", "stock", "bi"])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "write" }));
+      for (const module of ["recipes", "food_items", "labels", "production"])
+        await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "manage" }));
     }
     a = (await okJson(h.req("owner", "POST", "/facilities", { code: "A", name: "Facility A" }), 201)).id;
     b = (await okJson(h.req("owner", "POST", "/facilities", { code: "B", name: "Facility B" }), 201)).id;
@@ -207,7 +593,7 @@ describe("facility leak suite", () => {
       if (!fixture) continue;
       records.set(entity, { a: await fixture.create(h, a), b: await fixture.create(h, b) });
     }
-  }, 60_000);
+  }, 180_000);
   afterAll(() => ctx?.handle.close());
 
   it("has a fixture for every scoped entity", () => {
@@ -215,9 +601,9 @@ describe("facility leak suite", () => {
     // It bites: a module declaring a scoped entity without a fixture fails here.
     expect(
       missingFixtures(
-        entitiesNeedingFixtures([{ module: "production", entity: "production_batch", cls: "required" }]),
+        entitiesNeedingFixtures([{ module: "purchasing", entity: "purchase_order", cls: "required" }]),
       ),
-    ).toEqual(["production_batch"]);
+    ).toEqual(["purchase_order"]);
   });
 
   it("runs against every registered facility fixture", () => {
@@ -264,11 +650,9 @@ describe("facility leak suite", () => {
             expect(text, viewer).toContain(ids().a);
             expect(text, viewer).not.toContain(ids().b);
           }
-          const sync = JSON.stringify(await okJson(h.req(viewer, "GET", "/sync?after=0&limit=1000")));
-          expect(sync, viewer).not.toContain(ids().b);
+          expect(await fullSync(viewer), viewer).not.toContain(ids().b);
         }
-        const everything = JSON.stringify(await okJson(h.req("everyone", "GET", "/sync?after=0&limit=1000")));
-        expect(everything).toContain(ids().b);
+        expect(await fullSync("everyone")).toContain(ids().b);
       });
 
       for (const surface of ["search", "exports", "bi", "mcp"] as const) {
@@ -283,6 +667,29 @@ describe("facility leak suite", () => {
       }
     });
   }
+
+  it("refuses B's person-only production writes to the A-only member", async () => {
+    const at = (entity: SyncEntityType, site: "a" | "b") => records.get(entity)![site];
+    const writes = (site: "a" | "b") => {
+      const running = productionCache.get(`running:${site === "a" ? a : b}`)!;
+      const reason = { reason: "Recorded in error" };
+      return [
+        [`/production/batches/${running}/records/${at("production_record", site)}/reverse`, reason],
+        [`/production/downtime/${at("production_downtime", site)}/void`, reason],
+        [`/production/rejects/${at("production_reject", site)}/void`, reason],
+        [`/production/labour/${at("production_labour", site)}/void`, reason],
+        [`/production/packing/checks/${at("production_packing_check", site)}/void`, reason],
+      ] as const;
+    };
+    for (const [path, json] of writes("b")) {
+      expect((await h.req("restricted", "POST", path, json)).status, path).toBe(404);
+    }
+    // The same writes at A go through, so the 404s above are about the facility.
+    for (const [path, json] of writes("a")) {
+      const res = await h.req("restricted", "POST", path, json);
+      expect(res.status, `${path}: ${await res.text()}`).toBeLessThan(300);
+    }
+  });
 
   it("sends a facility's archive and restore only to its viewers", async () => {
     const scopeChanges = async (viewer: Viewer | "owner", facilityId: string) =>

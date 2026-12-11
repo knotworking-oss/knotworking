@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   absorbConversion,
   absorptionRateOn,
   batchRunHours,
@@ -57,6 +59,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import { badRequest } from "../errors";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { absorptionRateEntries, standardCostHistory } from "./costing-settings";
 import { workspaceTimeZone } from "./time-zone";
 import { findBatch } from "./ports/production";
@@ -504,9 +507,11 @@ export async function getBatchCost(
   db: Executor,
   workspaceId: string,
   id: string,
-  options: { operations?: boolean } = {},
+  options: { operations?: boolean; access?: FacilityAccess } = {},
 ) {
   const row = await findBatch(db, workspaceId, id);
+  // A batch at a facility the caller can't see is 404, as on the production routes.
+  assertFacilityAccess(options.access ?? ALL_FACILITIES, row.facilityId, "read", "Batch");
   const loaded = await loadGraph(db, workspaceId, [id]);
   const output = loaded.items.get(row.outputItemId)!;
   const header = await batchHeaders(db, [row], await workspaceTimeZone(db, workspaceId));
@@ -527,10 +532,16 @@ export async function getBatchCost(
 }
 
 /** Batches with records, newest costing date first, each with its headline cost. */
-export async function listBatchCosts(db: Executor, workspaceId: string, query: CostingBatchListQuery) {
+export async function listBatchCosts(
+  db: Executor,
+  workspaceId: string,
+  query: CostingBatchListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(productionBatches.workspaceId, workspaceId),
     isNull(productionBatches.deletedAt),
+    facilityPredicate(access, productionBatches.facilityId),
     query.status === "all"
       ? inArray(productionBatches.status, ["in_progress", "completed", "cancelled"])
       : eq(productionBatches.status, query.status),

@@ -51,7 +51,7 @@ import {
   type NotificationRow,
 } from "./notifications";
 import { generateProgrammeAudits } from "./quality-extras";
-import { reservationChange, releaseExpiredReservations } from "./reservations-core";
+import { releaseExpiredReservations, reservationChanges } from "./reservations-core";
 import { findReservedLotProblems, reservedLotDrafts } from "./reservation-alerts";
 import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
@@ -949,9 +949,9 @@ async function sweepRecipes(ctx: Ctx) {
 async function sweepProduction(ctx: Ctx) {
   const tx = ctx.db as unknown as Transaction;
   const released = await releaseExpiredReservations(tx, ctx.workspaceId, ctx.today);
-  if (released.length) await recordChanges(tx, ctx.workspaceId, null, released.map(reservationChange));
+  if (released.length) await recordChanges(tx, ctx.workspaceId, null, await reservationChanges(tx, released));
   const alerts = await findReservedLotProblems(ctx.db, ctx.workspaceId, ctx.today);
-  ctx.drafts.push(...reservedLotDrafts(alerts, ctx.access, null));
+  ctx.drafts.push(...(await reservedLotDrafts(ctx.db, ctx.workspaceId, alerts, ctx.access, null)));
 }
 
 /**

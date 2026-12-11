@@ -28,14 +28,19 @@ export function BatchPerformancePanel({
   slug,
   performance: p,
   lineId,
+  facilityId,
   plannedOn,
 }: {
   slug: string;
   performance: BatchPerformance;
   lineId: string | null;
+  /** The batch's facility: records are taken with access there. */
+  facilityId: string;
   plannedOn: string;
 }) {
-  const { can } = useWorkspace();
+  const { canInFacility } = useWorkspace();
+  const can = (moduleId: "production", level: "write" | "manage") =>
+    canInFacility(moduleId, level, facilityId);
   const running = p.status === "in_progress";
   const completed = p.status === "completed";
   // Started batches take records with write access; signed-off ones only with manage.

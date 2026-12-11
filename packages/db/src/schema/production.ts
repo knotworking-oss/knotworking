@@ -20,6 +20,7 @@ import type {
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import {
+  foreignKey,
   boolean,
   date,
   index,
@@ -33,6 +34,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { items } from "./items";
 import { productLabels } from "./labels";
@@ -49,6 +51,12 @@ export const productionLines = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    // A BEFORE INSERT trigger resolves an omitted facility to the workspace primary.
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0165 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     name: text("name").notNull(),
     /** Hours of production per day: the capacity the schedule loads against. */
     hoursPerDay: numeric("hours_per_day", { precision: 5, scale: 2, mode: "number" }).notNull().default(8),
@@ -63,6 +71,12 @@ export const productionLines = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "production_lines_workspace_facility_fk",
+    }),
+    index("production_lines_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("production_lines_workspace_name_key")
       .on(t.workspaceId, sql`lower(${t.name})`)
       .where(sql`${t.deletedAt} is null`),
@@ -107,6 +121,14 @@ export const productionBatches = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /**
+     * Where the batch is made: its line's facility, or chosen when it has no line. Its output
+     * location must agree. A BEFORE INSERT trigger fills an omitted one from the line, then the
+     * output location, then the workspace primary.
+     */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
     /** Unique among live batches, case-insensitively. Default lot code of what it produces. */
     batchCode: text("batch_code").notNull(),
     recipeId: uuid("recipe_id")
@@ -143,6 +165,12 @@ export const productionBatches = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "production_batches_workspace_facility_fk",
+    }),
+    index("production_batches_facility_idx").on(t.workspaceId, t.facilityId, t.plannedOn),
     uniqueIndex("production_batches_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.batchCode})`)
       .where(sql`${t.deletedAt} is null`),

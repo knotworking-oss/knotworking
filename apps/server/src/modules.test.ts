@@ -41,10 +41,25 @@ describe("module route table", () => {
     expect(moduleOfRoute("/facilities")).toBe("platform");
     expect(moduleOfRoute("/facilities/:id")).toBe("platform");
     expect(moduleOfRoute("/members/:userId/facility-access")).toBe("platform");
-    // Stock is the first module to scope its records (docs/plans/multi-site.md, Phase 2).
+    // Stock and Production scope their records (docs/plans/multi-site.md, Phase 2).
     expect(facilityScopedEntities()).toEqual([
       { module: "stock", entity: "stock_location", cls: "required" },
       { module: "stock", entity: "stock_movement", cls: "derived:stock_location" },
+      { module: "production", entity: "production_line", cls: "required" },
+      { module: "production", entity: "production_batch", cls: "required" },
+      { module: "production", entity: "production_record", cls: "derived:production_batch" },
+      { module: "production", entity: "production_line_recipe", cls: "derived:production_line" },
+      { module: "production", entity: "production_reservation", cls: "derived:production_batch" },
+      { module: "production", entity: "production_non_working_day", cls: "optional" },
+      { module: "production", entity: "production_line_shift", cls: "derived:production_line" },
+      { module: "production", entity: "production_changeover", cls: "derived:production_line" },
+      { module: "production", entity: "production_downtime", cls: "derived:production_line" },
+      { module: "production", entity: "production_reject", cls: "derived:production_batch" },
+      { module: "production", entity: "production_labour", cls: "derived:production_batch" },
+      { module: "production", entity: "production_packing_run", cls: "derived:production_batch" },
+      { module: "production", entity: "production_packing_check", cls: "derived:production_packing_run" },
+      { module: "production", entity: "production_device", cls: "optional" },
+      { module: "production", entity: "production_device_reading", cls: "derived:production_device" },
     ]);
     expect(facilityScopeOf("facility")).toBe("required");
   });

@@ -34,9 +34,43 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
   ["POST", /^\/stock\/movements\/[^/]+\/reverse$/, "scoped"],
   [
     "GET",
-    /^\/(production\/lots\/[^/]+\/trace|despatch\/lots\/[^/]+\/impact(?:\.csv)?|specifications\/[^/]+\/impact|costing\/export\.csv)$/,
+    /^\/(production\/lots\/[^/]+\/trace|despatch\/lots\/[^/]+\/(?:impact(?:\.csv)?|recipients)|specifications\/[^/]+\/impact)$/,
     "all_facilities",
   ],
+  // The costing CSVs: valuation, adjustments and batches filter to the visible facilities like
+  // their JSON reports; the journal (the default kind) refuses a restricted caller in the handler.
+  ["GET", /^\/costing\/export\.csv$/, "scoped"],
+  // Production: lines and batches carry a facility; their records follow them. Lists and reports
+  // filter to the visible facilities, a record at another facility is 404, and writes check every
+  // facility they touch (the batch's, and the location of stock consumed or produced).
+  [
+    "GET",
+    /^\/production\/(batches|lines|schedule|schedule\/day|daily-demand|performance|downtime|devices|calendar|reservations|availability|requirements|plan-from-demand)$/,
+    "scoped",
+  ],
+  [
+    "GET",
+    /^\/production\/(batches\/[^/]+(?:\/(?:readiness|pick|packing|performance|scan))?|devices\/[^/]+\/readings|lots\/[^/]+\/packing)$/,
+    "scoped",
+  ],
+  ["POST", /^\/production\/(batches|plan-from-demand|calendar|downtime|devices|lines)$/, "scoped"],
+  [
+    "POST",
+    /^\/production\/batches\/[^/]+\/(reservations|rejects|labour|packing|start|consumption|output|cancel|complete|records\/[^/]+\/reverse)$/,
+    "scoped",
+  ],
+  [
+    "POST",
+    /^\/production\/(reservations\/[^/]+\/release|packing\/[^/]+\/(?:checks|checks\/weight-from-device|close)|packing\/checks\/[^/]+\/void|(?:downtime|rejects|labour)\/[^/]+\/void|devices\/[^/]+\/readings)$/,
+    "scoped",
+  ],
+  ["PATCH", /^\/production\/(batches|reservations|devices|lines)\/[^/]+$/, "scoped"],
+  [
+    "PUT",
+    /^\/production\/(schedule\/sequence|lines\/[^/]+\/(?:shifts|changeovers|recipes\/[^/]+))$/,
+    "scoped",
+  ],
+  ["DELETE", /^\/production\/(calendar\/[^/]+|lines\/[^/]+\/recipes\/[^/]+)$/, "scoped"],
   ["*", /^\/quality\/(recall-impact|recall-tests)(?:\/|$)/, "all_facilities"],
   ["GET", /^\/bi\/(snapshots|packs)\/[^/]+$/, "all_facilities"],
   // One rule per route, never a wildcard: a new facility route stays unclassified (and fails

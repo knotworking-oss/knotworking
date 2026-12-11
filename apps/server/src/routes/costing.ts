@@ -50,12 +50,13 @@ const itemIdParam = z.object({ itemId: z.uuid() });
  */
 export const costingRoutes = new Hono<WorkspaceEnv>()
   .get("/costing/batches", validate("query", costingBatchListQuerySchema), async (c) =>
-    c.json(await listBatchCosts(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listBatchCosts(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/costing/batches/:id", validate("param", idParam), async (c) =>
     c.json(
       await getBatchCost(c.var.db, c.var.workspace.id, c.req.valid("param").id, {
         operations: c.var.activeModules.includes("routings") && canRead(c, "routings"),
+        access: c.var.facilities,
       }),
     ),
   )
@@ -67,13 +68,18 @@ export const costingRoutes = new Hono<WorkspaceEnv>()
     const range = costingReportRange(query, todayIn(c));
     if (range.error) throw badRequest(range.error);
     return c.json(
-      await getCostingReport(c.var.db, c.var.workspace.id, {
-        period: query.period,
-        from: range.from,
-        to: range.to,
-        outputItemId: query.outputItemId,
-        recipeId: query.recipeId,
-      }),
+      await getCostingReport(
+        c.var.db,
+        c.var.workspace.id,
+        {
+          period: query.period,
+          from: range.from,
+          to: range.to,
+          outputItemId: query.outputItemId,
+          recipeId: query.recipeId,
+        },
+        c.var.facilities,
+      ),
     );
   })
 
@@ -101,7 +107,13 @@ export const costingRoutes = new Hono<WorkspaceEnv>()
     ),
   )
   .get("/costing/export.csv", validate("query", costingExportQuerySchema), async (c) => {
-    const file = await costingExport(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c));
+    const file = await costingExport(
+      c.var.db,
+      c.var.workspace.id,
+      c.req.valid("query"),
+      todayIn(c),
+      c.var.facilities,
+    );
     return c.body(`﻿${file.csv}`, 200, {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="${file.fileName}"`,

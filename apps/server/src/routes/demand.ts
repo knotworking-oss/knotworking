@@ -89,7 +89,10 @@ export const demandRoutes = new Hono<WorkspaceEnv>()
     const input = c.req.valid("json");
     if (input.selections.some((entry) => entry.action === "buy")) assertModule(c, "purchasing", "write");
     if (input.selections.some((entry) => entry.action === "make")) assertModule(c, "production", "write");
-    return c.json(await convertMaterialProposals(c.var.db, c.var.workspace.id, c.var.user.id, input), 201);
+    return c.json(
+      await convertMaterialProposals(c.var.db, c.var.workspace.id, c.var.user.id, input, c.var.facilities),
+      201,
+    );
   })
   // Demand against stock and planned batches. Stock and production figures are included only when
   // the caller can read those modules (demand doesn't depend on them).

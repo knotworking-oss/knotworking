@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   calibrationState,
   convertDeviceUnit,
   deviceKindLabels,
@@ -24,6 +26,7 @@ import {
   lockWorkspaceLog,
   productionDeviceReadings,
   productionDevices,
+  productionLines,
   recordChanges,
   type ChangeInput,
   type Database,
@@ -31,6 +34,8 @@ import {
 } from "@knotworking/db";
 import { and, asc, desc, eq, gte, inArray, isNull, lte, ne, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
+import { deviceFacilityOf } from "./production-facilities";
 import { executeLedgerCommand } from "./ledger-command";
 import { getBatchPacking, insertPackingCheck, type PackingViewAccess } from "./production-packing";
 import { findLine } from "./production-lines";
@@ -49,16 +54,19 @@ const strip = <T extends { workspaceId: string; deletedAt?: Date | null }>(row: 
   const { workspaceId: _ws, deletedAt: _d, ...rest } = row;
   return rest;
 };
-const deviceChange = (row: DeviceRow): ChangeInput => ({
+/** A device is at its line's facility; one on no line is a group device. Readings follow it. */
+const deviceChange = (row: DeviceRow, facilityId: string | null): ChangeInput => ({
   entity: "production_device",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
-const readingChange = (row: ReadingRow): ChangeInput => ({
+const readingChange = (row: ReadingRow, facilityId: string | null): ChangeInput => ({
   entity: "production_device_reading",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
 
@@ -175,12 +183,27 @@ async function deviceViews(db: Executor, ws: string, devices: DeviceRow[], haccp
 /** Whether the caller may read the HACCP module (active and readable): its equipment and dates. */
 export type DeviceAccess = { haccp: boolean };
 
-export async function listDevices(db: Executor, ws: string, access: DeviceAccess) {
-  const rows = await db
-    .select()
-    .from(productionDevices)
-    .where(and(eq(productionDevices.workspaceId, ws), isNull(productionDevices.deletedAt)))
-    .orderBy(asc(productionDevices.code));
+export async function listDevices(
+  db: Executor,
+  ws: string,
+  access: DeviceAccess,
+  facilities: FacilityAccess = ALL_FACILITIES,
+) {
+  const rows = (
+    await db
+      .select({ device: productionDevices })
+      .from(productionDevices)
+      .leftJoin(productionLines, eq(productionLines.id, productionDevices.lineId))
+      .where(
+        and(
+          eq(productionDevices.workspaceId, ws),
+          isNull(productionDevices.deletedAt),
+          // Group devices (no line) and the visible lines' devices.
+          facilityPredicate(facilities, productionLines.facilityId, "optional"),
+        ),
+      )
+      .orderBy(asc(productionDevices.code))
+  ).map((r) => r.device);
   return { devices: await deviceViews(db, ws, rows, access.haccp) };
 }
 
@@ -227,7 +250,7 @@ export async function createDevice(
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, ws);
     await assertCodeFree(tx, ws, input.code);
-    if (input.lineId) await findLine(tx, ws, input.lineId);
+    const line = input.lineId ? await findLine(tx, ws, input.lineId) : null;
     if (input.haccpAssetId) await assertAsset(tx, ws, input.haccpAssetId, access);
     const [row] = await tx
       .insert(productionDevices)
@@ -243,7 +266,7 @@ export async function createDevice(
         createdBy: actor,
       })
       .returning();
-    await recordChanges(tx, ws, actor, [deviceChange(row!)]);
+    await recordChanges(tx, ws, actor, [deviceChange(row!, line?.facilityId ?? null)]);
     return row!.id;
   });
   return (await deviceViews(db, ws, [await findDevice(db, ws, id)], access.haccp))[0]!;
@@ -280,7 +303,7 @@ export async function updateDevice(
       })
       .where(eq(productionDevices.id, id))
       .returning();
-    await recordChanges(tx, ws, actor, [deviceChange(row!)]);
+    await recordChanges(tx, ws, actor, [deviceChange(row!, await deviceFacilityOf(tx, ws, id))]);
   });
   return (await deviceViews(db, ws, [await findDevice(db, ws, id)], access.haccp))[0]!;
 }
@@ -389,7 +412,15 @@ export async function postDeviceReadings(
     }
     // One insert for the batch, so the workspace lock is held briefly.
     const inserted = rows.length ? await tx.insert(productionDeviceReadings).values(rows).returning() : [];
-    if (inserted.length) await recordChanges(tx, ws, actor, inserted.map(readingChange));
+    if (inserted.length) {
+      const facilityId = await deviceFacilityOf(tx, ws, deviceId);
+      await recordChanges(
+        tx,
+        ws,
+        actor,
+        inserted.map((row) => readingChange(row, facilityId)),
+      );
+    }
     const count = (o: ReadingOutcome) => results.filter((r) => r.outcome === o).length;
     return {
       deviceId,
@@ -524,7 +555,13 @@ export async function recordWeightFromDevice(
         .set({ appliedCheckId: check.id })
         .where(inArray(productionDeviceReadings.id, input.readingIds))
         .returning();
-      await recordChanges(tx, ws, actor, applied.map(readingChange));
+      const facilityId = await deviceFacilityOf(tx, ws, device.id);
+      await recordChanges(
+        tx,
+        ws,
+        actor,
+        applied.map((row) => readingChange(row, facilityId)),
+      );
       return run.batchId;
     },
   );

@@ -54,6 +54,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
 import { batchConversion, loadGraph } from "./costing";
 import { absorptionRateEntries } from "./costing-settings";
 import { itemSummary, num } from "./ports/stock";
@@ -222,6 +223,7 @@ async function liveReport(
     outputItemId?: string | undefined;
     recipeId?: string | undefined;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   // Completion dates are local dates in the workspace's time zone: compare instants with the
   // bounds of the local days.
@@ -232,6 +234,7 @@ async function liveReport(
     eq(productionBatches.status, "completed"),
     gte(productionBatches.completedAt, startOfDayInZone(query.from, timeZone)),
     lt(productionBatches.completedAt, endOfDayInZone(query.to, timeZone)),
+    facilityPredicate(access, productionBatches.facilityId),
   ];
   if (query.outputItemId) where.push(eq(productionBatches.outputItemId, query.outputItemId));
   if (query.recipeId) where.push(eq(productionBatches.recipeId, query.recipeId));
@@ -318,6 +321,8 @@ async function liveReport(
     query.from,
     query.to,
     timeZone,
+    undefined,
+    access,
   );
   const movedItems = await unitsFor(
     db,
@@ -373,8 +378,9 @@ export async function getCostingReportWithBatches(
     outputItemId?: string | undefined;
     recipeId?: string | undefined;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const live = await liveReport(db, workspaceId, query);
+  const live = await liveReport(db, workspaceId, query, access);
   const frozen = await frozenPeriods(
     db,
     workspaceId,
@@ -382,8 +388,9 @@ export async function getCostingReportWithBatches(
     live.report.periods.map((p) => p.periodStart),
   );
   const merged = applyFrozenPeriods(live.report, live.reportRows, frozen);
-  // A frozen period is for the whole workspace: a product filter shows live figures instead.
-  const filtered = Boolean(query.outputItemId || query.recipeId);
+  // A frozen period is for the whole workspace: a product filter, or a caller restricted to some
+  // facilities, gets live figures (for their facilities) instead.
+  const filtered = Boolean(query.outputItemId || query.recipeId || !access.all);
   const used = filtered ? applyFrozenPeriods(live.report, live.reportRows, new Map()) : merged;
   const periods = used.periods.map((p) => {
     const snapshot = frozen.get(p.periodStart)?.snapshot;
@@ -420,8 +427,9 @@ export async function getCostingReport(
     from: string;
     to: string;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  return (await getCostingReportWithBatches(db, workspaceId, query)).report;
+  return (await getCostingReportWithBatches(db, workspaceId, query, access)).report;
 }
 
 // ─── Closing a period ────────────────────────────────────────────────────────
@@ -732,10 +740,21 @@ export async function costingExport(
   workspaceId: string,
   query: CostingExportQuery,
   today: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<{ csv: string; fileName: string }> {
+  // The journal is the period's accounting document: closed periods export their frozen,
+  // workspace-wide figures, which no facility's share can reproduce. It needs every facility.
+  // The other kinds are the CSV form of reports that filter to the visible facilities.
+  if (query.kind === "journal" && !access.all) {
+    throw new ApiError(
+      403,
+      "facility_scope_required",
+      "The cost journal needs access to every facility in the workspace",
+    );
+  }
   const currency = await workspaceCurrency(db, workspaceId);
   if (query.kind === "valuation") {
-    const v = await getStockValuation(db, workspaceId, { status: query.status }, today);
+    const v = await getStockValuation(db, workspaceId, { status: query.status }, today, access);
     return {
       fileName: `stock-valuation-${today}.csv`,
       csv: valuationCsv({
@@ -761,7 +780,7 @@ export async function costingExport(
   const range = costingReportRange({ period: query.period, from: query.from, to: query.to }, today);
   if (range.error) throw badRequest(range.error);
   if (query.kind === "adjustments") {
-    const a = await getAdjustmentCosts(db, workspaceId, { from: range.from, to: range.to }, today);
+    const a = await getAdjustmentCosts(db, workspaceId, { from: range.from, to: range.to }, today, access);
     return {
       fileName: `waste-and-adjustments-${range.from}-${range.to}.csv`,
       csv: adjustmentsCsv({
@@ -781,11 +800,12 @@ export async function costingExport(
       }),
     };
   }
-  const { report, batches } = await getCostingReportWithBatches(db, workspaceId, {
-    period: query.period,
-    from: range.from,
-    to: range.to,
-  });
+  const { report, batches } = await getCostingReportWithBatches(
+    db,
+    workspaceId,
+    { period: query.period, from: range.from, to: range.to },
+    access,
+  );
   if (query.kind === "batches") {
     return {
       fileName: `batch-costs-${range.from}-${range.to}.csv`,

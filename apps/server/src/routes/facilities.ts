@@ -7,7 +7,6 @@ import {
   hasModuleLevel,
 } from "@knotworking/core";
 import {
-  facilityProductionLines,
   lockWorkspaceLog,
   recordChanges,
   productionLines,
@@ -185,26 +184,42 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
       const { db, workspace } = c.var;
       const { id } = c.req.valid("param");
       const { facilityId } = c.req.valid("json");
-      if (facilityId) await findFacility(c, facilityId);
-      const [line] = await db
-        .select({ id: productionLines.id })
-        .from(productionLines)
-        .where(
-          and(
-            eq(productionLines.id, id),
-            eq(productionLines.workspaceId, workspace.id),
-            isNull(productionLines.deletedAt),
-          ),
-        );
-      if (!line) throw notFound("Production line");
-      if (facilityId) {
-        await db
-          .insert(facilityProductionLines)
-          .values({ lineId: id, facilityId })
-          .onConflictDoUpdate({ target: facilityProductionLines.lineId, set: { facilityId } });
-      } else {
-        await db.delete(facilityProductionLines).where(eq(facilityProductionLines.lineId, id));
-      }
+      if (!facilityId) throw badRequest("Choose a facility for the production line");
+      await db.transaction(async (tx) => {
+        await lockWorkspaceLog(tx, workspace.id);
+        const facility = await getVisibleFacility(tx, workspace.id, c.var.facilities, facilityId);
+        if (facility.status !== "active") throw badRequest("Choose an active facility");
+        const [line] = await tx
+          .select()
+          .from(productionLines)
+          .where(
+            and(
+              eq(productionLines.workspaceId, workspace.id),
+              eq(productionLines.id, id),
+              isNull(productionLines.deletedAt),
+            ),
+          );
+        if (!line) throw notFound("Production line");
+        // The line's batches follow it (a database trigger), and their records follow them.
+        await tx
+          .update(productionLines)
+          .set({ facilityId, facilityDefaulted: false })
+          .where(eq(productionLines.id, id));
+        if (line.facilityId !== facilityId) {
+          await recordChanges(
+            tx,
+            workspace.id,
+            c.var.user.id,
+            [line.facilityId, facilityId].map((site) => ({
+              entity: "facility_scope",
+              entityId: site,
+              action: "upsert",
+              facilityId: site,
+              data: { reason: "reassigned" },
+            })),
+          );
+        }
+      });
       return c.json({ id, facilityId });
     },
   )

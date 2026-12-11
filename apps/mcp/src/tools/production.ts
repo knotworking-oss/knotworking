@@ -135,6 +135,7 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
     batchCode: b.batchCode,
     plannedOn: b.plannedOn,
     status: b.status,
+    facilityId: b.facilityId,
     recipe: b.recipe,
     recipeVersion: b.recipeVersion,
     outputItem: { id: b.outputItem.id, code: b.outputItem.code, name: b.outputItem.name },
@@ -205,7 +206,7 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
       resource: { name: "production_batches", op: "list" },
       title: "List production batches",
       description:
-        "The production schedule: batches in planned-date order with recipe, the approved recipe version each is made to, output item, size (number of batches and planned output), what has been produced and status (planned, in_progress, completed, cancelled). Filter by `from` / `to` (planned date, inclusive), `status` (`open` = planned or in progress), `recipe` (id or code) and `query` (batch or recipe code or name). Paged with `offset` while `hasMore` is true.",
+        "The production schedule at the facilities you can see: batches in planned-date order with their facility, recipe, the approved recipe version each is made to, output item, size (number of batches and planned output), what has been produced and status (planned, in_progress, completed, cancelled). Filter by `from` / `to` (planned date, inclusive), `status` (`open` = planned or in progress), `recipe` (id or code) and `query` (batch or recipe code or name). Paged with `offset` while `hasMore` is true.",
       annotations: READ,
       input: {
         workspace: workspaceParam,
@@ -316,7 +317,7 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
     {
       module: "production",
       title: "Plan production batches",
-      description: `Plan a batch of a recipe (id or code) on a date, or several at once with \`plan\` (all or nothing: if one is refused, none is planned and the error names it). A batch is made to the recipe's current approved version (refused with \`no_approved_version\` if there is none). Size it with \`batches\` (e.g. 2.5) or a target \`output_quantity\` with \`output_unit\` (mg, g, kg, ml, l, each; converted with the output item's units). Optionally the output location (id, code or name), a batch code (generated as B + yymmdd + sequence when left out) and notes. To plan from demand, call propose_batches_from_demand and pass its \`plan\` here (after checking it with the user). Check stock with get_material_requirements. ${PERSON_ONLY}`,
+      description: `Plan a batch of a recipe (id or code) on a date, or several at once with \`plan\` (all or nothing: if one is refused, none is planned and the error names it). A batch is made to the recipe's current approved version (refused with \`no_approved_version\` if there is none). Size it with \`batches\` (e.g. 2.5) or a target \`output_quantity\` with \`output_unit\` (mg, g, kg, ml, l, each; converted with the output item's units). Optionally the output location (id, code or name), a batch code (generated as B + yymmdd + sequence when left out) and notes. A batch is made at its line's facility, else at your default facility (or your only one you can write at); you need write access there and at the output location's facility. To plan from demand, call propose_batches_from_demand and pass its \`plan\` here (after checking it with the user). Check stock with get_material_requirements. ${PERSON_ONLY}`,
       annotations: CREATE,
       input: {
         workspace: workspaceParam,
@@ -730,7 +731,7 @@ export function registerProductionTools({ define, slugOf, workspaceParam }: Tool
       resource: { name: "production_lines", op: "list" },
       title: "List production lines",
       description:
-        "Production lines with their hours per day, whether they are active, and the recipes each can make with its rate (output per hour). Lines and rates are set up by a person in the app (Production → Lines).",
+        "Production lines at the facilities you can see, with their facility, hours per day, whether they are active, and the recipes each can make with its rate (output per hour). Lines and rates are set up by a person in the app (Production → Lines).",
       annotations: READ,
       input: { workspace: workspaceParam },
     },

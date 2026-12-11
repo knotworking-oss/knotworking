@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   JOB_CARD_MAX_LOG_MINUTES,
   batchFactor,
   addDays,
@@ -2241,6 +2243,8 @@ export async function consumeOnJobCard(
   actorId: string,
   id: string,
   input: ProductionConsumptionInput,
+  /** The caller's facilities: the batch's and each location's need write access, as on the batch. */
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const card = await findCard(db, workspaceId, id);
   await recordConsumption(
@@ -2250,6 +2254,7 @@ export async function consumeOnJobCard(
     card.batchId,
     input,
     cardHooks(workspaceId, id, "recordJobCardConsumption"),
+    access,
   );
   return getJobCard(db, workspaceId, id);
 }
@@ -2265,6 +2270,7 @@ export async function outputFromJobCard(
   id: string,
   input: ProductionOutputInput,
   foodItems: boolean,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const card = await findCard(db, workspaceId, id);
   await recordOutput(
@@ -2299,6 +2305,7 @@ export async function outputFromJobCard(
         }
       },
     ),
+    access,
   );
   return getJobCard(db, workspaceId, id);
 }

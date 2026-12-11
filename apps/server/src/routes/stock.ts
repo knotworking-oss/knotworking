@@ -1,8 +1,5 @@
 import { ledgerInput } from "../middleware/ledger-command";
 import {
-  type FacilityAccess,
-  facilityAccessFromSnapshot,
-  canSeeFacility,
   hasModuleLevel,
   lotReleaseExceptionApproveSchema,
   lotReleaseExceptionRejectSchema,
@@ -59,16 +56,11 @@ import {
   rejectReleaseException,
   requestReleaseException,
 } from "../services/lot-release-exceptions";
+import { narrowFacilityAccess } from "../middleware/facilities";
 import { validate } from "../validate";
 
 /** A report selection can only narrow the request's readable facilities. */
-function selectedForReport(access: FacilityAccess, ids?: string[]) {
-  if (!ids) return access;
-  return facilityAccessFromSnapshot(
-    false,
-    ids.filter((id) => canSeeFacility(access, id)).map((id) => ({ id, cap: "read" })),
-  );
-}
+const selectedForReport = narrowFacilityAccess;
 
 const idParam = z.object({ id: z.uuid() });
 const exceptionParam = z.object({ id: z.uuid(), requestId: z.uuid() });

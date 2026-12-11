@@ -1,5 +1,7 @@
 import { foodFieldsByItem } from "./food-items";
 import {
+  ALL_FACILITIES,
+  type FacilityAccess,
   addDays,
   batchHours,
   freeQuantity,
@@ -20,9 +22,11 @@ import {
   type DayPlanBatch,
   type DayPlanLine,
 } from "@knotworking/core";
-import { lotBalances } from "./stock-ledger";
+import { lotBalances, visibleLocationFilter } from "./stock-ledger";
+import { facilityPredicate } from "../middleware/facilities";
 import {
   items,
+  stockBalances,
   lockWorkspaceLog,
   productionBatches,
   productionChangeovers,
@@ -60,18 +64,20 @@ const strip = <T extends { workspaceId: string; deletedAt?: Date | null }>(row: 
   const { workspaceId: _ws, deletedAt: _d, ...rest } = row;
   return rest;
 };
-const shiftChange = (row: ShiftRow): ChangeInput =>
+/** Shifts and changeover rules are at their line's facility. */
+const shiftChange = (row: ShiftRow, facilityId: string): ChangeInput =>
   row.deletedAt
-    ? { entity: "production_line_shift", entityId: row.id, action: "delete" }
-    : { entity: "production_line_shift", entityId: row.id, action: "upsert", data: strip(row) };
-const changeoverChange = (row: ChangeoverRow): ChangeInput =>
+    ? { entity: "production_line_shift", entityId: row.id, action: "delete", facilityId }
+    : { entity: "production_line_shift", entityId: row.id, action: "upsert", facilityId, data: strip(row) };
+const changeoverChange = (row: ChangeoverRow, facilityId: string): ChangeInput =>
   row.deletedAt
-    ? { entity: "production_changeover", entityId: row.id, action: "delete" }
-    : { entity: "production_changeover", entityId: row.id, action: "upsert", data: strip(row) };
+    ? { entity: "production_changeover", entityId: row.id, action: "delete", facilityId }
+    : { entity: "production_changeover", entityId: row.id, action: "upsert", facilityId, data: strip(row) };
 const batchChange = (row: BatchRow): ChangeInput => ({
   entity: "production_batch",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityId,
   data: strip(row),
 });
 
@@ -88,7 +94,7 @@ export async function setLineShifts(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, ws);
-    await findLine(tx, ws, lineId);
+    const line = await findLine(tx, ws, lineId);
     const removed = await tx
       .update(productionLineShifts)
       .set({ deletedAt: new Date() })
@@ -108,7 +114,12 @@ export async function setLineShifts(
           )
           .returning()
       : [];
-    await recordChanges(tx, ws, actor, [...removed, ...added].map(shiftChange));
+    await recordChanges(
+      tx,
+      ws,
+      actor,
+      [...removed, ...added].map((row) => shiftChange(row, line.facilityId)),
+    );
   });
   return lineView(db, ws, lineId);
 }
@@ -123,7 +134,7 @@ export async function setLineChangeovers(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, ws);
-    await findLine(tx, ws, lineId);
+    const line = await findLine(tx, ws, lineId);
     const named = [
       ...new Set(
         input.rules.flatMap((r) => [r.fromRecipeId, r.toRecipeId]).filter((id): id is string => !!id),
@@ -156,7 +167,12 @@ export async function setLineChangeovers(
           )
           .returning()
       : [];
-    await recordChanges(tx, ws, actor, [...removed, ...added].map(changeoverChange));
+    await recordChanges(
+      tx,
+      ws,
+      actor,
+      [...removed, ...added].map((row) => changeoverChange(row, line.facilityId)),
+    );
   });
   return lineView(db, ws, lineId);
 }
@@ -349,8 +365,9 @@ export async function getDailyDemand(
   db: Database,
   ws: string,
   query: DailyDemandQuery,
-  access: { sales: boolean; stock: boolean; demand: boolean },
+  access: { sales: boolean; stock: boolean; demand: boolean; facilities?: FacilityAccess },
 ) {
+  const facilities = access.facilities ?? ALL_FACILITIES;
   const today = await workspaceToday(db, ws);
   const last = addDays(today, query.days - 1);
   const days = Array.from({ length: query.days }, (_, i) => addDays(today, i));
@@ -401,6 +418,7 @@ export async function getDailyDemand(
         isNull(productionBatches.deletedAt),
         inArray(productionBatches.status, ["planned", "in_progress"]),
         lte(productionBatches.plannedOn, last),
+        facilityPredicate(facilities, productionBatches.facilityId),
         query.itemId ? eq(productionBatches.outputItemId, query.itemId) : undefined,
       ),
     );
@@ -422,7 +440,10 @@ export async function getDailyDemand(
   if (access.stock) {
     stock = new Map();
     if (itemIds.length) {
-      const perLot = lotBalances(db, ws);
+      // Stock at the caller's facilities: planned output there runs against it.
+      const perLot = lotBalances(db, ws, {
+        locationFilter: visibleLocationFilter(db, ws, facilities, stockBalances.locationId),
+      });
       const rows = await db
         .select({ lotId: stockLots.id, itemId: stockLots.itemId, total: perLot.qty })
         .from(stockLots)

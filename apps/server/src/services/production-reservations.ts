@@ -47,6 +47,7 @@ import {
 } from "./ports/stock";
 import {
   heldOf,
+  onHandOf,
   releaseExpiredReservations,
   reservationChange,
   reservationChanges,
@@ -239,20 +240,25 @@ export async function reserveForBatch(
         // What the caller may hold: at the location named, or (restricted callers naming none) at
         // the locations they can write at, each hold then tied to its location. All-facilities
         // callers without a location hold the lot as a whole.
-        const spread =
-          !location && !access.all
-            ? await Promise.all(
-                (await writableBalances(tx, workspaceId, lot.id, access)).map(async (b) => ({
-                  locationId: b.locationId,
-                  free: await freeAt(b.locationId),
-                })),
-              )
-            : null;
-        const visibleFree = location
-          ? await freeAt(location.id)
-          : spread
-            ? roundQuantity(spread.reduce((t, b) => t + b.free, 0))
-            : Number.POSITIVE_INFINITY;
+        const writable = access.all
+          ? null
+          : await Promise.all(
+              (await writableBalances(tx, workspaceId, lot.id, access)).map(async (b) => ({
+                locationId: b.locationId,
+                free: await freeAt(b.locationId),
+              })),
+            );
+        const spread = location ? null : writable;
+        // A restricted caller's stock also carries the lot-wide holds (no location) of the batches
+        // they can see: those come off what they may hold, wherever it is.
+        let restrictedFree = Number.POSITIVE_INFINITY;
+        if (writable) {
+          const visible = await reservedVisible(tx, workspaceId, { lotIds: [lot.id], today: day }, access);
+          const bound = [...visible.byLotLocation.values()].reduce((t, q) => t + q, 0);
+          const lotWide = Math.max(roundQuantity((visible.byLot.get(lot.id) ?? 0) - bound), 0);
+          restrictedFree = freeQuantity(roundQuantity(writable.reduce((t, b) => t + b.free, 0)), lotWide);
+        }
+        const visibleFree = location ? Math.min(await freeAt(location.id), restrictedFree) : restrictedFree;
         if (quantity > visibleFree) {
           const amount = stockAmount(visibleFree, item);
           throw new ApiError(
@@ -342,14 +348,36 @@ export async function reserveForBatch(
           { itemIds: [line.itemId], today: day },
           writableAccess(access),
         );
-        const free = netOfReservations(candidates, reserved.byLot, reserved.byLotLocation);
-        const result = pickFefo(free, wanted, day);
-        const perLot = new Map<string, number>();
-        for (const a of result.allocations) {
-          perLot.set(a.candidate.lotId, roundQuantity((perLot.get(a.candidate.lotId) ?? 0) + a.quantity));
+        let free = netOfReservations(candidates, reserved.byLot, reserved.byLotLocation);
+        if (!access.all) {
+          // A restricted caller doesn't see other facilities' holds on a lot, so each lot is also
+          // capped at what is free of it workspace-wide; what that cuts off just isn't offered.
+          const lotIds = [...new Set(free.map((c) => c.lotId))];
+          const { lots: onHand } = await onHandOf(tx, lotIds);
+          const heldAll = await reservedByLot(tx, workspaceId, { lotIds, today: day });
+          const lotLeft = new Map(
+            lotIds.map((id) => [id, freeQuantity(onHand.get(id) ?? 0, heldAll.get(id) ?? 0)]),
+          );
+          free = free.flatMap((c) => {
+            const quantity = roundQuantity(Math.min(c.quantity, lotLeft.get(c.lotId) ?? 0));
+            if (quantity <= 0) return [];
+            lotLeft.set(c.lotId, roundQuantity(lotLeft.get(c.lotId)! - quantity));
+            return [{ ...c, quantity }];
+          });
         }
-        for (const [lotId, quantity] of perLot) {
-          await hold(lotId, line.itemId, quantity, line.note ?? null, location?.id ?? null, expiresOn);
+        const result = pickFefo(free, wanted, day);
+        // All-facilities callers hold each lot as a whole (or at the location named); a restricted
+        // caller's holds are tied to the locations the stock was picked from.
+        const holds = new Map<string, { lotId: string; locationId: string | null; quantity: number }>();
+        for (const a of result.allocations) {
+          const locationId = access.all ? (location?.id ?? null) : a.candidate.locationId;
+          const key = `${a.candidate.lotId}:${locationId ?? ""}`;
+          const h = holds.get(key) ?? { lotId: a.candidate.lotId, locationId, quantity: 0 };
+          h.quantity = roundQuantity(h.quantity + a.quantity);
+          holds.set(key, h);
+        }
+        for (const h of holds.values()) {
+          await hold(h.lotId, line.itemId, h.quantity, line.note ?? null, h.locationId, expiresOn);
         }
         if (result.shortfall > 0) {
           shortfalls.push({

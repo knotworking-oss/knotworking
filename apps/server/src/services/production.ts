@@ -101,6 +101,7 @@ import {
   releaseBatchReservations,
   reservedByLot,
   reservedByLotLocation,
+  reservedVisible,
   serializeReservation,
 } from "./reservations-core";
 import { workspaceToday } from "./time-zone";
@@ -1571,14 +1572,12 @@ export async function suggestBatchPick(
     writableAccess(access),
   );
   const day = await workspaceToday(db, workspaceId);
-  // Stock held for any batch is not free; what this batch holds is offered to it first.
+  // Stock held for any batch is not free; what this batch holds is offered to it first. Only the
+  // holds on the stock these candidates come from count: another facility's location-bound hold
+  // must not be netted off this facility's stock.
   const wantedIds = wanted.map((m) => m.item.id);
-  const reservedAll = await reservedByLot(db, workspaceId, { itemIds: wantedIds });
-  const free = netOfReservations(
-    candidates,
-    reservedAll,
-    await reservedByLotLocation(db, workspaceId, { itemIds: wantedIds }),
-  );
+  const reserved = await reservedVisible(db, workspaceId, { itemIds: wantedIds }, writableAccess(access));
+  const free = netOfReservations(candidates, reserved.byLot, reserved.byLotLocation);
   const own = detail.reservations.filter((r) => r.status === "active" && r.held.base > 0 && r.lotUsable);
   return {
     batchId: detail.id,
@@ -1809,10 +1808,13 @@ export async function getMaterialRequirements(
   const day = await workspaceToday(db, workspaceId);
   const stock: Record<string, RequirementStock> = {};
   // Stock reserved for batches outside this range is not available to these batches.
-  const reservedElsewhere = await reservedByLot(db, workspaceId, {
-    itemIds,
-    exceptBatchIds: rows.map((r) => r.batch.id),
-  });
+  // Only holds on the stock the caller sees count (the candidates are that stock).
+  const reservedElsewhere = await reservedVisible(
+    db,
+    workspaceId,
+    { itemIds, exceptBatchIds: rows.map((r) => r.batch.id) },
+    access,
+  );
   const reservedHere = await db
     .select({
       itemId: productionReservations.itemId,
@@ -1834,11 +1836,7 @@ export async function getMaterialRequirements(
     )
     .groupBy(productionReservations.itemId);
   const reservedHereBy = new Map(reservedHere.map((r) => [r.itemId, Math.max(num(r.total), 0)]));
-  const reservedElsewhereAt = await reservedByLotLocation(db, workspaceId, {
-    itemIds,
-    exceptBatchIds: rows.map((r) => r.batch.id),
-  });
-  for (const c of netOfReservations(candidates, reservedElsewhere, reservedElsewhereAt)) {
+  for (const c of netOfReservations(candidates, reservedElsewhere.byLot, reservedElsewhere.byLotLocation)) {
     const s = (stock[c.itemId] ??= { available: 0, quarantine: 0 });
     if (isPickable(c, day)) s.available = roundQuantity(s.available + c.quantity);
     else if (c.status === "quarantine") s.quarantine = roundQuantity(s.quarantine + c.quantity);

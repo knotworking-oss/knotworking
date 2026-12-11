@@ -740,10 +740,21 @@ export async function costingExport(
   workspaceId: string,
   query: CostingExportQuery,
   today: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ): Promise<{ csv: string; fileName: string }> {
+  // The journal is the period's accounting document: closed periods export their frozen,
+  // workspace-wide figures, which no facility's share can reproduce. It needs every facility.
+  // The other kinds are the CSV form of reports that filter to the visible facilities.
+  if (query.kind === "journal" && !access.all) {
+    throw new ApiError(
+      403,
+      "facility_scope_required",
+      "The cost journal needs access to every facility in the workspace",
+    );
+  }
   const currency = await workspaceCurrency(db, workspaceId);
   if (query.kind === "valuation") {
-    const v = await getStockValuation(db, workspaceId, { status: query.status }, today);
+    const v = await getStockValuation(db, workspaceId, { status: query.status }, today, access);
     return {
       fileName: `stock-valuation-${today}.csv`,
       csv: valuationCsv({
@@ -769,7 +780,7 @@ export async function costingExport(
   const range = costingReportRange({ period: query.period, from: query.from, to: query.to }, today);
   if (range.error) throw badRequest(range.error);
   if (query.kind === "adjustments") {
-    const a = await getAdjustmentCosts(db, workspaceId, { from: range.from, to: range.to }, today);
+    const a = await getAdjustmentCosts(db, workspaceId, { from: range.from, to: range.to }, today, access);
     return {
       fileName: `waste-and-adjustments-${range.from}-${range.to}.csv`,
       csv: adjustmentsCsv({
@@ -789,11 +800,12 @@ export async function costingExport(
       }),
     };
   }
-  const { report, batches } = await getCostingReportWithBatches(db, workspaceId, {
-    period: query.period,
-    from: range.from,
-    to: range.to,
-  });
+  const { report, batches } = await getCostingReportWithBatches(
+    db,
+    workspaceId,
+    { period: query.period, from: range.from, to: range.to },
+    access,
+  );
   if (query.kind === "batches") {
     return {
       fileName: `batch-costs-${range.from}-${range.to}.csv`,

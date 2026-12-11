@@ -34,9 +34,12 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
   ["POST", /^\/stock\/movements\/[^/]+\/reverse$/, "scoped"],
   [
     "GET",
-    /^\/(production\/lots\/[^/]+\/trace|despatch\/lots\/[^/]+\/(?:impact(?:\.csv)?|recipients)|specifications\/[^/]+\/impact|costing\/export\.csv)$/,
+    /^\/(production\/lots\/[^/]+\/trace|despatch\/lots\/[^/]+\/(?:impact(?:\.csv)?|recipients)|specifications\/[^/]+\/impact)$/,
     "all_facilities",
   ],
+  // The costing CSVs: valuation, adjustments and batches filter to the visible facilities like
+  // their JSON reports; the journal (the default kind) refuses a restricted caller in the handler.
+  ["GET", /^\/costing\/export\.csv$/, "scoped"],
   // Production: lines and batches carry a facility; their records follow them. Lists and reports
   // filter to the visible facilities, a record at another facility is 404, and writes check every
   // facility they touch (the batch's, and the location of stock consumed or produced).

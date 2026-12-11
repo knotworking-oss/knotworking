@@ -282,6 +282,237 @@ describe("production facility access", () => {
     expect(batch.facilityId).toBe(north);
   });
 
+  // The Neon re-review of #40: a restricted member's holds against other facilities' holds.
+  describe("reserving and picking against holds the member can't see", () => {
+    let northStore2: string;
+    const ids = {} as Record<"a" | "b" | "c", { item: string; recipe: string; north: string; south: string }>;
+    const lots = {} as Record<"split" | "bOne" | "bTwo" | "bSouth" | "c", string>;
+    const receive = async (locationId: string, itemId: string, quantity: number, lotCode: string) =>
+      (
+        await ok(
+          req("POST", "/stock/receipts", {
+            locationId,
+            itemId,
+            quantity,
+            unit: "kg",
+            receivedOn: day,
+            lotCode,
+          }),
+          201,
+        )
+      ).id as string;
+    const transfer = (lotId: string, fromLocationId: string, toLocationId: string, quantity: number) =>
+      ok(req("POST", "/stock/transfers", { lotId, fromLocationId, toLocationId, quantity, unit: "kg" }), 201);
+    const reserve = (batchId: string, body: object, cookie = member) =>
+      req("POST", `/production/batches/${batchId}/reservations`, body, cookie);
+    type Hold = {
+      id: string;
+      lotId: string;
+      locationId: string | null;
+      status: string;
+      held: { base: number };
+    };
+    const activeHolds = async (batchId: string) =>
+      (await ok(req("GET", `/production/batches/${batchId}`))).reservations.filter(
+        (r: Hold) => r.status === "active",
+      ) as Hold[];
+
+    beforeAll(async () => {
+      northStore2 = (
+        await ok(req("POST", "/stock/locations", { name: "PFA north two", facilityId: north }), 201)
+      ).id;
+      for (const key of ["a", "b", "c"] as const) {
+        const code = `PFA-IT${key.toUpperCase()}`;
+        const item = (
+          await ok(req("POST", "/items", { code, name: code, type: "ingredient", unit: "kg" }), 201)
+        ).id as string;
+        const out = (
+          await ok(
+            req("POST", "/items", {
+              code: `${code}-OUT`,
+              name: `${code} out`,
+              type: "finished",
+              unit: "each",
+            }),
+            201,
+          )
+        ).id as string;
+        const recipe = await ok(
+          req("POST", "/recipes", {
+            code: `${code}-R`,
+            name: `${code} recipe`,
+            outputItemId: out,
+            draft: {
+              yieldQuantity: 4,
+              yieldUnit: "each",
+              lines: [{ itemId: item, quantity: 1, unit: "kg" }],
+            },
+          }),
+          201,
+        );
+        await ok(req("POST", `/recipes/${recipe.id}/draft/approve`));
+        const batch = async (lineId: string, outputLocationId: string, side: string) =>
+          (
+            await ok(
+              req("POST", "/production/batches", {
+                recipeId: recipe.id,
+                batches: 10,
+                plannedOn: day,
+                batchCode: `${code}-${side}`,
+                lineId,
+                outputLocationId,
+              }),
+              201,
+            )
+          ).id as string;
+        ids[key] = {
+          item,
+          recipe: recipe.id,
+          north: await batch(northLine, northStore, "N"),
+          south: await batch(southLine, southStore, "S"),
+        };
+      }
+      // A: one lot, 2 kg at each North store and 4 kg at South.
+      lots.split = await receive(northStore, ids.a.item, 8, "PFA-SPLIT");
+      await transfer(lots.split, northStore, northStore2, 2);
+      await transfer(lots.split, northStore, southStore, 4);
+      // B: a lot at each North store and one at South.
+      lots.bOne = await receive(northStore, ids.b.item, 1, "PFA-BONE");
+      lots.bTwo = await receive(northStore2, ids.b.item, 1, "PFA-BTWO");
+      lots.bSouth = await receive(southStore, ids.b.item, 5, "PFA-BSOUTH");
+      // C: one lot, 2 kg at North and 5 kg at South.
+      lots.c = await receive(northStore, ids.c.item, 7, "PFA-CLOT");
+      await transfer(lots.c, northStore, southStore, 5);
+    }, 60_000);
+
+    it("splits a lot's hold across the member's locations and counts the lot-wide holds they see", async () => {
+      const lotLine = (quantity: number) => ({ lines: [{ lotId: lots.split, quantity, unit: "kg" }] });
+      await ok(reserve(ids.a.north, lotLine(3)), 201);
+      const split = await activeHolds(ids.a.north);
+      expect(split.map((h) => h.locationId).sort()).toEqual([northStore, northStore2].sort());
+      expect(split.reduce((t, h) => t + h.held.base, 0)).toBe(3000);
+
+      // A lot-wide hold on North's batch comes off the 1 kg still free at North.
+      await ok(reserve(ids.a.north, lotLine(0.5), owner), 201);
+      const refused = await ok(reserve(ids.a.north, lotLine(0.8)), 409);
+      expect(refused.error.code).toBe("insufficient_unreserved_stock");
+      expect(refused.error.details.available.base).toBe(500);
+
+      // South's lot-wide hold leaves 0.2 kg of the lot free: the refusal names no quantity.
+      await ok(reserve(ids.a.south, lotLine(4.3), owner), 201);
+      const hidden = await ok(reserve(ids.a.north, lotLine(0.4)), 409);
+      expect(hidden.error.code).toBe("insufficient_unreserved_stock");
+      expect(hidden.error.message).not.toMatch(/\d/);
+      expect(hidden.error.details).toBeUndefined();
+    });
+
+    it("reserves by item at the locations picked from, capped by the lot's holds elsewhere", async () => {
+      // Holds top up an existing hold at the same lot and location: compare totals per place.
+      const byPlace = async () =>
+        new Map((await activeHolds(ids.a.north)).map((h) => [`${h.lotId}:${h.locationId}`, h.held.base]));
+      const before = await byPlace();
+      const result = await ok(
+        reserve(ids.a.north, { lines: [{ itemId: ids.a.item, quantity: 0.5, unit: "kg" }] }),
+        201,
+      );
+      const after = await byPlace();
+      const added = [...after].flatMap(([place, base]) =>
+        base === before.get(place) ? [] : [[place, base - (before.get(place) ?? 0)]],
+      );
+      expect(added).toEqual([[`${lots.split}:${northStore2}`, 200]]);
+      expect(result.shortfalls).toEqual([
+        expect.objectContaining({ itemId: ids.a.item, shortfall: expect.objectContaining({ base: 300 }) }),
+      ]);
+    });
+
+    it("reserves everything outstanding at the locations picked from", async () => {
+      await ok(
+        reserve(ids.b.south, { lines: [{ lotId: lots.bTwo, quantity: 0.6, unit: "kg" }] }, owner),
+        201,
+      );
+      await ok(reserve(ids.b.north, { allOutstanding: true }), 201);
+      const holds = (await activeHolds(ids.b.north)).map((h) => [h.lotId, h.locationId, h.held.base]);
+      expect(holds.sort()).toEqual(
+        [
+          [lots.bOne, northStore, 1000],
+          [lots.bTwo, northStore2, 400],
+        ].sort(),
+      );
+    });
+
+    it("picks and plans at North without South's hold at South", async () => {
+      await ok(
+        reserve(
+          ids.c.south,
+          { lines: [{ lotId: lots.c, locationId: southStore, quantity: 3, unit: "kg" }] },
+          owner,
+        ),
+        201,
+      );
+      const pick = await ok(req("GET", `/production/batches/${ids.c.north}/pick`, undefined, member));
+      const material = pick.materials.find((m: { item: { id: string } }) => m.item.id === ids.c.item);
+      expect(material.allocated.base).toBe(2000);
+      const plan = await ok(req("GET", `/production/requirements?from=${day}&to=${day}`, undefined, member));
+      const need = plan.requirements.find((r: { item: { id: string } }) => r.item.id === ids.c.item);
+      expect(need.available.base).toBe(2000);
+    });
+
+    it("exports costing CSVs for the member's facilities, and the journal only to every facility", async () => {
+      await ok(
+        req("POST", "/stock/waste", {
+          lotId: lots.c,
+          locationId: northStore,
+          quantity: 0.1,
+          unit: "kg",
+          reason: "Spilled",
+        }),
+        201,
+      );
+      await ok(
+        req("POST", "/stock/waste", {
+          lotId: lots.bSouth,
+          locationId: southStore,
+          quantity: 0.1,
+          unit: "kg",
+          reason: "Spilled",
+        }),
+        201,
+      );
+      const csv = async (kind: string, cookie: string) => {
+        const res = await req(
+          "GET",
+          `/costing/export.csv?kind=${kind}&from=${day}&to=${day}`,
+          undefined,
+          cookie,
+        );
+        const text = await res.text();
+        expect(res.status, text).toBe(200);
+        return text;
+      };
+      const valuation = await csv("valuation", member);
+      expect(valuation).toContain("PFA-BONE");
+      expect(valuation).not.toContain("PFA-BSOUTH");
+      expect(await csv("valuation", owner)).toContain("PFA-BSOUTH");
+      const adjustments = await csv("adjustments", member);
+      expect(adjustments).toContain("PFA-ITC");
+      expect(adjustments).not.toContain("PFA-ITB");
+      expect(await csv("adjustments", owner)).toContain("PFA-ITB");
+      const batches = await csv("batches", member);
+      expect(batches).toContain("PFA-N,");
+      expect(batches).not.toContain("PFA-S,");
+      expect(await csv("batches", owner)).toContain("PFA-S,");
+      const journal = await req(
+        "GET",
+        `/costing/export.csv?kind=journal&from=${day}&to=${day}`,
+        undefined,
+        member,
+      );
+      expect(journal.status).toBe(403);
+      expect((await journal.json()).error.code).toBe("facility_scope_required");
+      await csv("journal", owner);
+    });
+  });
+
   it("re-checks the facility inside the write's transaction", async () => {
     const restricted = facilityAccessFromSnapshot(false, [{ id: north, cap: "full" }]);
     // The route checked the line at North (and remembered the check); the line moves to South

@@ -107,7 +107,13 @@ export const costingRoutes = new Hono<WorkspaceEnv>()
     ),
   )
   .get("/costing/export.csv", validate("query", costingExportQuerySchema), async (c) => {
-    const file = await costingExport(c.var.db, c.var.workspace.id, c.req.valid("query"), todayIn(c));
+    const file = await costingExport(
+      c.var.db,
+      c.var.workspace.id,
+      c.req.valid("query"),
+      todayIn(c),
+      c.var.facilities,
+    );
     return c.body(`﻿${file.csv}`, 200, {
       "content-type": "text/csv; charset=utf-8",
       "content-disposition": `attachment; filename="${file.fileName}"`,

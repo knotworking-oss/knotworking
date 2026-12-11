@@ -1,11 +1,13 @@
+import { parseFacilityParam } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { formatCost } from "@/components/costing-badges";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { stackedTable } from "@/components/stacked-table";
-import { getWorkCentres, getWorkspaceCurrency } from "@/lib/api";
+import { getFacilities, getWorkCentres, getWorkspaceCurrency } from "@/lib/api";
 import { NewWorkCentre, WorkCentreActions } from "./work-centre-controls";
 
 export const metadata: Metadata = { title: "Work centres" };
@@ -16,30 +18,50 @@ export default async function WorkCentresPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ facility?: string; status?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const { facilities } = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
   const status = search.status === "archived" || search.status === "all" ? search.status : "active";
   const [{ workCentres }, currency] = await Promise.all([
-    getWorkCentres(slug, { status }),
+    getWorkCentres(slug, { status, facilityIds }),
     getWorkspaceCurrency(slug),
   ]);
   const base = `/${slug}/routings/work-centres`;
   return (
     <>
-      <PageHeader actions={<NewWorkCentre slug={slug} />}>
+      <SyncFacilityUrl facility={search.facility} />
+      <PageHeader
+        actions={
+          <NewWorkCentre
+            slug={slug}
+            selectedFacilityId={selected !== "all" && selected.length === 1 ? selected[0] : undefined}
+          />
+        }
+      >
         <h1 className="font-medium">Work centres</h1>
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
         <div className="workspace-content space-y-4 py-4 md:py-6">
           <nav aria-label="Filter by status" className="flex flex-wrap gap-1.5">
-            {(["active", "archived", "all"] as const).map((s) => (
-              <Button key={s} size="sm" variant={status === s ? "secondary" : "ghost"} asChild>
-                <Link href={s === "active" ? base : `${base}?status=${s}`}>
-                  {s === "active" ? "Active" : s === "archived" ? "Archived" : "All"}
-                </Link>
-              </Button>
-            ))}
+            {(["active", "archived", "all"] as const).map((s) => {
+              const query = new URLSearchParams();
+              if (search.facility) query.set("facility", search.facility);
+              if (s !== "active") query.set("status", s);
+              return (
+                <Button key={s} size="sm" variant={status === s ? "secondary" : "ghost"} asChild>
+                  <Link href={query.size ? `${base}?${query}` : base}>
+                    {s === "active" ? "Active" : s === "archived" ? "Archived" : "All"}
+                  </Link>
+                </Button>
+              );
+            })}
           </nav>
           {workCentres.length ? (
             <div className="overflow-x-auto rounded-lg border">
@@ -60,6 +82,16 @@ export default async function WorkCentresPage({
                       <td className="p-2" data-primary>
                         <span className="font-medium">{centre.name}</span>{" "}
                         <span className="font-mono text-xs">{centre.code}</span>
+                        <FacilityChip
+                          facilityId={centre.facilityId}
+                          facilities={facilities}
+                          className="ml-2"
+                        />
+                        {centre.facilityDefaulted && (
+                          <Badge variant="outline" className="ml-2">
+                            Review facility
+                          </Badge>
+                        )}
                         {centre.status === "archived" && (
                           <Badge variant="secondary" className="ml-2">
                             Archived

@@ -15,9 +15,22 @@ import type {
   WorkCentreStatus,
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { check, date, index, integer, numeric, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  check,
+  date,
+  foreignKey,
+  index,
+  integer,
+  numeric,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
+import { facilities } from "./facilities";
 import { productionBatches, productionRecords } from "./production";
 import { recipes } from "./recipes";
 
@@ -27,6 +40,8 @@ export const workCentres = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     /** Unique among live work centres, case-insensitively. */
     code: text("code").notNull(),
     name: text("name").notNull(),
@@ -45,6 +60,12 @@ export const workCentres = pgTable(
     uniqueIndex("work_centres_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
       .where(sql`${t.deletedAt} is null`),
+    foreignKey({
+      name: "work_centres_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("work_centres_facility_idx").on(t.workspaceId, t.facilityId, t.status),
     check("work_centres_stations_check", sql`${t.stations} >= 1`),
   ],
 );

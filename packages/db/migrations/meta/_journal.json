@@ -1051,6 +1051,13 @@
       "when": 1797003208042,
       "tag": "0166_purchasing_facilities",
       "breakpoints": true
+    },
+    {
+      "idx": 150,
+      "version": "7",
+      "when": 1797009489154,
+      "tag": "0167_routing_work_centre_facilities",
+      "breakpoints": true
     }
   ]
 }

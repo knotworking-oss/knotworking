@@ -41,7 +41,7 @@ describe("module route table", () => {
     expect(moduleOfRoute("/facilities")).toBe("platform");
     expect(moduleOfRoute("/facilities/:id")).toBe("platform");
     expect(moduleOfRoute("/members/:userId/facility-access")).toBe("platform");
-    // Stock, Production and Purchasing scope their records (docs/plans/multi-site.md, Phase 2).
+    // Stock, Production, Routings and Purchasing scope their records (docs/plans/multi-site.md, Phase 2).
     expect(facilityScopedEntities()).toEqual([
       { module: "stock", entity: "stock_location", cls: "required" },
       { module: "stock", entity: "stock_movement", cls: "derived:stock_location" },
@@ -60,6 +60,8 @@ describe("module route table", () => {
       { module: "production", entity: "production_packing_check", cls: "derived:production_packing_run" },
       { module: "production", entity: "production_device", cls: "optional" },
       { module: "production", entity: "production_device_reading", cls: "derived:production_device" },
+      { module: "routings", entity: "work_centre", cls: "required" },
+      { module: "routings", entity: "job_card", cls: "derived:production_batch" },
       { module: "purchasing", entity: "purchase_order", cls: "required" },
       { module: "purchasing", entity: "purchase_order_line", cls: "derived:purchase_order" },
       { module: "purchasing", entity: "purchase_receipt", cls: "derived:purchase_order" },

@@ -17,6 +17,7 @@ import { toast } from "sonner";
 import { HaccpDialog, SelectField } from "@/components/haccp-forms";
 import type { JobCard } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useCanActAt } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 const cardsApi = () => browserApi().v1.workspaces[":slug"].routings["job-cards"][":id"];
@@ -25,6 +26,7 @@ export interface PickLine {
   lotId: string;
   lotCode: string;
   locationId: string;
+  facilityId: string | null;
   locationName: string;
   itemName: string;
   display: number;
@@ -38,8 +40,8 @@ export function JobCardActions({
   slug,
   card,
   batchRunning,
-  pick,
-  output = null,
+  pick: suggestedPick,
+  output: outputOptions = null,
 }: {
   slug: string;
   card: JobCard;
@@ -52,10 +54,18 @@ export function JobCardActions({
    */
   output?: {
     locationId: string | null;
-    locations: readonly { id: string; name: string }[];
+    locations: readonly { id: string; name: string; facilityId: string }[];
   } | null;
 }) {
-  const { can } = useWorkspace();
+  const { canInFacility } = useWorkspace();
+  const canActAt = useCanActAt();
+  const pick = suggestedPick.filter(
+    (p) => p.facilityId && canInFacility("production", "write", p.facilityId),
+  );
+  const output = outputOptions && {
+    ...outputOptions,
+    locations: outputOptions.locations.filter((l) => canActAt("production", "write", l.facilityId)),
+  };
   const router = useRouter();
   const [open, setOpen] = useState<Dialog>(null);
   const [pending, setPending] = useState(false);
@@ -74,7 +84,7 @@ export function JobCardActions({
   const param = { slug, id: card.id };
   const unit = card.outputItem.unit;
   const isOpen = card.status === "pending" || card.status === "in_progress";
-  if (!isOpen || !can("routings", "write")) return null;
+  if (!isOpen || !canInFacility("routings", "write", card.facilityId)) return null;
 
   async function quick(action: () => Promise<unknown>, message: string) {
     setPending(true);
@@ -122,16 +132,18 @@ export function JobCardActions({
           <Button size="sm" variant="outline" onClick={() => setOpen("quantity")}>
             <CheckCircle2 /> Report good and scrap
           </Button>
-          {can("production", "write") && pick.length > 0 && (
+          {canInFacility("production", "write", card.facilityId) && pick.length > 0 && (
             <Button size="sm" variant="outline" onClick={() => setOpen("materials")}>
               <Wrench /> Use materials
             </Button>
           )}
-          {can("production", "write") && card.sequence.isLast && (
-            <Button size="sm" variant="outline" onClick={() => setOpen("output")}>
-              <PackagePlus /> Post output
-            </Button>
-          )}
+          {canInFacility("production", "write", card.facilityId) &&
+            !!output?.locations.length &&
+            card.sequence.isLast && (
+              <Button size="sm" variant="outline" onClick={() => setOpen("output")}>
+                <PackagePlus /> Post output
+              </Button>
+            )}
         </>
       )}
       <Button size="sm" variant="outline" onClick={() => setOpen("exception")}>
@@ -365,7 +377,7 @@ export function JobCardActions({
           title="Post the batch's output"
           description={`Into a new lot in quarantine; at most what this operation passed as good (${card.good.display} ${card.good.displayUnit}, ${card.output?.display ?? 0} already posted).`}
           submitLabel="Post"
-          disabled={!(Number(good) > 0) || (!!output && !locationId)}
+          disabled={!(Number(good) > 0) || !output?.locations.some((l) => l.id === locationId)}
           onClose={close}
           onSubmit={async () => {
             await unwrap(
@@ -429,16 +441,18 @@ export function JobCardActions({
 export function ResolveException({
   slug,
   cardId,
+  facilityId,
   exceptionId,
 }: {
   slug: string;
   cardId: string;
+  facilityId: string;
   exceptionId: string;
 }) {
-  const { can } = useWorkspace();
+  const { canInFacility } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [resolution, setResolution] = useState("");
-  if (!can("routings", "write")) return null;
+  if (!canInFacility("routings", "write", facilityId)) return null;
   return (
     <>
       <Button size="sm" variant="outline" onClick={() => setOpen(true)}>
@@ -482,18 +496,20 @@ export function ResolveException({
 export function VoidEntry({
   slug,
   cardId,
+  facilityId,
   kind,
   entryId,
 }: {
   slug: string;
   cardId: string;
+  facilityId: string;
   kind: "time" | "quantity";
   entryId: string;
 }) {
-  const { can } = useWorkspace();
+  const { canInFacility } = useWorkspace();
   const [open, setOpen] = useState(false);
   const [reason, setReason] = useState("");
-  if (!can("routings", "write")) return null;
+  if (!canInFacility("routings", "write", facilityId)) return null;
   return (
     <>
       <Button size="sm" variant="ghost" onClick={() => setOpen(true)}>

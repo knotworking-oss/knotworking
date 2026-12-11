@@ -175,7 +175,8 @@ export function BatchCostPanel({
                       )}
                     </Link>
                     <span className="tabular-nums">
-                      {op.actualMinutes} min at {formatCost(op.costPerHour, currency)}/h ·{" "}
+                      {op.actualMinutes} min
+                      {op.costPerHour === null ? "" : ` at ${formatCost(op.costPerHour, currency)}/h`} ·{" "}
                       {formatCost(op.actualCost, currency)}
                     </span>
                   </li>

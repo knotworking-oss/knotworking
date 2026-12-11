@@ -2,6 +2,7 @@ import {
   jobCardExceptionSchema,
   jobCardQuantitySchema,
   jobCardTimeEntrySchema,
+  jobCardsCreateSchema,
   newId,
   routingCreateSchema,
   routingDraftSchema,
@@ -10,6 +11,7 @@ import {
 } from "@knotworking/core";
 import type { Context, Hono } from "hono";
 import type { ZodType } from "zod";
+import type { FakeFacilities } from "./fake-facilities";
 
 /**
  * In-memory stand-in for the Routings routes (apps/server/src/routes/routings.ts) that the MCP
@@ -17,12 +19,13 @@ import type { ZodType } from "zod";
  * work centre (`CUT`). Job cards are made for any batch id with an approved routing; the sequence
  * rule (an operation can't report more than the one before passed as good) is enforced.
  */
-export function mountFakeRoutings(app: Hono, ws: string) {
+export function mountFakeRoutings(app: Hono, ws: string, facilities: FakeFacilities) {
   const err = (code: string, message: string) => ({ error: { code, message } });
   const prefix = `${ws}/routings`;
   const workCentres: Record<string, any>[] = [
     {
       id: newId(),
+      facilityId: facilities.state.primaryFacilityId,
       code: "CUT",
       name: "Cutting cell",
       hoursPerDay: 8,
@@ -40,12 +43,16 @@ export function mountFakeRoutings(app: Hono, ws: string) {
   }
   const invalid = (c: Context, message: string) => c.json(err("invalid_input", message), 400);
 
+  const canListAt = (c: Context, facilityId: string) =>
+    (!facilities.state.scope || facilities.state.scope.has(facilityId)) &&
+    (c.req.query("facilityIds")?.split(",").includes(facilityId) ?? true);
   app.get(`${prefix}/work-centres`, (c) => {
     const status = c.req.query("status") ?? "active";
     const q = c.req.query("q")?.toLowerCase();
     return c.json({
       workCentres: workCentres.filter(
         (w) =>
+          canListAt(c, w.facilityId) &&
           (status === "all" || w.status === status) &&
           (!q || `${w.code} ${w.name}`.toLowerCase().includes(q)),
       ),
@@ -57,7 +64,12 @@ export function mountFakeRoutings(app: Hono, ws: string) {
     if (workCentres.some((w) => w.code.toLowerCase() === data.code.toLowerCase())) {
       return c.json(err("code_taken", `A work centre with code ${data.code} already exists`), 409);
     }
-    const row = { ...data, id: data.id ?? newId(), status: "active" };
+    const row = {
+      ...data,
+      id: data.id ?? newId(),
+      facilityId: data.facilityId ?? facilities.state.primaryFacilityId,
+      status: "active",
+    };
     workCentres.push(row);
     return c.json(row, 201);
   });
@@ -75,6 +87,7 @@ export function mountFakeRoutings(app: Hono, ws: string) {
     const batchId = c.req.query("batchId");
     const found = jobCards.filter(
       (j) =>
+        canListAt(c, j.facilityId) &&
         (status === "all" ||
           (status === "open" ? ["pending", "in_progress"].includes(j.status) : j.status === status)) &&
         (!batchId || j.batchId === batchId),
@@ -126,7 +139,10 @@ export function mountFakeRoutings(app: Hono, ws: string) {
     row.status = "completed";
     return c.json(row);
   });
-  app.post(`${prefix}/batches/:batchId/job-cards`, (c) => {
+  app.post(`${prefix}/batches/:batchId/job-cards`, async (c) => {
+    const { data, error } = await body(c, jobCardsCreateSchema);
+    if (!data) return invalid(c, error!);
+    const facilityId = facilities.state.primaryFacilityId;
     const batchId = c.req.param("batchId");
     const routing = routings.find((r) => r.versions.some((v: { status: string }) => v.status === "approved"));
     if (!routing) return c.json(err("no_routing", "This batch's bill of materials has no routing"), 409);
@@ -134,9 +150,10 @@ export function mountFakeRoutings(app: Hono, ws: string) {
     const made = version.operations.map((op: Record<string, any>) => ({
       id: newId(),
       batchId,
+      facilityId,
       position: op.position,
       name: op.name,
-      workCentreId: op.workCentreId,
+      workCentreId: data.workCentres?.[op.id] ?? op.workCentreId,
       status: "pending",
       good: 0,
       scrap: 0,
@@ -145,7 +162,7 @@ export function mountFakeRoutings(app: Hono, ws: string) {
       exceptions: [],
     }));
     jobCards.push(...made);
-    return c.json({ batch: { id: batchId }, jobCards: made }, 201);
+    return c.json({ batch: { id: batchId, facilityId }, jobCards: made }, 201);
   });
 
   app.get(prefix, (c) => {

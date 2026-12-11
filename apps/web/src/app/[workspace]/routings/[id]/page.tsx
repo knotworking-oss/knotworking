@@ -82,7 +82,7 @@ export default async function RoutingPage({ params }: Props) {
                       <tr>
                         <th className="p-2">#</th>
                         <th className="p-2">Operation</th>
-                        <th className="p-2">Work centre</th>
+                        <th className="p-2">Preferred work centre</th>
                         <th className="p-2 text-right">Setup min</th>
                         <th className="p-2 text-right">Run min</th>
                         <th className="p-2 text-right">Cost per yield</th>
@@ -104,7 +104,7 @@ export default async function RoutingPage({ params }: Props) {
                           <td className="p-2 text-right tabular-nums">{op.setupMinutes}</td>
                           <td className="p-2 text-right tabular-nums">{op.runMinutes}</td>
                           <td className="p-2 text-right tabular-nums">
-                            {formatCost(op.expectedCost, currency)}
+                            {op.expectedCost === null ? "—" : formatCost(op.expectedCost, currency)}
                           </td>
                         </tr>
                       ))}
@@ -117,7 +117,9 @@ export default async function RoutingPage({ params }: Props) {
                         <td className="p-2 text-right tabular-nums">{version.totals.setupMinutes}</td>
                         <td className="p-2 text-right tabular-nums">{version.totals.runMinutes}</td>
                         <td className="p-2 text-right tabular-nums">
-                          {formatCost(version.totals.expectedCost, currency)}
+                          {version.totals.expectedCost === null
+                            ? "—"
+                            : formatCost(version.totals.expectedCost, currency)}
                         </td>
                       </tr>
                     </tfoot>

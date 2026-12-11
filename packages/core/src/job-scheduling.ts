@@ -8,10 +8,10 @@ import {
 import type { WorkingCalendar } from "./production-calendar";
 import type { JobCardStatus } from "./routings";
 import { isIsoDateInRange } from "./sops";
-import { addDays } from "./stock";
+import { addDays, facilityIdsQuery } from "./stock";
 
 const day = z.iso.date().refine(isIsoDateInRange);
-const range = { from: day, to: day };
+const range = { from: day, to: day, facilityIds: facilityIdsQuery };
 const validRange = ({ from, to }: { from: string; to: string }) => to >= from && to <= addDays(from, 30);
 
 export const jobSchedulePreviewSchema = z.object(range).strict().refine(validRange, "Choose up to 31 days");

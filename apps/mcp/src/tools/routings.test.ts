@@ -25,6 +25,32 @@ describe("routing tools", () => {
     expect((await without.listTools()).tools.map((t) => t.name)).not.toContain("list_job_cards");
   });
 
+  it("targets work centres by facility code and filters both work centres and job cards", async () => {
+    const { call, fake } = await session({
+      modules: ["items", "recipes", "stock", "production", "routings"],
+    });
+    const outlet = fake.facilities.add("OUTLET", "Outlet");
+    const { data: saved } = await call("save_work_centre", {
+      workspace: "acme",
+      facility: "OUTLET",
+      work_centre: { code: "OUT", name: "Outlet cell" },
+    });
+    expect(saved).toMatchObject({ facilityId: outlet.id });
+    const listAt = async (facility: string) =>
+      (await call("list_work_centres", { workspace: "acme", facility })).data;
+    expect((await listAt("OUTLET")).workCentres).toEqual([expect.objectContaining({ id: saved.id })]);
+    expect((await listAt("MAIN")).workCentres).toEqual([expect.objectContaining({ code: "CUT" })]);
+    const moved = await call("save_work_centre", {
+      workspace: "acme",
+      id: saved.id,
+      facility: "MAIN",
+      work_centre: {},
+    });
+    expect(moved.data).toMatchObject({ facilityId: fake.facilities.state.primaryFacilityId });
+    fake.facilities.restrict([fake.facilities.state.primaryFacilityId]);
+    expect((await listAt("OUTLET")).error.code).toBe("not_found");
+  });
+
   it("keeps work centres, drafts a routing and records work on job cards", async () => {
     const { call, fake } = await session({
       modules: ["items", "recipes", "stock", "production", "routings"],
@@ -55,6 +81,10 @@ describe("routing tools", () => {
 
     const made = await call("create_job_cards", { workspace: "acme", batch_id: newId() });
     const [first, second] = made.data.jobCards;
+    expect(first.facilityId).toBe(fake.facilities.state.primaryFacilityId);
+    const outlet = fake.facilities.add("OUTLET", "Outlet");
+    const filtered = await call("list_job_cards", { workspace: "acme", facility: outlet.code });
+    expect(filtered.data).toMatchObject({ total: 0, jobCards: [] });
     await call("record_job_card_time", { workspace: "acme", job_card_id: first.id, minutes: 30 });
     await call("record_job_card_quantity", {
       workspace: "acme",

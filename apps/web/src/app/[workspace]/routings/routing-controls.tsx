@@ -25,13 +25,13 @@ export function NewRouting({
   slug: string;
   boms: readonly { id: string; code: string; name: string }[];
 }) {
-  const { can } = useWorkspace();
+  const { can, facilityAccess } = useWorkspace();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [recipeId, setRecipeId] = useState(boms[0]?.id ?? "");
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
-  if (!can("routings", "write")) return null;
+  if (!facilityAccess.all || !can("routings", "write")) return null;
   return (
     <>
       <Button size="sm" onClick={() => setOpen(true)} disabled={!boms.length}>
@@ -110,7 +110,7 @@ type Row = {
 const rowOf = (op: RoutingVersion["operations"][number]): Row => ({
   key: op.id,
   name: op.name,
-  workCentreId: op.workCentreId,
+  workCentreId: op.workCentreId ?? "",
   setupMinutes: String(op.setupMinutes),
   runMinutes: String(op.runMinutes),
   instructions: op.instructions ?? "",
@@ -129,7 +129,7 @@ export function RoutingEditor({
   routing: Routing;
   workCentres: readonly WorkCentre[];
 }) {
-  const { can } = useWorkspace();
+  const { can, facilityAccess } = useWorkspace();
   const router = useRouter();
   const draft = routing.versions.find((v) => v.status === "draft");
   const approved = routing.versions.find((v) => v.status === "approved");
@@ -137,7 +137,7 @@ export function RoutingEditor({
   const [rows, setRows] = useState<Row[]>(() => (base?.operations ?? []).map(rowOf));
   const [changeNote, setChangeNote] = useState(draft?.changeNote ?? "");
   const [pending, setPending] = useState(false);
-  const editable = can("routings", "write") && routing.status === "active";
+  const editable = facilityAccess.all && can("routings", "write") && routing.status === "active";
   const active = workCentres.filter((w) => w.status === "active");
   const centreOptions = active.map((w) => [w.id, `${w.code} · ${w.name}`] as const);
 
@@ -246,7 +246,7 @@ export function RoutingEditor({
             </Field>
             <SelectField
               id={`op-centre-${row.key}`}
-              label="Work centre"
+              label="Preferred work centre"
               value={row.workCentreId}
               onChange={(workCentreId) => update(index, { workCentreId })}
               options={centreOptions}
@@ -363,10 +363,10 @@ export function RoutingStatusButton({
   slug: string;
   routing: Pick<Routing, "id" | "status">;
 }) {
-  const { can } = useWorkspace();
+  const { can, facilityAccess } = useWorkspace();
   const router = useRouter();
   const [pending, setPending] = useState(false);
-  if (!can("routings", "write")) return null;
+  if (!facilityAccess.all || !can("routings", "write")) return null;
   const next = routing.status === "active" ? "archived" : "active";
   return (
     <Button

@@ -373,7 +373,7 @@ export async function loadGraph(
 
   const recordedOperations = new Map(
     await inChunks([...batches.keys()], async (ids) => [
-      ...(await recordedOperationsByBatch(db, workspaceId, ids)),
+      ...(await recordedOperationsByBatch(db, workspaceId, ids, access)),
     ]),
   );
   const graph: CostingGraph = {
@@ -549,7 +549,7 @@ export async function getBatchCost(
   const rates = await absorptionRateEntries(db, workspaceId);
   const conversion = batchConversion(row, loaded, rates, cost.produced);
   /** Work-centre time on its job cards (Routings, when the caller can read it); `null` without. */
-  const operations = options.operations ? await batchOperationsCost(db, workspaceId, id) : null;
+  const operations = options.operations ? await batchOperationsCost(db, workspaceId, id, access) : null;
   return {
     batch: header(row, output),
     ...batchCostView(cost, loaded),

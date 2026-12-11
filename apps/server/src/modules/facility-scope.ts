@@ -99,6 +99,27 @@ export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope]
   ],
   ["PATCH", /^\/purchasing\/(invoices|credit-notes)\/[^/]+$/, "scoped"],
   ["DELETE", /^\/purchasing\/(invoices|credit-notes)\/[^/]+$/, "scoped"],
+  // Routings are shared recipes for the work. Work centres and job cards are site records.
+  [
+    "GET",
+    /^\/routings\/(?:schedule(?:\/plan)?|work-centres(?:\/[^/]+)?|job-cards(?:\/[^/]+)?|batches\/[^/]+\/job-cards)$/,
+    "scoped",
+  ],
+  ["POST", /^\/routings\/(?:work-centres|schedule\/plan|batches\/[^/]+\/job-cards)$/, "scoped"],
+  ["PATCH", /^\/routings\/work-centres\/[^/]+$/, "scoped"],
+  ["DELETE", /^\/routings\/batches\/[^/]+\/job-cards$/, "scoped"],
+  ["PUT", /^\/routings\/job-cards\/[^/]+\/schedule$/, "scoped"],
+  [
+    "POST",
+    /^\/routings\/job-cards\/[^/]+\/(?:timer\/(?:start|stop)|time(?:\/[^/]+\/void)?|quantities(?:\/[^/]+\/void)?|exceptions(?:\/[^/]+\/resolve)?|complete|consumption|output)$/,
+    "scoped",
+  ],
+  ["GET", /^\/routings(?:\/[^/]+)?$/, "unscoped"],
+  ["POST", /^\/routings$/, "all_facilities"],
+  ["PATCH", /^\/routings\/[^/]+$/, "all_facilities"],
+  ["DELETE", /^\/routings\/[^/]+(?:\/draft)?$/, "all_facilities"],
+  ["PUT", /^\/routings\/[^/]+\/draft$/, "all_facilities"],
+  ["POST", /^\/routings\/[^/]+\/draft\/approve$/, "all_facilities"],
   ["*", /^\/quality\/(recall-impact|recall-tests)(?:\/|$)/, "all_facilities"],
   ["GET", /^\/bi\/(snapshots|packs)\/[^/]+$/, "all_facilities"],
   // One rule per route, never a wildcard: a new facility route stays unclassified (and fails

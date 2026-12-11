@@ -37,6 +37,7 @@ import {
   updateFacilitySettings,
 } from "../services/facilities";
 import { isAdmin } from "../services/members";
+import { refuseLineMoveWithCards } from "../services/ports/routings";
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
@@ -222,6 +223,7 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
             ),
           );
         if (!line) throw notFound("Production line");
+        if (line.facilityId !== facilityId) await refuseLineMoveWithCards(tx, workspace.id, id);
         // The line's batches follow it (a database trigger), and their records follow them.
         await tx
           .update(productionLines)

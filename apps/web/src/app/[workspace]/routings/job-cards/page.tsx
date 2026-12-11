@@ -1,10 +1,16 @@
-import { jobCardStatuses, jobCardStatusLabels, jobCardListQuerySchema } from "@knotworking/core";
+import {
+  parseFacilityParam,
+  jobCardStatuses,
+  jobCardStatusLabels,
+  jobCardListQuerySchema,
+} from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { JobCardStatusBadge } from "@/components/job-card-status-badge";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
-import { getJobCards, getWorkCentres } from "@/lib/api";
+import { getFacilities, getJobCards, getWorkCentres } from "@/lib/api";
 
 export const metadata: Metadata = { title: "Job cards" };
 
@@ -18,9 +24,22 @@ export default async function JobCardsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ status?: string; workCentreId?: string; offset?: string; scheduledOn?: string }>;
+  searchParams: Promise<{
+    facility?: string;
+    status?: string;
+    workCentreId?: string;
+    offset?: string;
+    scheduledOn?: string;
+  }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const { facilities } = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
   const scheduledOn = jobCardListQuerySchema.shape.scheduledOn.safeParse(search.scheduledOn).data;
   const status: Filter = (filters as readonly string[]).includes(search.status ?? "")
     ? (search.status as Filter)
@@ -31,17 +50,19 @@ export default async function JobCardsPage({
   const [page, { workCentres }] = await Promise.all([
     getJobCards(slug, {
       status,
+      facilityIds,
       scheduledOn,
       ...(search.workCentreId ? { workCentreId: search.workCentreId } : {}),
       offset: String(offset),
     }),
-    getWorkCentres(slug, { status: "all" }),
+    getWorkCentres(slug, { status: "all", facilityIds }),
   ]);
   const base = `/${slug}/routings/job-cards`;
   const href = (patch: Record<string, string | number | undefined>) => {
     const query = new URLSearchParams();
     const merged = {
       status,
+      facility: search.facility,
       workCentreId: search.workCentreId,
       scheduledOn,
       ...patch,
@@ -53,10 +74,15 @@ export default async function JobCardsPage({
   };
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Job cards</h1>
         <Button asChild size="sm" variant="outline">
-          <Link href={`/${slug}/routings/schedule`}>Work-centre schedule</Link>
+          <Link
+            href={`/${slug}/routings/schedule${search.facility ? `?facility=${encodeURIComponent(search.facility)}` : ""}`}
+          >
+            Work-centre schedule
+          </Link>
         </Button>
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
@@ -117,6 +143,7 @@ export default async function JobCardsPage({
                           {card.batch.batchCode}
                         </Link>
                         <span className="block text-xs text-muted-foreground">{card.plannedOn}</span>
+                        <FacilityChip facilityId={card.facilityId} facilities={facilities} />
                       </td>
                       <td className="p-2">
                         <Link className="font-medium underline" href={`${base}/${card.id}`}>

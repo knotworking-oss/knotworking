@@ -19,13 +19,19 @@ import {
   type DemandRowError,
 } from "@knotworking/core";
 import type { Hono } from "hono";
+import type { FakeFacilities } from "./fake-facilities";
 
 /**
  * In-memory stand-in for the Demand module's routes (apps/server/src/routes/demand.ts). It has
  * its own finished goods (the fake items are ingredients and packaging) and also sees the fake
  * items, so "not a product" errors can be exercised.
  */
-export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Record<string, any>[] }) {
+export function mountFakeDemand(
+  app: Hono,
+  ws: string,
+  catalogue: { items: Record<string, any>[] },
+  facilities?: FakeFacilities,
+) {
   const err = (code: string, message: string, details?: unknown) => ({ error: { code, message, details } });
   const today = "2026-11-11";
   const now = "2026-11-11T09:00:00.000Z";
@@ -52,6 +58,18 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
     allItems().find(
       (i) => i.id === itemId || (itemCode && i.code.toLowerCase() === itemCode.toLowerCase()),
     ) as DemandItem | undefined;
+  const findFacility = ({
+    facilityId,
+    facilityCode,
+  }: {
+    facilityId?: string | undefined;
+    facilityCode?: string | undefined;
+  }) =>
+    facilities
+      ?.visible()
+      .find(
+        (f) => f.id === facilityId || (facilityCode && f.code.toLowerCase() === facilityCode.toLowerCase()),
+      );
   const summary = (i: Record<string, any>) => ({
     id: i.id,
     code: i.code,
@@ -62,8 +80,12 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
   });
   const view = (line: Record<string, any>) => {
     const item = itemOf(line.itemId);
+    const visibleFac =
+      line.facilityId && facilities ? facilities.visible().some((f) => f.id === line.facilityId) : true;
     return {
       ...line,
+      facilityId: visibleFac ? line.facilityId : null,
+      facilityHidden: Boolean(line.facilityId && !visibleFac),
       week: formatWeek(line.periodStart),
       amount: stockAmount(line.quantity, item),
       item: summary(item),
@@ -88,12 +110,12 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
     dryRun: boolean,
     replaceHorizon = false,
   ) {
-    const { resolved, errors } = resolveDemandEntries(entries, find);
+    const { resolved, errors } = resolveDemandEntries(entries, find, findFacility);
     if (errors.length) return { errors, plan: [], horizon: null };
     const live = (key: string): any =>
-      lines.find((l) => !l.deletedAt && demandKey(l.itemId, l.periodStart, l.customer) === key);
+      lines.find((l) => !l.deletedAt && demandKey(l.itemId, l.periodStart, l.customer, l.facilityId) === key);
     const plan = resolved.map((entry) => {
-      const current = live(demandKey(entry.item.id, entry.periodStart, entry.customer));
+      const current = live(demandKey(entry.item.id, entry.periodStart, entry.customer, entry.facilityId));
       return { entry, current, action: demandAction(entry, current) };
     });
     let horizon: { from: string; to: string } | null = null;
@@ -101,17 +123,22 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
       const weeks = plan.map((p) => p.entry.periodStart).sort();
       horizon = { from: weeks[0]!, to: weeks[weeks.length - 1]! };
       const inFile = new Set(
-        plan.map((p) => demandKey(p.entry.item.id, p.entry.periodStart, p.entry.customer)),
+        plan.map((p) =>
+          demandKey(p.entry.item.id, p.entry.periodStart, p.entry.customer, p.entry.facilityId),
+        ),
       );
+      const scopes = new Set(plan.map((p) => `${customerKey(p.entry.customer)}|${p.entry.facilityId ?? ""}`));
       for (const line of lines) {
         if (line.deletedAt || line.periodStart < horizon.from || line.periodStart > horizon.to) continue;
-        if (inFile.has(demandKey(line.itemId, line.periodStart, line.customer))) continue;
+        if (!scopes.has(`${customerKey(line.customer)}|${line.facilityId ?? ""}`)) continue;
+        if (inFile.has(demandKey(line.itemId, line.periodStart, line.customer, line.facilityId))) continue;
         plan.push({
           entry: {
             row: 0,
             item: itemOf(line.itemId),
             periodStart: line.periodStart,
             customer: line.customer,
+            facilityId: line.facilityId ?? null,
             quantity: null,
           } as any,
           current: line,
@@ -127,6 +154,7 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
             itemId: entry.item.id,
             periodStart: entry.periodStart,
             customer: entry.customer,
+            facilityId: entry.facilityId ?? null,
             quantity: entry.quantity,
             enteredQuantity: entry.entered?.quantity ?? null,
             enteredUnit: entry.entered?.unit ?? null,
@@ -232,13 +260,15 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
     const range = demandRange({ from, to }, today);
     if (!range) return c.json(err("invalid_input", "Choose a shorter range"), 400);
     const byCustomer = q.byCustomer === "true";
+    const facIds = q.facilityIds ? new Set(q.facilityIds.split(",")) : null;
     const chosen = lines.filter((l) => {
       const item = itemOf(l.itemId);
       return (
         !l.deletedAt &&
         (!q.itemId || l.itemId === q.itemId) &&
         (!q.itemCode || item.code.toLowerCase() === q.itemCode.toLowerCase()) &&
-        (!q.itemType || item.type === q.itemType)
+        (!q.itemType || item.type === q.itemType) &&
+        (!facIds || (l.facilityId && facIds.has(l.facilityId)))
       );
     });
     return c.json(
@@ -255,6 +285,7 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
     const q = c.req.query();
     const from = q.from ? parsePeriod(q.from) : null;
     const to = q.to ? parsePeriod(q.to) : null;
+    const facIds = q.facilityIds ? new Set(q.facilityIds.split(",")) : null;
     const found = lines
       .filter((l) => {
         const item = itemOf(l.itemId);
@@ -266,6 +297,7 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
           (!to || l.periodStart <= to) &&
           (!q.customer || customerKey(l.customer) === customerKey(q.customer)) &&
           (!q.source || l.source === q.source) &&
+          (!facIds || (l.facilityId && facIds.has(l.facilityId))) &&
           (!q.q || `${item.code} ${item.name}`.toLowerCase().includes(q.q.toLowerCase()))
         );
       })
@@ -298,8 +330,8 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
           lines.find(
             (l) =>
               !l.deletedAt &&
-              demandKey(l.itemId, l.periodStart, l.customer) ===
-                demandKey(entry.item.id, entry.periodStart, entry.customer),
+              demandKey(l.itemId, l.periodStart, l.customer, l.facilityId) ===
+                demandKey(entry.item.id, entry.periodStart, entry.customer, entry.facilityId),
           );
         return { row: entry.row, action, line: line && !line.deletedAt ? view(line) : null };
       }),
@@ -359,6 +391,7 @@ export function mountFakeDemand(app: Hono, ws: string, catalogue: { items: Recor
             periodStart: entry.periodStart,
             week: formatWeek(entry.periodStart),
             customer: entry.customer,
+            facilityId: entry.facilityId ?? null,
             amount: entry.quantity === null ? null : stockAmount(entry.quantity, entry.item),
             previous: current ? stockAmount(current.quantity, entry.item) : null,
           })),

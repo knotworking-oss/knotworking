@@ -7,9 +7,12 @@ import { Input } from "@knotworking/ui/components/input";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { toast } from "sonner";
+import { FacilityPicker } from "@/components/facilities";
 import { ApiError, browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useWorkspace } from "@/lib/workspace-store";
 
 type Option = { id: string; name: string };
+type FacilityOption = Option & { facilityId: string };
 export type ProposalChoice = Pick<MaterialSelection, "itemId" | "dueOn" | "action"> & {
   title: string;
   amount: string;
@@ -21,6 +24,7 @@ export function ConversionReview({
   today,
   snapshot,
   query,
+  selectedFacilityId,
   proposals,
   suppliers,
   lines,
@@ -30,15 +34,18 @@ export function ConversionReview({
   slug: string;
   today: string;
   snapshot: string;
-  query: { to: string; buyDays?: string; makeDays?: string };
+  query: { to: string; buyDays?: string; makeDays?: string; facilityIds?: string };
+  selectedFacilityId?: string | null;
   proposals: ProposalChoice[];
   suppliers: Option[];
-  lines: Option[];
-  locations: Option[];
+  lines: FacilityOption[];
+  locations: FacilityOption[];
   children: ReactNode;
 }) {
   const router = useRouter();
+  const { canInFacility, defaultFacilityId, facilities, facilityNoun } = useWorkspace();
   const [selected, setSelected] = useState<ProposalChoice[]>([]);
+  const [proposalFacilities, setProposalFacilities] = useState<Record<number, string | null>>({});
   const [review, setReview] = useState<{ commandId: string; selections: MaterialSelection[] } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -46,6 +53,18 @@ export function ConversionReview({
   const name = (options: Option[], id: string | null, fallback: string) =>
     options.find((option) => option.id === id)?.name ?? fallback;
   const key = (itemId: string, dueOn: string) => `${itemId}/${dueOn}`;
+  const writableFor = (action: "buy" | "make") =>
+    facilities.filter(
+      (f) =>
+        f.status === "active" && canInFacility(action === "buy" ? "purchasing" : "production", "write", f.id),
+    );
+  const defaultFacilityFor = (action: "buy" | "make") => {
+    const writable = writableFor(action);
+    const ids = new Set(writable.map((f) => f.id));
+    if (selectedFacilityId && ids.has(selectedFacilityId)) return selectedFacilityId;
+    if (defaultFacilityId && ids.has(defaultFacilityId)) return defaultFacilityId;
+    return writable.length === 1 ? writable[0]!.id : null;
+  };
 
   function choose(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -56,6 +75,9 @@ export function ConversionReview({
       return;
     }
     setError("");
+    setProposalFacilities(
+      Object.fromEntries(choices.map((entry, index) => [index, defaultFacilityFor(entry.action)])),
+    );
     setSelected(choices);
   }
 
@@ -65,7 +87,8 @@ export function ConversionReview({
     const selections = selected.map(({ action, itemId, dueOn }, index): MaterialSelection => {
       const requiredOn = String(fields.get(`date-${index}`));
       const locationId = String(fields.get(`location-${index}`)) || null;
-      const common = { itemId, dueOn, requiredOn, locationId };
+      const facilityId = proposalFacilities[index] ?? null;
+      const common = { itemId, dueOn, requiredOn, locationId, ...(facilityId ? { facilityId } : {}) };
       return action === "buy"
         ? { ...common, action, supplierId: String(fields.get(`destination-${index}`)) }
         : { ...common, action, lineId: String(fields.get(`destination-${index}`)) || null };
@@ -129,54 +152,75 @@ export function ConversionReview({
             {review ? "Review drafts and batches" : "Set dates and destinations"}
           </h3>
           <form hidden={review !== null} onSubmit={prepare} className="space-y-4">
-            {selected.map((proposal, index) => (
-              <div key={key(proposal.itemId, proposal.dueOn)} className="space-y-2 border-b pb-3">
-                <p className="font-medium">
-                  {proposal.title} · {proposal.amount} · due {proposal.dueOn}
-                </p>
-                <div className="flex flex-wrap gap-3">
-                  <label className="space-y-1 text-sm">
-                    <span>{proposal.action === "buy" ? "Required delivery" : "Planned batch date"}</span>
-                    <Input
-                      type="date"
-                      name={`date-${index}`}
-                      min={today}
-                      defaultValue={proposal.recommendedOn}
-                      required
+            {selected.map((proposal, index) => {
+              const writable = writableFor(proposal.action);
+              const chosenFacility = proposalFacilities[index] ?? null;
+              const scopedLines = chosenFacility
+                ? lines.filter((l) => l.facilityId === chosenFacility)
+                : lines;
+              const scopedLocations = chosenFacility
+                ? locations.filter((l) => l.facilityId === chosenFacility)
+                : locations;
+              return (
+                <div key={key(proposal.itemId, proposal.dueOn)} className="space-y-2 border-b pb-3">
+                  <p className="font-medium">
+                    {proposal.title} · {proposal.amount} · due {proposal.dueOn}
+                  </p>
+                  <div className="flex flex-wrap gap-3">
+                    <FacilityPicker
+                      id={`facility-${index}`}
+                      facilities={writable}
+                      value={chosenFacility}
+                      noun={facilityNoun}
+                      onChange={(next) => setProposalFacilities((prev) => ({ ...prev, [index]: next }))}
                     />
-                  </label>
-                  <label className="space-y-1 text-sm">
-                    <span>{proposal.action === "buy" ? "Supplier" : "Production line"}</span>
-                    <select
-                      className="block h-9 rounded-md border bg-background px-2"
-                      name={`destination-${index}`}
-                      required={proposal.action === "buy"}
-                    >
-                      <option value="">{proposal.action === "buy" ? "Choose supplier" : "Unassigned"}</option>
-                      {(proposal.action === "buy" ? suppliers : lines).map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.name}
+                    <label className="space-y-1 text-sm">
+                      <span>{proposal.action === "buy" ? "Required delivery" : "Planned batch date"}</span>
+                      <Input
+                        type="date"
+                        name={`date-${index}`}
+                        min={today}
+                        defaultValue={proposal.recommendedOn}
+                        required
+                      />
+                    </label>
+                    <label className="space-y-1 text-sm">
+                      <span>{proposal.action === "buy" ? "Supplier" : "Production line"}</span>
+                      <select
+                        key={proposal.action === "make" ? (chosenFacility ?? "any") : "suppliers"}
+                        className="block h-9 rounded-md border bg-background px-2"
+                        name={`destination-${index}`}
+                        required={proposal.action === "buy"}
+                      >
+                        <option value="">
+                          {proposal.action === "buy" ? "Choose supplier" : "Unassigned"}
                         </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="space-y-1 text-sm">
-                    <span>{proposal.action === "buy" ? "Delivery location" : "Output location"}</span>
-                    <select
-                      className="block h-9 rounded-md border bg-background px-2"
-                      name={`location-${index}`}
-                    >
-                      <option value="">Unassigned</option>
-                      {locations.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.name}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
+                        {(proposal.action === "buy" ? suppliers : scopedLines).map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1 text-sm">
+                      <span>{proposal.action === "buy" ? "Delivery location" : "Output location"}</span>
+                      <select
+                        key={chosenFacility ?? "any"}
+                        className="block h-9 rounded-md border bg-background px-2"
+                        name={`location-${index}`}
+                      >
+                        <option value="">Unassigned</option>
+                        {scopedLocations.map((option) => (
+                          <option key={option.id} value={option.id}>
+                            {option.name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <div className="flex gap-2">
               <Button type="submit">Review conversion</Button>
               <Button

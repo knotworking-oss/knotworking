@@ -64,19 +64,23 @@ export function PlanFromDemandGrid({
   plan,
   from,
   weeks,
+  facility,
+  selectedFacilityId,
 }: {
   slug: string;
   plan: PlanFromDemand;
   from: string;
   weeks: PlanRange;
+  facility?: string | undefined;
+  selectedFacilityId?: string | null;
 }) {
   const router = useRouter();
   const pathname = usePathname();
   const { can, defaultFacilityId } = useWorkspace();
-  // Batches are planned at a facility the member can write at: their default, or the one chosen.
+  // Batches are planned at a facility the member can write at: the filtered facility, their default, or the one chosen.
   const sites = useWritableFacilities("production");
   const canWrite = sites.length > 0;
-  const [chosenFacility, setFacilityId] = useState<string | null>(null);
+  const [chosenFacility, setFacilityId] = useState<string | null>(selectedFacilityId ?? null);
   const facilityId =
     sites.find((f) => f.id === chosenFacility)?.id ??
     sites.find((f) => f.id === defaultFacilityId)?.id ??
@@ -94,6 +98,7 @@ export function PlanFromDemandGrid({
 
   function go(nextFrom: string, nextWeeks: PlanRange = weeks) {
     const params = new URLSearchParams({ from: formatWeek(nextFrom), weeks: String(nextWeeks) });
+    if (facility) params.set("facility", facility);
     router.push(`${pathname}?${params}`);
   }
 

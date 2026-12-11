@@ -3,6 +3,7 @@ import { allergens, type AllergenCode } from "./items";
 import type { DayOff } from "./production-calendar";
 import type { ProductionBatchStatus } from "./production";
 import { isoWeekdayOf } from "./quality";
+import { facilityIdsQuery } from "./stock";
 
 /**
  * Detailed scheduling (Phase 3.5.1): shift windows on production lines, changeover times between
@@ -612,6 +613,7 @@ export const DAILY_DEMAND_MAX_DAYS = 31;
 export const dailyDemandQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(DAILY_DEMAND_MAX_DAYS).default(14),
   itemId: z.uuid().optional(),
+  facilityIds: facilityIdsQuery,
 });
 export type DailyDemandQuery = z.infer<typeof dailyDemandQuerySchema>;
 

@@ -15,7 +15,7 @@ import {
   type DemandWeek,
 } from "./demand";
 import { roundQuantity } from "./items";
-import { stockAmount, type StockAmount } from "./stock";
+import { facilityIdsQuery, stockAmount, type StockAmount } from "./stock";
 
 /**
  * Demand planning aids: a simple forecast from past demand, and demand compared with stock and
@@ -73,6 +73,8 @@ const forecastFields = {
     .default(FORECAST_DEFAULT_WINDOW),
   /** Scale by the same weeks last year when there is that much history. */
   seasonal: flag(true),
+  /** Comma-separated facility ids narrowing history to lines labelled with those visible facilities. */
+  facilityIds: facilityIdsQuery,
 };
 const rangeOk = (v: { from?: string | undefined; to?: string | undefined }) =>
   !v.from || !v.to || v.from <= v.to;
@@ -93,6 +95,8 @@ export const demandForecastApplySchema = z
     byCustomer: z.boolean().optional(),
     window: z.number().int().min(FORECAST_MIN_WINDOW).max(FORECAST_MAX_WINDOW).optional(),
     seasonal: z.boolean().optional(),
+    /** Optional facility label: forecast from and write lines for this facility only. */
+    facilityId: z.uuid().nullable().optional(),
     /** Replace existing lines too (default: only fill weeks that have no demand). */
     overwrite: z.boolean().optional(),
   })
@@ -320,6 +324,8 @@ export const demandCoverageQuerySchema = z
     itemType: z.enum(demandItemTypes).optional(),
     /** Only items that run short. */
     shortOnly: flag(false),
+    /** Comma-separated facility ids narrowing demand, stock and planned batches. */
+    facilityIds: facilityIdsQuery,
   })
   .refine(rangeOk, RANGE_ERROR);
 export type DemandCoverageQuery = z.infer<typeof demandCoverageQuerySchema>;

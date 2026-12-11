@@ -43,6 +43,7 @@ export function CoverView({
   thisWeek,
   weeks,
   shortOnly,
+  facility,
 }: {
   slug: string;
   coverage: DemandCoverageData;
@@ -51,6 +52,7 @@ export function CoverView({
   thisWeek: string;
   weeks: GridRange;
   shortOnly: boolean;
+  facility?: string | undefined;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -58,6 +60,7 @@ export function CoverView({
   const go = (nextFrom: string, nextWeeks: GridRange = weeks, short = shortOnly) => {
     const params = new URLSearchParams({ from: formatWeek(nextFrom), weeks: String(nextWeeks) });
     if (short) params.set("short", "1");
+    if (facility) params.set("facility", facility);
     router.push(`${pathname}?${params}`);
   };
   const counted = [stock && "stock available now", production && "planned batches"].filter(Boolean);
@@ -65,7 +68,7 @@ export function CoverView({
   return (
     <div className="workspace-content flex flex-col gap-4 py-8">
       <div className="flex flex-col gap-2">
-        <DemandNav slug={slug} current="cover" />
+        <DemandNav slug={slug} current="cover" facility={facility} />
         <div>
           <h2 className="text-xl font-semibold tracking-tight">Demand cover</h2>
           <p className="text-sm text-muted-foreground">

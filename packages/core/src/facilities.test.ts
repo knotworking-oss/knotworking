@@ -385,9 +385,14 @@ describe("the switcher and facility references", () => {
     expect(facilityNounLabel("branch", { plural: true })).toBe("Branches");
   });
 
-  it("classes a team's facility as a label, which never carries a sync stamp", () => {
+  it("classes a team's and demand line's facility as a label, which never carries a sync stamp", () => {
     expect(facilityScopeOf("team")).toBe("label");
     expect(facilityStampProblem("team", A)).toMatch(/must not carry/);
     expect(facilityStampProblem("team", null)).toBeNull();
+    expect(facilityScopeOf("demand_line")).toBe("label");
+    expect(facilityScopeOf("demand_import")).toBe("never");
+    expect(facilityScopeOf("demand_pack_unit")).toBe("never");
+    expect(facilityStampProblem("demand_line", A)).toMatch(/must not carry/);
+    expect(facilityStampProblem("demand_line", null)).toBeNull();
   });
 });

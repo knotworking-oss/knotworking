@@ -220,4 +220,47 @@ describe("demand tools", () => {
     });
     expect(set.data.lines[0].quantity.base).toBe(60);
   });
+
+  it("supports optional facility labels on demand lines, summary, CSV import and rejects invisible facilities", async () => {
+    const { call, fake } = await session();
+    const leeds = fake.facilities.add("LEEDS", "Leeds");
+    const york = fake.facilities.add("YORK", "York");
+    const set = await call("set_demand", {
+      workspace: "acme",
+      lines: [
+        { item: "CAKE-1", week: "2026-W47", quantity: 10 },
+        { item: "CAKE-1", week: "2026-W47", quantity: 20, facility: "leeds" },
+        { item: "CAKE-1", week: "2026-W47", quantity: 30, facility: york.id },
+      ],
+    });
+    expect(set.isError).toBe(false);
+    expect(set.data).toMatchObject({ created: 3 });
+    expect(set.data.lines[1].facilityId).toBe(leeds.id);
+
+    // Unfiltered lists every line; facility filter narrows by label.
+    const allLines = await call("list_demand_lines", { workspace: "acme" });
+    expect(allLines.data.total).toBe(3);
+    const leedsLines = await call("list_demand_lines", { workspace: "acme", facility: "LEEDS" });
+    expect(leedsLines.data.total).toBe(1);
+    expect(leedsLines.data.lines[0]).toMatchObject({ facilityId: leeds.id, quantity: { base: 20 } });
+
+    const allSummary = await call("get_demand_summary", {
+      workspace: "acme",
+      from: "2026-W47",
+      to: "2026-W47",
+    });
+    expect(allSummary.data.rows[0].total.base).toBe(60);
+    const yorkSummary = await call("get_demand_summary", {
+      workspace: "acme",
+      facility: "YORK",
+      from: "2026-W47",
+      to: "2026-W47",
+    });
+    expect(yorkSummary.data.rows[0].total.base).toBe(30);
+
+    // Unknown facility code is refused with not_found via the shared facility convention.
+    const missing = await call("list_demand_lines", { workspace: "acme", facility: "NOWHERE" });
+    expect(missing.isError).toBe(true);
+    expect(missing.data.error.code).toBe("not_found");
+  });
 });

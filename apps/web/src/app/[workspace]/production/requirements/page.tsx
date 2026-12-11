@@ -1,4 +1,4 @@
-import { addDays } from "@knotworking/core";
+import { addDays, parseFacilityParam } from "@knotworking/core";
 import {
   Breadcrumb,
   BreadcrumbItem,
@@ -22,10 +22,11 @@ import {
 import { ShoppingCart } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { ShortfallBadge } from "@/components/production-badges";
 import { formatAmount } from "@/components/stock-badges";
-import { canReadModule, getMaterialRequirements, getWorkspaceToday } from "@/lib/api";
+import { canReadModule, getFacilities, getMaterialRequirements, getWorkspaceToday } from "@/lib/api";
 import { recipeTerms } from "@/lib/recipe-terms";
 
 export const metadata: Metadata = { title: "Material requirements" };
@@ -41,25 +42,33 @@ export default async function RequirementsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ from?: string; to?: string }>;
+  searchParams: Promise<{ from?: string; to?: string; facility?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
-  const today = await getWorkspaceToday(slug);
+  const [today, register] = await Promise.all([getWorkspaceToday(slug), getFacilities(slug)]);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
   const from = ISO.test(search.from ?? "") ? search.from! : today;
   let to = ISO.test(search.to ?? "") ? search.to! : addDays(from, 6);
   if (to < from) to = from;
   if (to > addDays(from, 366)) to = addDays(from, 366);
   const [data, purchasing, foodItems, demand] = await Promise.all([
-    getMaterialRequirements(slug, from, to),
+    getMaterialRequirements(slug, from, to, facilityIds),
     canReadModule(slug, "purchasing"),
     canReadModule(slug, "food_items"),
     canReadModule(slug, "demand"),
   ]);
   const terms = recipeTerms(foodItems);
   const short = data.requirements.filter((r) => r.shortfall.base > 0).length;
+  const facilityQuery = search.facility ? `&facility=${encodeURIComponent(search.facility)}` : "";
 
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <Breadcrumb>
           <BreadcrumbList>
@@ -78,6 +87,7 @@ export default async function RequirementsPage({
       <div className="flex-1 overflow-y-auto">
         <div className="workspace-content flex flex-col gap-6 py-8">
           <form className="flex flex-wrap items-end gap-3">
+            {search.facility && <input type="hidden" name="facility" value={search.facility} />}
             <Field className="w-44">
               <FieldLabel htmlFor="req-from">From</FieldLabel>
               <Input id="req-from" name="from" type="date" required defaultValue={from} />
@@ -91,12 +101,16 @@ export default async function RequirementsPage({
             </Button>
             {demand && (
               <Button variant="outline" asChild>
-                <Link href={`/${slug}/demand/materials`}>Plan from sales and forecasts</Link>
+                <Link
+                  href={`/${slug}/demand/materials${search.facility ? `?facility=${encodeURIComponent(search.facility)}` : ""}`}
+                >
+                  Plan from sales and forecasts
+                </Link>
               </Button>
             )}
             {purchasing && short > 0 && (
               <Button variant="outline" asChild className="ml-auto">
-                <Link href={`/${slug}/purchasing/suggestions?from=${from}&to=${to}`}>
+                <Link href={`/${slug}/purchasing/suggestions?from=${from}&to=${to}${facilityQuery}`}>
                   <ShoppingCart data-icon="inline-start" /> Suggest purchase orders
                 </Link>
               </Button>

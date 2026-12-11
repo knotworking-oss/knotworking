@@ -10,7 +10,14 @@ import {
   type UnitBridge,
   type UnitCode,
 } from "./items";
-import { addDays, daysBetween, stockAmount, toBaseQuantity, type StockAmount } from "./stock";
+import {
+  addDays,
+  daysBetween,
+  facilityIdsQuery,
+  stockAmount,
+  toBaseQuantity,
+  type StockAmount,
+} from "./stock";
 
 /**
  * Demand module: how much of each product is wanted in each week, from manual entry, CSV import
@@ -158,9 +165,13 @@ export const normalizeCustomer = (value: string | null | undefined): string | nu
 export const customerKey = (customer: string | null | undefined): string =>
   (normalizeCustomer(customer) ?? "").toLowerCase();
 
-/** The identity of a demand line: one live line per item, week and customer. */
-export const demandKey = (itemId: string, periodStart: string, customer: string | null | undefined) =>
-  `${itemId}|${periodStart}|${customerKey(customer)}`;
+/** The identity of a demand line: one live line per item, week, customer and optional facility label. */
+export const demandKey = (
+  itemId: string,
+  periodStart: string,
+  customer: string | null | undefined,
+  facilityId: string | null | undefined = null,
+) => `${itemId}|${periodStart}|${customerKey(customer)}|${facilityId ?? ""}`;
 
 // ─── Validation ──────────────────────────────────────────────────────────────
 
@@ -277,6 +288,8 @@ export const demandLineInputSchema = z
     /** A unit (`kg`, `each`…) or one of the item's pack units (`case`); default: the item's own. */
     unit: z.string().trim().min(1).max(40).optional(),
     customer: customerField.optional(),
+    /** Optional facility label for planning and filtering. Never restricts access. */
+    facilityId: z.uuid().nullable().optional(),
     note: optionalText(500).optional(),
     /** The sales system's reference for this line (an order or forecast line id). */
     externalRef: optionalText(120).optional(),
@@ -310,6 +323,8 @@ export const demandLineListQuerySchema = z
     customer: z.string().trim().min(1).max(120).optional(),
     source: z.enum(demandSources).optional(),
     importId: z.uuid().optional(),
+    /** Comma-separated facility ids narrowing to lines labelled with those visible facilities. */
+    facilityIds: facilityIdsQuery,
     /** Item name or code. */
     q: z.string().trim().max(200).optional(),
     ...paging,
@@ -330,6 +345,8 @@ export const demandSummaryQuerySchema = z
     itemType: z.enum(demandItemTypes).optional(),
     /** One row per item and customer instead of one per item. */
     byCustomer: flag,
+    /** Comma-separated facility ids narrowing to lines labelled with those visible facilities. */
+    facilityIds: facilityIdsQuery,
   })
   .refine(rangeInOrder, RANGE_ERROR);
 export type DemandSummaryQuery = z.infer<typeof demandSummaryQuerySchema>;
@@ -371,6 +388,9 @@ export interface DemandEntry {
   /** As written: a unit (`kg`, `Kgs`), an item's pack unit (`case`); `null`: the item's own unit. */
   unit: string | null;
   customer: string | null;
+  /** Optional facility label by id (API) or code (CSV). */
+  facilityId?: string | null | undefined;
+  facilityCode?: string | null | undefined;
   /** `undefined` keeps what the line has; `null` clears it. */
   note?: string | null | undefined;
   externalRef?: string | null | undefined;
@@ -386,6 +406,7 @@ export const demandEntriesFromInput = (input: DemandLinesSetInput): DemandEntry[
     quantity: line.quantity,
     unit: line.unit ?? null,
     customer: normalizeCustomer(line.customer),
+    facilityId: line.facilityId ?? null,
     note: line.note,
     externalRef: line.externalRef,
   }));
@@ -398,6 +419,7 @@ export const demandCsvColumns = [
   "quantity",
   "unit",
   "customer",
+  "facility",
   "note",
   "reference",
 ] as const;
@@ -410,6 +432,7 @@ export const demandCsvHeaders: Record<DemandCsvColumn, readonly string[]> = {
   quantity: ["quantity", "qty", "demand", "forecast", "amount"],
   unit: ["unit", "uom", "units"],
   customer: ["customer", "channel", "account"],
+  facility: ["facility", "facility code", "site", "outlet", "store", "branch", "kitchen", "factory"],
   note: ["note", "notes", "comment"],
   reference: ["reference", "ref", "external ref", "external reference", "order"],
 };
@@ -565,6 +588,10 @@ export function parseDemandCsv(text: string): DemandCsvResult {
 
     const customer = normalizeCustomer(cell("customer"));
     if (customer && customer.length > 120) fail("customer", "The customer is longer than 120 characters");
+    const facilityText = cell("facility");
+    const facilityCode = facilityText || null;
+    if (facilityCode && facilityCode.length > 40)
+      fail("facility", "The facility code is longer than 40 characters");
     const note = cell("note");
     if (note && note.length > 500) fail("note", "The note is longer than 500 characters");
     const reference = cell("reference");
@@ -578,6 +605,7 @@ export function parseDemandCsv(text: string): DemandCsvResult {
       quantity: quantity!,
       unit,
       customer,
+      ...(facilityCode !== null ? { facilityCode } : {}),
       ...(note !== undefined ? { note: note || null } : {}),
       ...(reference !== undefined ? { externalRef: reference || null } : {}),
     });
@@ -602,12 +630,22 @@ export interface DemandItem extends UnitBridge {
   packUnits?: readonly PackUnit[] | undefined;
 }
 
+/** What demand needs to know about a facility label. */
+export interface DemandFacility {
+  id: string;
+  code: string;
+  status: "active" | "archived";
+}
+
 /** An entry checked against its item, with the quantity in the item's base unit. */
 export interface ResolvedDemandEntry {
   row: number;
   item: DemandItem;
   periodStart: string;
   customer: string | null;
+  facilityId: string | null;
+  facilityStatus?: "active" | "archived" | undefined;
+  facilityCode?: string | undefined;
   /** Base unit (g, ml, each), 4 decimal places; `null` removes the line. */
   quantity: number | null;
   /** What was typed when it was in a pack unit (`{ quantity: 5, unit: "case" }`); else `null`. */
@@ -618,13 +656,18 @@ export interface ResolvedDemandEntry {
 
 /**
  * Checks entries against the items they name: the item must exist; a quantity needs a live
- * finished good or WIP item and a unit that converts to it; one entry per item, week and customer.
- * Removing a line (`quantity: null`) only needs the item to exist. Every problem is reported; the
- * caller writes nothing unless `errors` is empty.
+ * finished good or WIP item and a unit that converts to it; an optional facility label must name
+ * a visible facility; one entry per item, week, customer and facility. Removing a line
+ * (`quantity: null`) only needs the item (and facility, when named) to exist. Every problem is
+ * reported; the caller writes nothing unless `errors` is empty.
  */
 export function resolveDemandEntries(
   entries: readonly DemandEntry[],
   findItem: (ref: { itemId?: string | undefined; itemCode?: string | undefined }) => DemandItem | undefined,
+  findFacility?: (ref: {
+    facilityId?: string | undefined;
+    facilityCode?: string | undefined;
+  }) => DemandFacility | undefined,
 ): { resolved: ResolvedDemandEntry[]; errors: DemandRowError[] } {
   const resolved: ResolvedDemandEntry[] = [];
   const errors: DemandRowError[] = [];
@@ -636,6 +679,20 @@ export function resolveDemandEntries(
     if (!item) {
       fail("item", entry.itemCode ? `No item has the code "${entry.itemCode}"` : "Item not found");
       continue;
+    }
+    let facility: DemandFacility | undefined;
+    if (entry.facilityId || entry.facilityCode) {
+      facility = findFacility?.({
+        facilityId: entry.facilityId ?? undefined,
+        facilityCode: entry.facilityCode ?? undefined,
+      });
+      if (!facility) {
+        fail(
+          "facility",
+          entry.facilityCode ? `No facility has the code "${entry.facilityCode}"` : "Facility not found",
+        );
+        continue;
+      }
     }
     let quantity: number | null = null;
     let entered: ResolvedDemandEntry["entered"] = null;
@@ -680,12 +737,18 @@ export function resolveDemandEntries(
         continue;
       }
     }
-    const key = demandKey(item.id, entry.periodStart, entry.customer);
+    const facilityId = facility?.id ?? null;
+    const key = demandKey(item.id, entry.periodStart, entry.customer, facilityId);
     const first = seen.get(key);
     if (first !== undefined) {
+      const detail = [item.code, formatWeek(entry.periodStart), entry.customer, facility?.code]
+        .filter(Boolean)
+        .join(", ");
       fail(
         "item",
-        `Same item, week and customer as row ${first} (${item.code}, ${formatWeek(entry.periodStart)}${entry.customer ? `, ${entry.customer}` : ""})`,
+        facility
+          ? `Same item, week, customer and facility as row ${first} (${detail})`
+          : `Same item, week and customer as row ${first} (${detail})`,
       );
       continue;
     }
@@ -695,6 +758,8 @@ export function resolveDemandEntries(
       item,
       periodStart: entry.periodStart,
       customer: entry.customer,
+      facilityId,
+      ...(facility ? { facilityStatus: facility.status, facilityCode: facility.code } : {}),
       quantity,
       entered,
       ...(entry.note !== undefined ? { note: entry.note } : {}),
@@ -777,6 +842,8 @@ export interface DemandSummary {
   /** Every week in the range, in order, whether or not it has demand. */
   weeks: DemandWeek[];
   byCustomer: boolean;
+  /** True when any demand line contributing to this summary carries a facility label. */
+  hasFacilityLabels: boolean;
   /** Items (and customers) with demand in the range, by item code then customer. */
   rows: DemandSummaryRow[];
 }
@@ -788,6 +855,8 @@ export interface DemandCellInput {
   customer: string | null;
   quantity: number;
   lineCount: number;
+  /** True when at least one contributing demand line has a non-null facility label. */
+  hasFacilityLabels?: boolean | undefined;
 }
 
 export const demandWeek = (periodStart: string): DemandWeek => ({
@@ -812,9 +881,11 @@ export function buildDemandSummary(input: {
     string,
     { item: DemandItemSummary; customer: string | null; byWeek: Map<string, { qty: number; lines: number }> }
   >();
+  let hasFacilityLabels = false;
   for (const cell of input.cells) {
     const item = input.items.get(cell.itemId);
     if (!item || !inRange.has(cell.periodStart)) continue;
+    if (cell.hasFacilityLabels) hasFacilityLabels = true;
     const key = input.byCustomer ? `${cell.itemId}|${customerKey(cell.customer)}` : cell.itemId;
     let row = rows.get(key);
     if (!row) {
@@ -836,6 +907,7 @@ export function buildDemandSummary(input: {
     to: weekStart(input.to),
     weeks: weeks.map(demandWeek),
     byCustomer: input.byCustomer,
+    hasFacilityLabels,
     rows: [...rows.values()]
       .sort(
         (a, b) =>

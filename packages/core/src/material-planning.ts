@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { weekStart } from "./demand";
-import { addDays } from "./stock";
+import { addDays, facilityIdsQuery } from "./stock";
 import { roundQuantity, type UnitCode } from "./items";
 
 const leadDays = z
@@ -13,6 +13,7 @@ export const materialPlanQuerySchema = z.object({
   to: z.iso.date().optional(),
   buyDays: leadDays.optional(),
   makeDays: leadDays.optional(),
+  facilityIds: facilityIdsQuery,
 });
 
 export interface MaterialNeed {
@@ -335,6 +336,7 @@ const conversionSelection = {
   dueOn: z.iso.date(),
   requiredOn: z.iso.date(),
   locationId: z.uuid().nullable(),
+  facilityId: z.uuid().nullable().optional(),
 };
 
 export const materialConversionSchema = z
@@ -367,8 +369,8 @@ export function groupMaterialPurchases<
 >(purchases: readonly T[]) {
   const groups = new Map<string, T[]>();
   for (const purchase of purchases) {
-    const { supplierId, requiredOn, locationId } = purchase.selection;
-    append(groups, `${supplierId}/${requiredOn}/${locationId ?? ""}`, purchase);
+    const { supplierId, requiredOn, locationId, facilityId } = purchase.selection;
+    append(groups, `${supplierId}/${requiredOn}/${locationId ?? ""}/${facilityId ?? ""}`, purchase);
   }
   return [...groups.values()];
 }

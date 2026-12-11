@@ -883,26 +883,41 @@ export const getRetailHistory = (slug: string, kind: RetailKind, offset: number)
   });
 
 /** Demand module: totals per item (and customer) per ISO week (see `demandSummaryQuerySchema`). */
-export const getDemandSummary = (slug: string, query: { from?: string; to?: string; byCustomer?: "true" }) =>
-  load((api) => unwrap(ws(api).demand.summary.$get({ param: { slug }, query })));
+export const getDemandSummary = (
+  slug: string,
+  query: { from?: string; to?: string; byCustomer?: "true"; facilityIds?: string },
+) => load((api) => unwrap(ws(api).demand.summary.$get({ param: { slug }, query })));
 
 /** Units of sale (pack units) of every product. */
 export const getDemandPackUnits = (slug: string) =>
   load((api) => unwrap(ws(api).demand["pack-units"].$get({ param: { slug }, query: {} })));
 
-export const getMaterialPlan = (slug: string, query: { to?: string; buyDays?: string; makeDays?: string }) =>
-  load((api) => unwrap(ws(api).demand["material-plan"].$get({ param: { slug }, query })));
+export const getMaterialPlan = (
+  slug: string,
+  query: { to?: string; buyDays?: string; makeDays?: string; facilityIds?: string },
+) => load((api) => unwrap(ws(api).demand["material-plan"].$get({ param: { slug }, query })));
 
-export const getMaterialConversions = (slug: string, offset?: string) =>
-  load((api) => unwrap(ws(api).demand["material-conversions"].$get({ param: { slug }, query: { offset } })));
+export const getMaterialConversions = (slug: string, offset?: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).demand["material-conversions"].$get({
+        param: { slug },
+        query: { offset, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
 /** Demand against stock and planned batches (see `demandCoverageQuerySchema`). */
-export const getDemandCoverage = (slug: string, query: { from?: string; to?: string; shortOnly?: "true" }) =>
-  load((api) => unwrap(ws(api).demand.coverage.$get({ param: { slug }, query })));
+export const getDemandCoverage = (
+  slug: string,
+  query: { from?: string; to?: string; shortOnly?: "true"; facilityIds?: string },
+) => load((api) => unwrap(ws(api).demand.coverage.$get({ param: { slug }, query })));
 
 /** Demand shortfall and planned batches against production line capacity (production readers only). */
-export const getDemandCapacity = (slug: string, query: { from?: string; to?: string }) =>
-  load((api) => unwrap(ws(api).demand.capacity.$get({ param: { slug }, query })));
+export const getDemandCapacity = (
+  slug: string,
+  query: { from?: string; to?: string; facilityIds?: string },
+) => load((api) => unwrap(ws(api).demand.capacity.$get({ param: { slug }, query })));
 
 /** One page of demand lines (see `demandLineListQuerySchema`). */
 export const getDemandLines = (
@@ -914,6 +929,7 @@ export const getDemandLines = (
     customer?: string;
     source?: DemandSource;
     importId?: string;
+    facilityIds?: string;
     q?: string;
     offset?: string;
   },
@@ -936,12 +952,21 @@ export const getProductionBatch = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).production.batches[":id"].$get({ param: { slug, id } })));
 
 /** What the open batches between two dates need, against usable stock. */
-export const getMaterialRequirements = (slug: string, from: string, to: string) =>
-  load((api) => unwrap(ws(api).production.requirements.$get({ param: { slug }, query: { from, to } })));
+export const getMaterialRequirements = (slug: string, from: string, to: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).production.requirements.$get({
+        param: { slug },
+        query: { from, to, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
 /** Batches proposed from demand per item and ISO week (see `planFromDemandQuerySchema`). */
-export const getPlanFromDemand = (slug: string, query: { from?: string; to?: string; recipeIds?: string }) =>
-  load((api) => unwrap(ws(api).production["plan-from-demand"].$get({ param: { slug }, query })));
+export const getPlanFromDemand = (
+  slug: string,
+  query: { from?: string; to?: string; recipeIds?: string; facilityIds?: string },
+) => load((api) => unwrap(ws(api).production["plan-from-demand"].$get({ param: { slug }, query })));
 
 /** Production lines with the recipes each can make and their rates. */
 export const getProductionLines = (slug: string) =>
@@ -956,12 +981,12 @@ export const getProductionDayPlan = (slug: string, lineId: string, date: string)
   load((api) => unwrap(ws(api).production.schedule.day.$get({ param: { slug }, query: { lineId, date } })));
 
 /** Per product per day: confirmed commitments, planned output and projected stock (3.5.1). */
-export const getProductionDailyDemand = (slug: string, days?: number) =>
+export const getProductionDailyDemand = (slug: string, days?: number, facilityIds?: string) =>
   load((api) =>
     unwrap(
       ws(api).production["daily-demand"].$get({
         param: { slug },
-        query: days ? { days: String(days) } : {},
+        query: { ...(days ? { days: String(days) } : {}), ...(facilityIds ? { facilityIds } : {}) },
       }),
     ),
   );

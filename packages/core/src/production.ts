@@ -684,7 +684,7 @@ export type ProductionBatchCancelInput = z.infer<typeof productionBatchCancelSch
 
 /** Planned and in-progress batches between two dates (inclusive), at most a year apart. */
 export const materialRequirementsQuerySchema = z
-  .object({ from: isoDate, to: isoDate })
+  .object({ from: isoDate, to: isoDate, facilityIds: facilityIdsQuery })
   .refine((v) => v.from <= v.to, { path: ["to"], message: "`to` is before `from`" })
   .refine((v) => Date.parse(v.to) - Date.parse(v.from) <= 366 * 86_400_000, {
     path: ["to"],
@@ -719,6 +719,7 @@ export const planFromDemandQuerySchema = z
           .filter(Boolean),
       )
       .pipe(z.array(z.uuid()).max(500)),
+    facilityIds: facilityIdsQuery,
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, {
     path: ["to"],

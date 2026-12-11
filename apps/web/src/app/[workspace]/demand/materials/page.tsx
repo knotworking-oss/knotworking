@@ -4,6 +4,7 @@ import {
   hasModuleLevel,
   materialPlanQuerySchema,
   modules,
+  parseFacilityParam,
   stockAmount,
   type ModuleId,
 } from "@knotworking/core";
@@ -21,6 +22,7 @@ import {
 } from "@knotworking/ui/components/table";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { formatAmount } from "@/components/stock-badges";
 import {
@@ -57,14 +59,25 @@ export default async function MaterialsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ to?: string; buyDays?: string; makeDays?: string; conversionOffset?: string }>;
+  searchParams: Promise<{
+    to?: string;
+    buyDays?: string;
+    makeDays?: string;
+    facility?: string;
+    conversionOffset?: string;
+  }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
-  const today = await getWorkspaceToday(slug);
+  const [today, boot] = await Promise.all([getWorkspaceToday(slug), getBootstrap(slug)]);
+  const activeFacilities = boot.facilities.filter((f) => f.status === "active");
+  const selected = parseFacilityParam(search.facility, activeFacilities) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const selectedFacilityId = selected !== "all" && selected.length === 1 ? selected[0]! : null;
   const parsed = materialPlanQuerySchema.safeParse({
     to: search.to,
     buyDays: search.buyDays || undefined,
     makeDays: search.makeDays || undefined,
+    facilityIds,
   });
   const invalid =
     !parsed.success ||
@@ -72,17 +85,21 @@ export default async function MaterialsPage({
   const plan = await getMaterialPlan(
     slug,
     invalid
-      ? {}
+      ? { ...(facilityIds ? { facilityIds } : {}) }
       : {
           ...(parsed.data.to && { to: parsed.data.to }),
           ...(parsed.data.buyDays !== undefined && { buyDays: String(parsed.data.buyDays) }),
           ...(parsed.data.makeDays !== undefined && { makeDays: String(parsed.data.makeDays) }),
+          ...(facilityIds && { facilityIds }),
         },
   );
 
-  const boot = await getBootstrap(slug);
   const access = (id: ModuleId) => boot.modules.find((module) => module.id === id)?.access;
-  const canConvert = plan.available && hasModuleLevel(access("demand"), "write");
+  const writableFacilityIds = new Set(
+    activeFacilities.filter((f) => boot.viewerFacilities.all || f.cap === "full").map((f) => f.id),
+  );
+  const hasWritableFacility = writableFacilityIds.size > 0;
+  const canConvert = plan.available && hasModuleLevel(access("demand"), "write") && hasWritableFacility;
   const canBuy =
     canConvert && hasModuleLevel(access("purchasing"), "write") && hasModuleLevel(access("items"), "read");
   const canMake = canConvert && hasModuleLevel(access("production"), "write");
@@ -95,9 +112,17 @@ export default async function MaterialsPage({
           suppliers.filter((supplier) => canOrderFromSupplier(supplier.approvalStatus)),
         )
       : [],
-    canMake ? getProductionLines(slug).then(({ lines }) => lines.filter((line) => line.active)) : [],
-    canBuy || canMake ? getStockLocations(slug).then(({ locations }) => locations) : [],
-    plan.available ? getMaterialConversions(slug, conversionOffset) : null,
+    canMake
+      ? getProductionLines(slug).then(({ lines }) =>
+          lines.filter((line) => line.active && writableFacilityIds.has(line.facilityId)),
+        )
+      : [],
+    canBuy || canMake
+      ? getStockLocations(slug).then(({ locations }) =>
+          locations.filter((location) => writableFacilityIds.has(location.facilityId)),
+        )
+      : [],
+    plan.available ? getMaterialConversions(slug, conversionOffset, facilityIds) : null,
   ]);
   const proposals: ProposalChoice[] = plan.available
     ? plan.rows.flatMap(({ item, periods }) =>
@@ -129,12 +154,13 @@ export default async function MaterialsPage({
 
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Demand</h1>
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
         <div className="workspace-content flex flex-col gap-5 py-8">
-          <DemandNav slug={slug} current="materials" />
+          <DemandNav slug={slug} current="materials" facility={search.facility} />
           <h2 className="text-xl font-semibold">Sales and material planning</h2>
           {!plan.available ? (
             <p className="text-sm text-muted-foreground">
@@ -144,6 +170,7 @@ export default async function MaterialsPage({
           ) : (
             <>
               <form className="flex flex-wrap items-end gap-3">
+                {search.facility && <input type="hidden" name="facility" value={search.facility} />}
                 <Field className="w-44">
                   <FieldLabel htmlFor="material-to">Plan through</FieldLabel>
                   <Input
@@ -216,11 +243,13 @@ export default async function MaterialsPage({
                     to: plan.to,
                     ...(plan.buyDays !== null && { buyDays: String(plan.buyDays) }),
                     ...(plan.makeDays !== null && { makeDays: String(plan.makeDays) }),
+                    ...(facilityIds && { facilityIds }),
                   }}
+                  selectedFacilityId={selectedFacilityId}
                   proposals={proposals}
                   suppliers={suppliers.map(({ id, name }) => ({ id, name }))}
-                  lines={lines.map(({ id, name }) => ({ id, name }))}
-                  locations={locations.map(({ id, name }) => ({ id, name }))}
+                  lines={lines.map(({ id, name, facilityId }) => ({ id, name, facilityId }))}
+                  locations={locations.map(({ id, name, facilityId }) => ({ id, name, facilityId }))}
                 >
                   <Card className="overflow-x-auto py-0">
                     <Table>

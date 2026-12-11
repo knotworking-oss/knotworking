@@ -86,6 +86,7 @@ describe("validation", () => {
         quantity: 12,
         unit: null,
         customer: "Tesco Express",
+        facilityId: null,
         note: undefined,
         externalRef: undefined,
       },
@@ -304,6 +305,46 @@ describe("resolveDemandEntries", () => {
     expect(demandAction({ quantity: 11 }, current)).toBe("update");
     expect(demandAction({ quantity: null }, current)).toBe("remove");
     expect(demandAction({ quantity: null }, undefined)).toBe("unchanged");
+  });
+
+  it("parses optional facility columns and allows the same product and week at distinct facilities", () => {
+    const csv = parseDemandCsv(
+      "item,week,qty,outlet\nCAKE,2026-W46,10,\nCAKE,2026-W46,20,LEEDS\nCAKE,2026-W46,30,YORK\nCAKE,2026-W46,40,leeds\nCAKE,2026-W46,50,MISSING\n",
+    );
+    expect(csv.errors).toEqual([]);
+    expect(csv.entries.map((e) => e.facilityCode ?? null)).toEqual([
+      null,
+      "LEEDS",
+      "YORK",
+      "leeds",
+      "MISSING",
+    ]);
+    const facilities = [
+      { id: "00000000-0000-7000-8000-000000000001", code: "LEEDS", status: "active" as const },
+      { id: "00000000-0000-7000-8000-000000000002", code: "YORK", status: "active" as const },
+    ];
+    const findFac = ({ facilityCode }: { facilityId?: string; facilityCode?: string }) =>
+      facilities.find((f) => facilityCode && f.code.toLowerCase() === facilityCode.toLowerCase());
+    const { resolved, errors } = resolveDemandEntries(csv.entries, find, findFac);
+    expect(resolved.map((r) => [r.row, r.facilityId, r.quantity])).toEqual([
+      [2, null, 10],
+      [3, facilities[0]!.id, 20],
+      [4, facilities[1]!.id, 30],
+    ]);
+    expect(errors).toEqual([
+      {
+        row: 5,
+        column: "item",
+        message: expect.stringMatching(
+          /Same item, week, customer and facility as row 3 \(CAKE, 2026-W46, LEEDS\)/,
+        ),
+      },
+      {
+        row: 6,
+        column: "facility",
+        message: 'No facility has the code "MISSING"',
+      },
+    ]);
   });
 });
 

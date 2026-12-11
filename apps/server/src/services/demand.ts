@@ -97,9 +97,9 @@ import { workspaceToday } from "./time-zone";
  * Demand module: demand per item per ISO week (and customer), set by hand, by CSV import or by
  * the sales system through the API.
  *
- * - One live line per item, week and customer (case-insensitive; the `demand_lines_key` index is
- *   the backstop). Writing a key again replaces its quantity, so re-sending is idempotent; a
- *   write that changes nothing writes nothing.
+ * - One live line per item, week, customer (case-insensitive) and optional facility label (the
+ *   `demand_lines_key` index is the backstop). Writing a key again replaces its quantity, so
+ *   re-sending is idempotent; a write that changes nothing writes nothing.
  * - Every batch is all-or-nothing: entries are checked against the items first and nothing is
  *   written while any is wrong (`invalid_rows`, every problem listed with its row).
  * - Each write takes the workspace lock, then reads the current lines, so concurrent writers queue.
@@ -140,13 +140,18 @@ const lineChange = (row: LineRow): ChangeInput =>
     ? { entity: "demand_line", entityId: row.id, action: "delete" }
     : { entity: "demand_line", entityId: row.id, action: "upsert", data: serializeLine(row) };
 
-const lineView = (row: LineRow, item: ItemRow, access: FacilityAccess = ALL_FACILITIES) => ({
-  ...serializeLine(row),
-  facilityId: visibleFacilityRef(access, row.facilityId),
-  week: formatWeek(row.periodStart),
-  amount: stockAmount(row.quantity, item),
-  item: itemSummary(item),
-});
+const lineView = (row: LineRow, item: ItemRow, access: FacilityAccess = ALL_FACILITIES) => {
+  const facilityId = visibleFacilityRef(access, row.facilityId);
+  return {
+    ...serializeLine(row),
+    facilityId,
+    /** True when the line carries a facility label outside the caller's scope (masked to null). */
+    facilityHidden: row.facilityId !== null && facilityId === null,
+    week: formatWeek(row.periodStart),
+    amount: stockAmount(row.quantity, item),
+    item: itemSummary(item),
+  };
+};
 
 /** Every problem, in row order; the first few in the message so an agent sees them. */
 function invalidRows(errors: DemandRowError[], what: "row" | "line") {
@@ -948,6 +953,7 @@ export async function getDemandSummary(
       customer: sql<string | null>`${customer}`,
       total: sql<string>`sum(${demandLines.quantity})`,
       lineCount: sql<number>`count(*)::int`,
+      hasFacilityLabels: sql<boolean>`bool_or(${demandLines.facilityId} is not null)`,
     })
     .from(demandLines)
     .innerJoin(items, eq(items.id, demandLines.itemId))
@@ -974,6 +980,7 @@ export async function getDemandSummary(
       customer: r.customer,
       quantity: num(r.total),
       lineCount: Number(r.lineCount),
+      hasFacilityLabels: Boolean(r.hasFacilityLabels),
     })),
     items: new Map(
       rows.map((r) => {
@@ -1320,7 +1327,9 @@ async function writeDemandForecast(
           gte(demandLines.periodStart, forecast.from),
           lte(demandLines.periodStart, forecast.to),
           inArray(demandLines.itemId, [...new Set(forecast.rows.map((r) => r.item.id))]),
-          facilityId ? eq(demandLines.facilityId, facilityId) : isNull(demandLines.facilityId),
+          // When applying a workspace-wide forecast (no facility), check existing demand across
+          // every label so weeks that already have labelled demand are not double-counted.
+          facilityId ? eq(demandLines.facilityId, facilityId) : undefined,
         ),
       );
     const byItemWeek = new Map<string, (typeof existing)[number][]>();

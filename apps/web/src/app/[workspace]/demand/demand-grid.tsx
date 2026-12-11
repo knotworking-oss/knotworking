@@ -4,6 +4,7 @@ import { useWorkspaceToday } from "@/lib/workspace-time";
 import {
   addWeeks,
   customerKey,
+  facilityNounLabel,
   formatWeek,
   itemTypeLabels,
   normalizeCustomer,
@@ -101,8 +102,14 @@ export function DemandGrid({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can, facilities } = useWorkspace();
+  const { can, facilities, facilityNoun } = useWorkspace();
   const canWrite = can("demand", "write");
+  const isMultiFacility = Boolean(facilityIds && !selectedFacilityId);
+  const isAggregateWithLabels = !selectedFacilityId && summary.hasFacilityLabels;
+  const canEditGrid = canWrite && !isMultiFacility && !isAggregateWithLabels;
+  const canCopyForecast = canWrite && !isMultiFacility;
+  const siteWord = facilityNounLabel(facilityNoun, { lower: true });
+  const sitesWord = facilityNounLabel(facilityNoun, { plural: true, lower: true });
   const [edits, setEdits] = useState<Record<string, string>>({});
   const [added, setAdded] = useState<GridRow[]>([]);
   const [saving, setSaving] = useState(false);
@@ -341,14 +348,16 @@ export function DemandGrid({
             <Button variant="outline" onClick={() => setImporting(true)}>
               <FileUp data-icon="inline-start" /> Import CSV
             </Button>
-            {dirty > 0 && (
+            {canEditGrid && dirty > 0 && (
               <Button variant="ghost" onClick={() => setEdits({})} disabled={busy}>
                 Discard
               </Button>
             )}
-            <Button onClick={() => void save()} disabled={busy || dirty === 0}>
-              {busy && <Spinner data-icon="inline-start" />} Save changes{dirty ? ` (${dirty})` : ""}
-            </Button>
+            {canEditGrid && (
+              <Button onClick={() => void save()} disabled={busy || dirty === 0}>
+                {busy && <Spinner data-icon="inline-start" />} Save changes{dirty ? ` (${dirty})` : ""}
+              </Button>
+            )}
           </div>
         )}
       </div>
@@ -408,12 +417,20 @@ export function DemandGrid({
           {forecastBusy ? <Spinner data-icon="inline-start" /> : <LineChart data-icon="inline-start" />}
           {forecast ? "Hide forecast" : "Show forecast"}
         </Button>
-        {forecast && canWrite && (
+        {forecast && canCopyForecast && (
           <Button variant="outline" disabled={forecastBusy || dirty > 0} onClick={() => void copyForecast()}>
             Copy forecast into empty weeks
           </Button>
         )}
       </div>
+
+      {canWrite && !canEditGrid && (
+        <p className="rounded-md border bg-muted/40 px-3 py-2 text-sm text-muted-foreground">
+          {isMultiFacility
+            ? `Showing combined demand across multiple ${sitesWord}. Choose one ${siteWord} in the switcher to edit cells or copy forecasts, or manage individual lines on the Lines page.`
+            : `This combined view includes ${siteWord}-labelled demand. Choose one ${siteWord} in the switcher to edit its demand, or manage individual lines on the Lines page.`}
+        </p>
+      )}
 
       {forecast && (
         <p className="text-sm text-muted-foreground">
@@ -426,7 +443,7 @@ export function DemandGrid({
         <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
           {products.length === 0
             ? "No demand yet. Add finished goods or work in progress on the Items page first."
-            : canWrite
+            : canEditGrid
               ? "No demand in these weeks. Add a product below, or import a CSV file."
               : "No demand in these weeks."}
         </p>
@@ -456,7 +473,7 @@ export function DemandGrid({
                     <TableCell className="sticky left-0 z-10 bg-card pl-4">
                       <span className="font-medium">{row.item.name}</span>
                       <span className="ml-2 font-mono text-xs text-muted-foreground">{row.item.code}</span>
-                      {(packsOf.get(row.item.id)?.length ?? 0) > 0 && canWrite ? (
+                      {(packsOf.get(row.item.id)?.length ?? 0) > 0 && canEditGrid ? (
                         <select
                           className="ml-2 rounded border bg-background px-1 text-xs text-muted-foreground"
                           aria-label={`Unit for ${row.item.code}`}
@@ -489,7 +506,7 @@ export function DemandGrid({
                       total += parseQuantityText(value) ?? 0;
                       return (
                         <TableCell key={periodStart} className="p-1 text-right">
-                          {canWrite ? (
+                          {canEditGrid ? (
                             <Input
                               className={`h-8 w-20 text-right tabular-nums ${key in edits ? "bg-label-yellow-bg" : ""}`}
                               inputMode="decimal"
@@ -520,7 +537,7 @@ export function DemandGrid({
         </Card>
       )}
 
-      {canWrite && products.length > 0 && (
+      {canEditGrid && products.length > 0 && (
         <form className="flex flex-wrap items-center gap-2" onSubmit={addRow}>
           <Select value={newItem} onValueChange={setNewItem}>
             <SelectTrigger className="w-72" aria-label="Product to add">

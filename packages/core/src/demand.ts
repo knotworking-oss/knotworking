@@ -842,6 +842,8 @@ export interface DemandSummary {
   /** Every week in the range, in order, whether or not it has demand. */
   weeks: DemandWeek[];
   byCustomer: boolean;
+  /** True when any demand line contributing to this summary carries a facility label. */
+  hasFacilityLabels: boolean;
   /** Items (and customers) with demand in the range, by item code then customer. */
   rows: DemandSummaryRow[];
 }
@@ -853,6 +855,8 @@ export interface DemandCellInput {
   customer: string | null;
   quantity: number;
   lineCount: number;
+  /** True when at least one contributing demand line has a non-null facility label. */
+  hasFacilityLabels?: boolean | undefined;
 }
 
 export const demandWeek = (periodStart: string): DemandWeek => ({
@@ -877,9 +881,11 @@ export function buildDemandSummary(input: {
     string,
     { item: DemandItemSummary; customer: string | null; byWeek: Map<string, { qty: number; lines: number }> }
   >();
+  let hasFacilityLabels = false;
   for (const cell of input.cells) {
     const item = input.items.get(cell.itemId);
     if (!item || !inRange.has(cell.periodStart)) continue;
+    if (cell.hasFacilityLabels) hasFacilityLabels = true;
     const key = input.byCustomer ? `${cell.itemId}|${customerKey(cell.customer)}` : cell.itemId;
     let row = rows.get(key);
     if (!row) {
@@ -901,6 +907,7 @@ export function buildDemandSummary(input: {
     to: weekStart(input.to),
     weeks: weeks.map(demandWeek),
     byCustomer: input.byCustomer,
+    hasFacilityLabels,
     rows: [...rows.values()]
       .sort(
         (a, b) =>

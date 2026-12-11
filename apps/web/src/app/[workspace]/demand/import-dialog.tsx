@@ -1,6 +1,11 @@
 "use client";
 
-import { DEMAND_CSV_TEMPLATE, DEMAND_IMPORT_MAX_CHARS, DEMAND_IMPORT_MAX_ROWS } from "@knotworking/core";
+import {
+  DEMAND_CSV_TEMPLATE,
+  DEMAND_IMPORT_MAX_CHARS,
+  DEMAND_IMPORT_MAX_ROWS,
+  facilityNounLabel,
+} from "@knotworking/core";
 import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/alert";
 import { Button } from "@knotworking/ui/components/button";
 import { Checkbox } from "@knotworking/ui/components/checkbox";
@@ -59,7 +64,7 @@ const actionLabels = { create: "New", update: "Change", remove: "Remove" } as co
  */
 export function ImportDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
   const router = useRouter();
-  const { facilities } = useWorkspace();
+  const { facilities, facilityNoun } = useWorkspace();
   const [csv, setCsv] = useState("");
   const [fileName, setFileName] = useState<string | null>(null);
   const [replaceHorizon, setReplaceHorizon] = useState(false);
@@ -229,7 +234,7 @@ export function ImportDialog({ slug, onClose }: { slug: string; onClose: () => v
                           <TableHead>Product</TableHead>
                           <TableHead>Week</TableHead>
                           <TableHead>Customer</TableHead>
-                          {showFacility && <TableHead>Facility</TableHead>}
+                          {showFacility && <TableHead>{facilityNounLabel(facilityNoun)}</TableHead>}
                           <TableHead className="text-right">Was</TableHead>
                           <TableHead className="pr-3 text-right">Becomes</TableHead>
                         </TableRow>

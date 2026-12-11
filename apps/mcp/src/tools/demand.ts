@@ -86,7 +86,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
       module: "demand",
       resource: { name: "demand_lines", op: "list" },
       title: "List demand lines",
-      description: `Individual demand lines (one per item, week and customer) with quantity, note, source (manual, import, api or forecast), what was typed when it was entered in a pack unit, the sales system's reference and who set them, by week then item code. Filter by \`item\` (id or code), \`from\`/\`to\` (${PERIOD_HELP}), \`customer\` (exact), \`source\`, \`query\` (item name or code). Paged with \`offset\` while \`hasMore\` is true.`,
+      description: `Individual demand lines (one per item, week, customer and optional facility label) with quantity, note, source (manual, import, api or forecast), what was typed when it was entered in a pack unit, the sales system's reference and who set them, by week then item code. Filter by \`item\` (id or code), \`from\`/\`to\` (${PERIOD_HELP}), \`customer\` (exact), \`source\`, \`query\` (item name or code). When \`facilityHidden\` is true, the line carries a facility label outside your scope (\`facilityId\` is null); do not re-submit it with \`set_demand\` without a facility, as that would create a separate unlabelled line. Paged with \`offset\` while \`hasMore\` is true.`,
       annotations: READ,
       input: {
         workspace: workspaceParam,
@@ -128,6 +128,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
           periodStart: l.periodStart,
           customer: l.customer,
           facilityId: l.facilityId,
+          ...(l.facilityHidden ? { facilityHidden: true } : {}),
           quantity: l.amount,
           ...(l.enteredUnit ? { entered: { quantity: l.enteredQuantity, unit: l.enteredUnit } } : {}),
           note: l.note,
@@ -149,7 +150,7 @@ export function registerDemandTools({ define, slugOf, workspaceParam }: ToolCont
     {
       module: "demand",
       title: "Set demand",
-      description: `Set demand for products by week: each line names an item (id or stock code), a week (${PERIOD_HELP}), a quantity (in \`unit\`; ${UNIT_HELP}), optionally a customer and optionally a facility label (code or id from list_facilities; omit for unlabelled demand). There is one line per item, week, customer and facility: setting it again replaces the quantity (sending the same values again changes nothing), and \`quantity: null\` removes it. Only active finished goods and work in progress can have demand. All lines are checked first; if any is wrong nothing is saved and the error lists each problem by line number. Up to ${DEMAND_SET_MAX_LINES} lines per call.`,
+      description: `Set demand for products by week: each line names an item (id or stock code), a week (${PERIOD_HELP}), a quantity (in \`unit\`; ${UNIT_HELP}), optionally a customer and optionally a facility label (code or id from list_facilities; omit for unlabelled demand). There is one line per item, week, customer and facility: setting it again replaces the quantity (sending the same values again changes nothing), and \`quantity: null\` removes it. Lines with \`facilityHidden: true\` in \`list_demand_lines\` carry a label outside your scope and cannot be updated by key here. Only active finished goods and work in progress can have demand. All lines are checked first; if any is wrong nothing is saved and the error lists each problem by line number. Up to ${DEMAND_SET_MAX_LINES} lines per call.`,
       annotations: REPLACE,
       input: {
         workspace: workspaceParam,

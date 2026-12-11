@@ -80,8 +80,12 @@ export function mountFakeDemand(
   });
   const view = (line: Record<string, any>) => {
     const item = itemOf(line.itemId);
+    const visibleFac =
+      line.facilityId && facilities ? facilities.visible().some((f) => f.id === line.facilityId) : true;
     return {
       ...line,
+      facilityId: visibleFac ? line.facilityId : null,
+      facilityHidden: Boolean(line.facilityId && !visibleFac),
       week: formatWeek(line.periodStart),
       amount: stockAmount(line.quantity, item),
       item: summary(item),

@@ -1,6 +1,7 @@
 import {
   ALL_FACILITIES,
   canSeeFacility,
+  facilityCap,
   type FacilityAccess,
   groupMaterialPurchases,
   purchaseOrderCreateSchema,
@@ -249,7 +250,7 @@ export async function convertMaterialProposals(
       }
 
       const singleQueryFacility =
-        input.query.facilityIds?.length === 1 && canSeeFacility(access, input.query.facilityIds[0]!)
+        input.query.facilityIds?.length === 1 && facilityCap(access, input.query.facilityIds[0]!) === "full"
           ? input.query.facilityIds[0]!
           : undefined;
       const buys = input.selections.filter((entry) => entry.action === "buy").map((entry) => selected(entry));

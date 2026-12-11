@@ -151,6 +151,7 @@ export async function projectMaterialPlan(
           labelFacilityFilter(access, query.facilityIds, demandLines.facilityId),
         ),
       ),
+    // Sales orders remain workspace-wide until Sales adopts facility scope in Phase 5.
     planningSalesCommitments(tx, workspaceId, to),
     getPlanningProduction(tx, workspaceId, today, to, [...batchLinks.keys()], effective),
     getPlanningRecipes(tx, workspaceId),

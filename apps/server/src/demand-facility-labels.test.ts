@@ -752,5 +752,128 @@ describe("demand facility labels and planning selection", () => {
       const southConv = await ok("GET", `/demand/material-conversions?facilityIds=${south}`);
       expect(southConv.conversions.some((c: any) => c.destinationId === poId)).toBe(false);
     });
+
+    it("flags labelled summaries, marks hidden facility labels, avoids forecast double-counting, and ignores read-only singleQueryFacility", async () => {
+      // Summary reports hasFacilityLabels=true when labelled lines exist (even for restricted viewers)
+      // and false when filtering to weeks with only unlabelled lines.
+      const summaryAll = await ok(
+        "GET",
+        `/demand/summary?from=${nextWeek}&to=${planTo}&byCustomer=true`,
+        undefined,
+        200,
+        restricted,
+      );
+      expect(summaryAll.hasFacilityLabels).toBe(true);
+
+      const unlabelledWeek = weekStart(addWeeks(planTo, 4));
+      await ok("PUT", "/demand/lines", {
+        lines: [{ itemId: cakeId, period: unlabelledWeek, quantity: 3 }],
+      });
+      const summaryUnlabelledOnly = await ok(
+        "GET",
+        `/demand/summary?from=${unlabelledWeek}&to=${unlabelledWeek}&byCustomer=true`,
+      );
+      expect(summaryUnlabelledOnly.hasFacilityLabels).toBe(false);
+
+      // Restricted viewer sees facilityHidden=true on South-labelled lines, false on North and unlabelled lines.
+      const restrictedLines = await ok(
+        "GET",
+        `/demand/lines?from=${nextWeek}&to=${unlabelledWeek}`,
+        undefined,
+        200,
+        restricted,
+      );
+      const hiddenLine = restrictedLines.lines.find(
+        (l: any) => l.periodStart === nextWeek && l.facilityHidden === true,
+      );
+      const northLine = restrictedLines.lines.find(
+        (l: any) => l.periodStart === nextWeek && l.facilityId === north,
+      );
+      const plainLine = restrictedLines.lines.find((l: any) => l.periodStart === unlabelledWeek);
+      expect(hiddenLine).toMatchObject({ facilityId: null, facilityHidden: true });
+      expect(northLine).toMatchObject({ facilityId: north, facilityHidden: false });
+      expect(plainLine).toMatchObject({ facilityId: null, facilityHidden: false });
+
+      // Workspace-wide forecast apply (no facilityId) skips weeks that already have facility-labelled demand.
+      const past1 = addWeeks(nextWeek, -3);
+      const past2 = addWeeks(nextWeek, -2);
+      const forecastTarget = weekStart(addWeeks(planTo, 6));
+      await ok("PUT", "/demand/lines", {
+        lines: [
+          { itemId: cakeId, period: past1, quantity: 10, facilityId: north },
+          { itemId: cakeId, period: past2, quantity: 10, facilityId: north },
+          { itemId: cakeId, period: forecastTarget, quantity: 5, facilityId: north },
+        ],
+      });
+      const applied = await ok("POST", "/demand/forecast/apply", {
+        from: forecastTarget,
+        to: forecastTarget,
+        byCustomer: false,
+      });
+      expect(applied.created).toBe(0);
+      expect(
+        applied.skipped.some((s: { item: string; reason: string }) => s.reason === "Already has demand"),
+      ).toBe(true);
+
+      // Ensure South has an uncovered shortage to propose buying within planTo.
+      await ok("PUT", "/demand/lines", {
+        lines: [{ itemId: cakeId, period: nextWeek, quantity: 80, facilityId: south }],
+      });
+      // If a member has read-only cap at South and full cap at North, converting a plan filtered to
+      // South without an explicit selection.facilityId falls back to their writable facility (North)
+      // instead of failing with 403 facility_read_only.
+      const roUser = await ok("GET", "/bootstrap");
+      const restrictedUserId = roUser.users.find(
+        (u: { email: string }) => u.email === "marcus@knotworking.dev",
+      ).id as string;
+      await ok("PUT", `/members/${restrictedUserId}/facility-access`, {
+        scope: "selected",
+        facilities: [
+          { facilityId: north, cap: "full" },
+          { facilityId: south, cap: "read" },
+        ],
+      });
+      try {
+        const southPlan = await ok(
+          "GET",
+          `/demand/material-plan?to=${planTo}&facilityIds=${south}`,
+          undefined,
+          200,
+          restricted,
+        );
+        const flourRow = southPlan.rows.find((r: any) => r.itemId === flourId);
+        const periodWithProposal = flourRow?.periods.find((p: any) => p.proposal?.action === "buy");
+        expect(periodWithProposal).toBeTruthy();
+        const converted = await ok(
+          "POST",
+          "/demand/material-conversions",
+          {
+            commandId: newId(),
+            snapshot: southPlan.snapshot,
+            query: { to: planTo, facilityIds: south },
+            selections: [
+              {
+                action: "buy",
+                itemId: flourId,
+                dueOn: periodWithProposal.date,
+                requiredOn: periodWithProposal.date,
+                supplierId,
+                locationId: null,
+              },
+            ],
+          },
+          201,
+          restricted,
+        );
+        const poId = converted.conversions[0].destinationId as string;
+        const po = await ok("GET", `/purchasing/orders/${poId}`);
+        expect(po.facilityId).toBe(north);
+      } finally {
+        await ok("PUT", `/members/${restrictedUserId}/facility-access`, {
+          scope: "selected",
+          facilities: [{ facilityId: north, cap: "full" }],
+        });
+      }
+    });
   });
 });

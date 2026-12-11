@@ -77,7 +77,7 @@ export function DemandLines({
   const pathname = usePathname();
   const { can, facilities, facilityNoun } = useWorkspace();
   const canWrite = can("demand", "write");
-  const showFacilityColumn = facilities.length > 1;
+  const showFacilityColumn = facilities.length > 1 || lines.some((l) => l.facilityHidden);
   const [draft, setDraft] = useState({
     q: filters.q ?? "",
     customer: filters.customer ?? "",
@@ -238,7 +238,13 @@ export function DemandLines({
                   </TableCell>
                   {showFacilityColumn && (
                     <TableCell>
-                      <FacilityChip facilityId={line.facilityId} facilities={facilities} />
+                      {line.facilityHidden ? (
+                        <span className="text-xs text-muted-foreground">
+                          Other {facilityNounLabel(facilityNoun, { lower: true })}
+                        </span>
+                      ) : (
+                        <FacilityChip facilityId={line.facilityId} facilities={facilities} />
+                      )}
                     </TableCell>
                   )}
                   <TableCell className="text-right tabular-nums">

@@ -64,7 +64,12 @@ const runs: Record<string, MetricRun> = {
         issues: [{ path: "period", message: bounds.error }],
       });
     }
-    const report = await getCostingReport(db, ws.id, { period: "month", from: bounds.from, to: bounds.to });
+    const report = await getCostingReport(
+      db,
+      ws.id,
+      { period: "month", from: bounds.from, to: bounds.to },
+      ws.facilities,
+    );
     return report.totals.standardCost === null ? null : report.totals.variance.total;
   },
   // Quality → Trends: `GET /quality/trends?months=`, its `overall.total.perMillion`, over the

@@ -49,10 +49,16 @@ import {
 } from "@knotworking/core";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
+import {
+  checkFacilityOf,
+  facilityRecheckScope,
+  recheckInTransaction,
+  type FacilityLookup,
+} from "../middleware/facility-recheck";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
 import { forbidTokens } from "../middleware/auth";
-import { assertFacility, narrowFacilityAccess } from "../middleware/facilities";
+import { narrowFacilityAccess } from "../middleware/facilities";
 import { canRead, requireModuleLevel } from "../middleware/modules";
 import { personOrToken } from "../middleware/token-actions";
 import { getBatchDeviationWarning } from "../services/haccp";
@@ -173,11 +179,7 @@ const lotParam = z.object({ lotId: z.uuid() });
 const lineParam = z.object({ id: z.uuid() });
 const lineRecipeParam = z.object({ id: z.uuid(), recipeId: z.uuid() });
 
-type Lookup = (
-  db: WorkspaceEnv["Variables"]["db"],
-  workspaceId: string,
-  id: string,
-) => Promise<string | null>;
+type Lookup = FacilityLookup;
 
 /**
  * Checks the caller's access at the facility of a production record before acting on it (docs/
@@ -192,12 +194,11 @@ async function at(
   level: "read" | "write",
   what: string,
 ) {
-  const facilityId = await lookup(c.var.db, c.var.workspace.id, id);
-  if (facilityId === null) {
-    if (level === "write") assertGroupWrite(c.var.facilities);
-    return;
-  }
-  assertFacility(c, facilityId, level, what);
+  const check = { lookup, id, level, what };
+  await checkFacilityOf(c.var.db, c.var.workspace.id, c.var.facilities, check);
+  // Again inside the write's transaction, once it holds the workspace lock: the record may move
+  // to another facility before then (facility-recheck.ts).
+  recheckInTransaction(check);
 }
 /** `at` as middleware, for the record named by a path parameter (after its validator). */
 const guard = (lookup: Lookup, what: string, level: "read" | "write" = "write", param = "id") =>
@@ -222,6 +223,7 @@ const lineAt = (c: Context<WorkspaceEnv>, id: string, level: "read" | "write") =
  * There is no route that updates or deletes a record: batch records are append-only.
  */
 export const productionRoutes = new Hono<WorkspaceEnv>()
+  .use("/production/*", facilityRecheckScope)
   // ── Reading ──
   .get("/production/batches", validate("query", productionBatchListQuerySchema), async (c) =>
     c.json(
@@ -456,6 +458,7 @@ export const productionRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       );
     },
@@ -474,6 +477,7 @@ export const productionRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       );
     },

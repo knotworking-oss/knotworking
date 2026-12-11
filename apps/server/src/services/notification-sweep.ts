@@ -951,7 +951,7 @@ async function sweepProduction(ctx: Ctx) {
   const released = await releaseExpiredReservations(tx, ctx.workspaceId, ctx.today);
   if (released.length) await recordChanges(tx, ctx.workspaceId, null, await reservationChanges(tx, released));
   const alerts = await findReservedLotProblems(ctx.db, ctx.workspaceId, ctx.today);
-  ctx.drafts.push(...reservedLotDrafts(alerts, ctx.access, null));
+  ctx.drafts.push(...(await reservedLotDrafts(ctx.db, ctx.workspaceId, alerts, ctx.access, null)));
 }
 
 /**

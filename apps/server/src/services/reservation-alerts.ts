@@ -8,7 +8,13 @@ import {
   type Executor,
 } from "@knotworking/db";
 import { and, eq, gte, inArray, isNull, or } from "drizzle-orm";
-import { audience, insertNotifications, memberAccess, type NotificationDraft } from "./notifications";
+import {
+  audience,
+  insertNotifications,
+  memberAccess,
+  withFacility,
+  type NotificationDraft,
+} from "./notifications";
 import { onHandOf, reservedByLot, reservedByLotLocation } from "./reservations-core";
 
 /**
@@ -26,6 +32,8 @@ export interface ReservedLotAlert {
   createdBy: string | null;
   batchId: string;
   batchCode: string;
+  /** The batch's facility: only people who can see it are told. */
+  facilityId: string;
   lotId: string;
   lotCode: string;
   itemName: string;
@@ -56,6 +64,7 @@ export async function findReservedLotProblems(
       lot: stockLots,
       itemName: items.name,
       batchCode: productionBatches.batchCode,
+      facilityId: productionBatches.facilityId,
       locationName: stockLocations.name,
     })
     .from(productionReservations)
@@ -79,7 +88,7 @@ export async function findReservedLotProblems(
   const heldAll = await reservedByLot(db, workspaceId, { lotIds: ids, today });
   const heldAt = await reservedByLotLocation(db, workspaceId, { lotIds: ids, today });
   const out: ReservedLotAlert[] = [];
-  for (const { r, lot, itemName, batchCode, locationName } of rows) {
+  for (const { r, lot, itemName, batchCode, facilityId, locationName } of rows) {
     let problem: ReservedLotProblem | null = null;
     if (lot.status === "quarantine" || lot.status === "rejected") problem = lot.status;
     else {
@@ -97,6 +106,7 @@ export async function findReservedLotProblems(
       createdBy: r.createdBy,
       batchId: r.batchId,
       batchCode,
+      facilityId,
       lotId: r.lotId,
       lotCode: lot.lotCode,
       itemName,
@@ -109,17 +119,22 @@ export async function findReservedLotProblems(
 
 /**
  * Drafts for the people to tell: whoever reserved the stock (if they can read production) and
- * everyone with `manage` on production, except `actorId` (who caused it).
+ * everyone with `manage` on production, except `actorId` (who caused it). Only people who can see
+ * the batch's facility are told, and the notification carries it.
  */
-export function reservedLotDrafts(
+export async function reservedLotDrafts(
+  db: Executor,
+  workspaceId: string,
   alerts: readonly ReservedLotAlert[],
   access: Awaited<ReturnType<typeof memberAccess>>,
   actorId: string | null,
-): NotificationDraft[] {
+): Promise<NotificationDraft[]> {
   const managers = audience(access, "production", "manage");
   const readers = new Set(audience(access, "production", "read"));
-  return alerts.flatMap((a) => {
-    const people = new Set([...managers, ...(a.createdBy && readers.has(a.createdBy) ? [a.createdBy] : [])]);
+  const drafts: NotificationDraft[] = [];
+  for (const a of alerts) {
+    const candidates = [...managers, ...(a.createdBy && readers.has(a.createdBy) ? [a.createdBy] : [])];
+    const people = new Set(await withFacility(db, workspaceId, [...new Set(candidates)], a.facilityId));
     if (actorId) people.delete(actorId);
     const data: NotificationData = {
       title: `${a.batchCode}: lot ${a.lotCode} of ${a.itemName}`,
@@ -127,14 +142,18 @@ export function reservedLotDrafts(
       snippet: `${a.lotCode}${a.locationName ? ` at ${a.locationName}` : ""} ${words[a.problem]}`,
       reservationProblem: a.problem,
     };
-    return [...people].map((userId): NotificationDraft => ({
-      userId,
-      type: "reserved_lot_problem",
-      module: "production",
-      data,
-      dedupeKey: `reserved_lot:${a.reservationId}:${a.problem}`,
-    }));
-  });
+    for (const userId of people) {
+      drafts.push({
+        userId,
+        type: "reserved_lot_problem",
+        module: "production",
+        data,
+        dedupeKey: `reserved_lot:${a.reservationId}:${a.problem}`,
+        facilityId: a.facilityId,
+      });
+    }
+  }
+  return drafts;
 }
 
 /**
@@ -155,5 +174,10 @@ export async function notifyReservedLotStatus(
   if (alerts.length === 0) return [];
   // Event notifications use all modules, as the others do (the module is active when its data exists).
   const access = await memberAccess(tx, workspaceId);
-  return insertNotifications(tx, workspaceId, actorId, reservedLotDrafts(alerts, access, actorId));
+  return insertNotifications(
+    tx,
+    workspaceId,
+    actorId,
+    await reservedLotDrafts(tx, workspaceId, alerts, access, actorId),
+  );
 }

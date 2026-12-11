@@ -4,16 +4,20 @@ import {
   lotLocationKey,
   reservationHeldOn,
   roundQuantity,
+  type FacilityAccess,
   type ReservationReleaseReason,
 } from "@knotworking/core";
 import {
+  productionBatches,
   productionReservations,
+  stockLocations,
   stockMovements,
   type ChangeInput,
   type Executor,
   type Transaction,
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, lt, notInArray, or, sql } from "drizzle-orm";
+import { facilityPredicate } from "../middleware/facilities";
 import { num } from "./ports/stock";
 import { batchFacilities } from "./production-facilities";
 import { workspaceToday } from "./time-zone";
@@ -118,6 +122,60 @@ export async function reservedByLotLocation(
   for (const [key, quantity] of (await despatchAllocated(db, workspaceId, opts)).locations)
     result.set(key, roundQuantity((result.get(key) ?? 0) + quantity));
   return result;
+}
+
+/**
+ * `reservedByLot` and `reservedByLotLocation` as a caller restricted to some facilities may see
+ * them: holds at locations they can see, and lot-wide holds of batches they can see. Holds at other
+ * facilities never count here, so free stock worked out from these reveals nothing about them.
+ * All-facilities callers get the whole workspace's holds.
+ */
+export async function reservedVisible(
+  db: Executor,
+  workspaceId: string,
+  opts: ReservedOpts,
+  access: FacilityAccess,
+): Promise<{ byLot: Map<string, number>; byLotLocation: Map<string, number> }> {
+  const atLocations = await reservedByLotLocation(db, workspaceId, opts);
+  if (access.all) return { byLot: await reservedByLot(db, workspaceId, opts), byLotLocation: atLocations };
+  const locationOf = (key: string) => key.slice(key.indexOf(":") + 1);
+  const locationIds = [...new Set([...atLocations.keys()].map(locationOf))];
+  const visible = new Set(
+    locationIds.length
+      ? (
+          await db
+            .select({ id: stockLocations.id })
+            .from(stockLocations)
+            .where(
+              and(
+                eq(stockLocations.workspaceId, workspaceId),
+                inArray(stockLocations.id, locationIds),
+                facilityPredicate(access, stockLocations.facilityId),
+              ),
+            )
+        ).map((r) => r.id)
+      : [],
+  );
+  const byLotLocation = new Map([...atLocations].filter(([key]) => visible.has(locationOf(key))));
+  const byLot = new Map<string, number>();
+  const add = (lotId: string, quantity: number) =>
+    byLot.set(lotId, roundQuantity((byLot.get(lotId) ?? 0) + quantity));
+  for (const [key, quantity] of byLotLocation) add(key.slice(0, key.indexOf(":")), quantity);
+  const today = opts.today ?? (await workspaceToday(db, workspaceId));
+  const lotWide = await db
+    .select({ lotId: productionReservations.lotId, total: held })
+    .from(productionReservations)
+    .innerJoin(productionBatches, eq(productionBatches.id, productionReservations.batchId))
+    .where(
+      and(
+        heldWhere(workspaceId, opts, today),
+        isNull(productionReservations.locationId),
+        facilityPredicate(access, productionBatches.facilityId),
+      ),
+    )
+    .groupBy(productionReservations.lotId);
+  for (const r of lotWide) add(r.lotId, Math.max(num(r.total), 0));
+  return { byLot, byLotLocation };
 }
 
 /** Consumption of a lot by a batch fulfils that batch's active reservations of it, oldest first. */

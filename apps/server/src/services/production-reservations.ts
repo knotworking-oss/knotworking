@@ -24,6 +24,7 @@ import {
   productionReservations,
   recordChanges,
   stockLocations,
+  stockBalances,
   stockLots,
   stockMovements,
   type ChangeInput,
@@ -51,6 +52,7 @@ import {
   reservationChanges,
   reservedByLot,
   reservedByLotLocation,
+  reservedVisible,
   serializeReservation,
   type ReservationRow,
 } from "./reservations-core";
@@ -62,6 +64,26 @@ import { workspaceToday } from "./time-zone";
  * stock is on hand minus reserved. A reservation never blocks consumption: it is released when
  * the batch uses it up, completes or is cancelled, or by hand.
  */
+
+/** A lot's balances at locations the caller can write at, largest first. */
+async function writableBalances(tx: Executor, workspaceId: string, lotId: string, access: FacilityAccess) {
+  const rows = await tx
+    .select({ locationId: stockBalances.locationId, quantity: stockBalances.quantity })
+    .from(stockBalances)
+    .innerJoin(stockLocations, eq(stockLocations.id, stockBalances.locationId))
+    .where(
+      and(
+        eq(stockBalances.lotId, lotId),
+        eq(stockLocations.workspaceId, workspaceId),
+        isNull(stockLocations.deletedAt),
+        facilityPredicate(writableAccess(access), stockLocations.facilityId),
+      ),
+    );
+  return rows
+    .map((r) => ({ locationId: r.locationId, quantity: num(r.quantity) }))
+    .filter((r) => r.quantity > 0)
+    .sort((a, b) => b.quantity - a.quantity || a.locationId.localeCompare(b.locationId));
+}
 
 async function lotOnHand(tx: Executor, lotId: string) {
   const [row] = await tx
@@ -208,23 +230,57 @@ export async function reserveForBatch(
           );
         }
         const quantity = toBase(line.quantity, line.unit, item);
-        let free = freeQuantity(
-          await lotOnHand(tx, lot.id),
-          (await reservedByLot(tx, workspaceId, { lotIds: [lot.id], today: day })).get(lot.id) ?? 0,
-        );
-        if (location) {
-          // At a location the lot's balance there, less what is already reserved there, limits it too.
-          const bound = (await reservedByLotLocation(tx, workspaceId, { lotIds: [lot.id], today: day })).get(
-            lotLocationKey(lot.id, location.id),
+        const atLocation = await reservedByLotLocation(tx, workspaceId, { lotIds: [lot.id], today: day });
+        const freeAt = async (locationId: string) =>
+          freeQuantity(
+            await balanceAt(tx, lot.id, locationId),
+            atLocation.get(lotLocationKey(lot.id, locationId)) ?? 0,
           );
-          free = Math.min(free, freeQuantity(await balanceAt(tx, lot.id, location.id), bound ?? 0));
-        }
-        if (quantity > free) {
-          const amount = stockAmount(free, item);
+        // What the caller may hold: at the location named, or (restricted callers naming none) at
+        // the locations they can write at, each hold then tied to its location. All-facilities
+        // callers without a location hold the lot as a whole.
+        const spread =
+          !location && !access.all
+            ? await Promise.all(
+                (await writableBalances(tx, workspaceId, lot.id, access)).map(async (b) => ({
+                  locationId: b.locationId,
+                  free: await freeAt(b.locationId),
+                })),
+              )
+            : null;
+        const visibleFree = location
+          ? await freeAt(location.id)
+          : spread
+            ? roundQuantity(spread.reduce((t, b) => t + b.free, 0))
+            : Number.POSITIVE_INFINITY;
+        if (quantity > visibleFree) {
+          const amount = stockAmount(visibleFree, item);
           throw new ApiError(
             409,
             "insufficient_unreserved_stock",
             `Only ${amount.display} ${amount.displayUnit} of lot ${lot.lotCode}${location ? ` at ${location.name}` : ""} is not already reserved`,
+            { available: amount },
+          );
+        }
+        // The lot as a whole can't be over-reserved either. For a restricted caller that limit
+        // involves stock and holds they can't see, so its refusal names no quantity.
+        const lotFree = freeQuantity(
+          await lotOnHand(tx, lot.id),
+          (await reservedByLot(tx, workspaceId, { lotIds: [lot.id], today: day })).get(lot.id) ?? 0,
+        );
+        if (quantity > lotFree) {
+          if (!access.all) {
+            throw new ApiError(
+              409,
+              "insufficient_unreserved_stock",
+              `Not enough of lot ${lot.lotCode} is free to reserve`,
+            );
+          }
+          const amount = stockAmount(lotFree, item);
+          throw new ApiError(
+            409,
+            "insufficient_unreserved_stock",
+            `Only ${amount.display} ${amount.displayUnit} of lot ${lot.lotCode} is not already reserved`,
             { available: amount },
           );
         }
@@ -238,7 +294,18 @@ export async function reserveForBatch(
             { available: amount },
           );
         }
-        await hold(lot.id, item.id, quantity, line.note ?? null, location?.id ?? null, expiresOn);
+        if (spread) {
+          let left = quantity;
+          for (const b of spread) {
+            const take = roundQuantity(Math.min(left, b.free));
+            if (take <= 0) continue;
+            await hold(lot.id, item.id, take, line.note ?? null, b.locationId, expiresOn);
+            left = roundQuantity(left - take);
+            if (left <= 0) break;
+          }
+        } else {
+          await hold(lot.id, item.id, quantity, line.note ?? null, location?.id ?? null, expiresOn);
+        }
       } else {
         const m = material.get(line.itemId);
         if (!m) {
@@ -269,11 +336,13 @@ export async function reserveForBatch(
         const candidates = (
           await pickCandidates(tx, workspaceId, [line.itemId], writableAccess(access))
         ).filter((c) => !location || c.locationId === location.id);
-        const free = netOfReservations(
-          candidates,
-          await reservedByLot(tx, workspaceId, { itemIds: [line.itemId], today: day }),
-          await reservedByLotLocation(tx, workspaceId, { itemIds: [line.itemId], today: day }),
+        const reserved = await reservedVisible(
+          tx,
+          workspaceId,
+          { itemIds: [line.itemId], today: day },
+          writableAccess(access),
         );
+        const free = netOfReservations(candidates, reserved.byLot, reserved.byLotLocation);
         const result = pickFefo(free, wanted, day);
         const perLot = new Map<string, number>();
         for (const a of result.allocations) {
@@ -296,6 +365,36 @@ export async function reserveForBatch(
   });
 }
 
+/**
+ * A reservation the caller may change: write access at its batch's facility and, when `atLocation`
+ * and it is tied to a location, at that location's facility too (it holds stock there). Releasing
+ * only frees stock, so it needs the batch's facility alone.
+ */
+async function reservationForWrite(
+  tx: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess,
+  atLocation: boolean,
+) {
+  const [found] = await tx
+    .select({
+      r: productionReservations,
+      batchFacilityId: productionBatches.facilityId,
+      locationFacilityId: stockLocations.facilityId,
+    })
+    .from(productionReservations)
+    .innerJoin(productionBatches, eq(productionBatches.id, productionReservations.batchId))
+    .leftJoin(stockLocations, eq(stockLocations.id, productionReservations.locationId))
+    .where(and(eq(productionReservations.id, id), eq(productionReservations.workspaceId, workspaceId)));
+  if (!found) throw notFound("Reservation");
+  assertFacilityAccess(access, found.batchFacilityId, "write", "Reservation");
+  if (atLocation && found.locationFacilityId) {
+    assertFacilityAccess(access, found.locationFacilityId, "write", "Location");
+  }
+  return found.r;
+}
+
 /** Releases one reservation by hand: the stock is free again. */
 export async function releaseReservation(
   db: Database,
@@ -303,14 +402,11 @@ export async function releaseReservation(
   actorId: string,
   id: string,
   input: ProductionReleaseInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const [row] = await tx
-      .select()
-      .from(productionReservations)
-      .where(and(eq(productionReservations.id, id), eq(productionReservations.workspaceId, workspaceId)));
-    if (!row) throw notFound("Reservation");
+    const row = await reservationForWrite(tx, workspaceId, id, access, false);
     if (row.status !== "active") {
       throw new ApiError(409, "reservation_released", "This reservation has already been released");
     }
@@ -344,14 +440,11 @@ export async function updateReservation(
   actorId: string,
   id: string,
   input: ProductionReservationUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const [row] = await tx
-      .select()
-      .from(productionReservations)
-      .where(and(eq(productionReservations.id, id), eq(productionReservations.workspaceId, workspaceId)));
-    if (!row) throw notFound("Reservation");
+    const row = await reservationForWrite(tx, workspaceId, id, access, true);
     if (row.status !== "active") {
       throw new ApiError(409, "reservation_released", "This reservation has already been released");
     }
@@ -435,7 +528,8 @@ export async function getAvailability(
   const day = await workspaceToday(db, workspaceId);
   // Stock at the caller's facilities only.
   const candidates = await pickCandidates(db, workspaceId, itemIds, access);
-  const reserved = await reservedByLot(db, workspaceId, { itemIds });
+  // Holds at facilities the caller can't see stay out, as their stock does.
+  const { byLot: reserved } = await reservedVisible(db, workspaceId, { itemIds }, access);
   const reservedLeft = new Map(reserved);
   const perItem = new Map<string, { usable: number; free: number; reservedUsable: number }>();
   // Per lot: usable on hand less its reservation (spread over its locations).
@@ -513,7 +607,12 @@ export async function scanLotForBatch(
     lots.map((l) => l.item.id),
     access,
   );
-  const reserved = await reservedByLot(db, workspaceId, { lotIds: lots.map((l) => l.lot.id) });
+  const { byLot: reserved } = await reservedVisible(
+    db,
+    workspaceId,
+    { lotIds: lots.map((l) => l.lot.id) },
+    access,
+  );
   return {
     code: wanted,
     matches: lots.map(({ lot, item }) => {

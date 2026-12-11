@@ -76,8 +76,21 @@ export async function recordChanges(
  * transaction. Writers that check-then-write a per-workspace invariant can take it first, so
  * concurrent writers queue instead of racing; `recordChanges` re-entering it is harmless.
  */
+type WorkspaceLockHook = (tx: Transaction, workspaceId: string) => Promise<void>;
+let workspaceLockHook: WorkspaceLockHook | null = null;
+
+/**
+ * Runs after every `lockWorkspaceLog` (so also in `recordChanges`), inside the write's transaction
+ * and holding the lock. The server re-checks a request's facility access here: a record checked
+ * before the transaction may have moved to another facility before the lock was taken.
+ */
+export function setWorkspaceLockHook(hook: WorkspaceLockHook | null) {
+  workspaceLockHook = hook;
+}
+
 export async function lockWorkspaceLog(tx: Transaction, workspaceId: string) {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${workspaceId}, 0))`);
+  if (workspaceLockHook) await workspaceLockHook(tx, workspaceId);
 }
 
 export async function getChangesAfter(

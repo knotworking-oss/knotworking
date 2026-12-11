@@ -54,6 +54,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, desc, eq, gte, inArray, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
 import { batchConversion, loadGraph } from "./costing";
 import { absorptionRateEntries } from "./costing-settings";
 import { itemSummary, num } from "./ports/stock";
@@ -222,6 +223,7 @@ async function liveReport(
     outputItemId?: string | undefined;
     recipeId?: string | undefined;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   // Completion dates are local dates in the workspace's time zone: compare instants with the
   // bounds of the local days.
@@ -232,6 +234,7 @@ async function liveReport(
     eq(productionBatches.status, "completed"),
     gte(productionBatches.completedAt, startOfDayInZone(query.from, timeZone)),
     lt(productionBatches.completedAt, endOfDayInZone(query.to, timeZone)),
+    facilityPredicate(access, productionBatches.facilityId),
   ];
   if (query.outputItemId) where.push(eq(productionBatches.outputItemId, query.outputItemId));
   if (query.recipeId) where.push(eq(productionBatches.recipeId, query.recipeId));
@@ -318,6 +321,8 @@ async function liveReport(
     query.from,
     query.to,
     timeZone,
+    undefined,
+    access,
   );
   const movedItems = await unitsFor(
     db,
@@ -373,8 +378,9 @@ export async function getCostingReportWithBatches(
     outputItemId?: string | undefined;
     recipeId?: string | undefined;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const live = await liveReport(db, workspaceId, query);
+  const live = await liveReport(db, workspaceId, query, access);
   const frozen = await frozenPeriods(
     db,
     workspaceId,
@@ -382,8 +388,9 @@ export async function getCostingReportWithBatches(
     live.report.periods.map((p) => p.periodStart),
   );
   const merged = applyFrozenPeriods(live.report, live.reportRows, frozen);
-  // A frozen period is for the whole workspace: a product filter shows live figures instead.
-  const filtered = Boolean(query.outputItemId || query.recipeId);
+  // A frozen period is for the whole workspace: a product filter, or a caller restricted to some
+  // facilities, gets live figures (for their facilities) instead.
+  const filtered = Boolean(query.outputItemId || query.recipeId || !access.all);
   const used = filtered ? applyFrozenPeriods(live.report, live.reportRows, new Map()) : merged;
   const periods = used.periods.map((p) => {
     const snapshot = frozen.get(p.periodStart)?.snapshot;
@@ -420,8 +427,9 @@ export async function getCostingReport(
     from: string;
     to: string;
   },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  return (await getCostingReportWithBatches(db, workspaceId, query)).report;
+  return (await getCostingReportWithBatches(db, workspaceId, query, access)).report;
 }
 
 // ─── Closing a period ────────────────────────────────────────────────────────

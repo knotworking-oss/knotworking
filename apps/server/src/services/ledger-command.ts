@@ -27,6 +27,7 @@ export async function executeLedgerCommand<T>(
   payload: unknown,
   execute: (tx: Transaction) => Promise<T>,
   authorize?: (tx: Transaction) => Promise<void>,
+  authorizeReplay?: (tx: Transaction, result: T) => Promise<T>,
 ): Promise<T> {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -50,7 +51,8 @@ export async function executeLedgerCommand<T>(
           "command_conflict",
           "This command ID was already used for a different request",
         );
-      return previous.result as T;
+      const result = previous.result as T;
+      return authorizeReplay ? authorizeReplay(tx, result) : result;
     }
     const result = await execute(tx);
     await tx.insert(ledgerCommands).values({

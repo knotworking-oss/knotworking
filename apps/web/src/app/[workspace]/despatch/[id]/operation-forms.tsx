@@ -42,7 +42,8 @@ export function OperationForms({
   const activeFacilityIds = new Set(facilities.filter((f) => f.status === "active").map((f) => f.id));
   const returnLocations = locations.filter(
     (l) =>
-      !l.facilityId || (activeFacilityIds.has(l.facilityId) && canInFacility("stock", "write", l.facilityId)),
+      !l.facilityId ||
+      (activeFacilityIds.has(l.facilityId) && canInFacility("despatch", "manage", l.facilityId)),
   );
   const router = useRouter();
   const [action, setAction] = useState(

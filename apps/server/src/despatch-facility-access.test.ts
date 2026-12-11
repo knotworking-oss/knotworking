@@ -655,8 +655,7 @@ describe("despatch facility access", () => {
       ).status,
     ).toBe(404);
 
-    // Customer invoicing: drafting from B's despatch returns 404; drafting from a sales order with
-    // despatch active requires all_facilities (403).
+    // Customer invoicing can bill deliveries at visible facilities only.
     expect(
       (
         await req(member, "POST", "/invoicing", {
@@ -668,15 +667,12 @@ describe("despatch facility access", () => {
         })
       ).status,
     ).toBe(404);
-    const salesInv = await req(member, "POST", "/invoicing", {
-      commandId: newId(),
-      kind: "sales",
-      sourceId: order.id,
-      date: DAY,
-      dueDate: DAY,
-    });
-    expect(salesInv.status).toBe(403);
-    expect((await salesInv.json()).error.code).toBe("facility_scope_required");
+    const salesInput = { commandId: newId(), kind: "sales", sourceId: order.id, date: DAY, dueDate: DAY };
+    const salesInv = await okJson(req(member, "POST", "/invoicing", salesInput), 201);
+    expect(salesInv.lines.map((l: { sourceLineId: string }) => l.sourceLineId)).toEqual([confA.lines[0].id]);
+    await setScope("selected", [{ facilityId: facB }]);
+    expect((await req(member, "POST", "/invoicing", salesInput)).status).toBe(404);
+    await setScope("selected", [{ facilityId: facA }]);
 
     // Invoicing replay after losing access to A's despatch returns 404 (not cached draft).
     const dAStandalone = await okJson(

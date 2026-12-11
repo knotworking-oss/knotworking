@@ -27,7 +27,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
-import { assertDespatchFacility } from "./despatch-facility";
+import { assertDespatchFacility, despatchFacilityPredicate } from "./despatch-facility";
 
 export const invoiceConflict = (message: string) => new ApiError(409, "invoice_conflict", message);
 type Claim = Pick<typeof claims.$inferInsert, "kind" | "sourceId" | "orderLineId" | "quantity">;
@@ -249,7 +249,12 @@ function shipmentPrice(quantity: number, order: typeof salesOrderLines.$inferSel
   return digits ? `${value.slice(0, -digits)}.${value.slice(-digits)}` : value;
 }
 
-async function shipments(db: Executor, ws: string, filter: { despatchId: string } | { orderId: string }) {
+async function shipments(
+  db: Executor,
+  ws: string,
+  filter: { despatchId: string } | { orderId: string },
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const byOrder = "orderId" in filter;
   return db
     .select({
@@ -277,6 +282,7 @@ async function shipments(db: Executor, ws: string, filter: { despatchId: string 
       and(
         eq(despatchLines.workspaceId, ws),
         eq(despatches.status, "confirmed"),
+        despatchFacilityPredicate(access),
         byOrder ? eq(salesFulfilments.orderId, filter.orderId) : eq(despatches.id, filter.despatchId),
       ),
     )
@@ -367,12 +373,6 @@ export async function salesInvoiceSource(
   useDespatch: boolean,
   access: FacilityAccess = ALL_FACILITIES,
 ): Promise<Source> {
-  if (useDespatch && !access.all)
-    throw new ApiError(
-      403,
-      "facility_scope_required",
-      "Billing a sales order's deliveries requires access to every facility in the workspace",
-    );
   const [order] = await db
     .select()
     .from(salesOrders)
@@ -387,7 +387,7 @@ export async function salesInvoiceSource(
     reference: order.reference,
   };
   const delivered = useDespatch
-    ? await billableShipments(db, ws, await shipments(db, ws, { orderId: id }), order.currency)
+    ? await billableShipments(db, ws, await shipments(db, ws, { orderId: id }, access), order.currency)
     : { lines: [], claims: [] };
   // A cancelled order can still bill a real delivery. Direct billing requires confirmation.
   if (order.status !== "confirmed") return { ...identity, ...delivered };

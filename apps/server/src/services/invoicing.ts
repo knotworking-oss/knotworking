@@ -477,13 +477,6 @@ export async function draftCustomerDocument(
     async (tx) => {
       if (access.all) return;
       if (input.kind === "credit") await findCustomerDocument(tx, ws, input.sourceId, access);
-      if (input.kind === "sales" && useDespatch) {
-        throw new ApiError(
-          403,
-          "facility_scope_required",
-          "Billing a sales order's deliveries requires access to every facility in the workspace",
-        );
-      }
       if (input.kind === "despatch") {
         const [despatch] = await tx
           .select({ facilityId: despatches.facilityId, facilityDefaulted: despatches.facilityDefaulted })
@@ -493,6 +486,12 @@ export async function draftCustomerDocument(
         assertDespatchFacility(access, despatch, "read", "Dispatch");
       }
     },
+    access.all
+      ? undefined
+      : async (tx, result) => {
+          const document = await findCustomerDocument(tx, ws, result.id, access);
+          return { ...result, warnings: await warningsFor(tx, document, access) };
+        },
   );
 }
 

@@ -578,7 +578,7 @@ export async function receiveDespatchReturn(
         expiryType: original.expiryType,
         foodItems,
         status: "quarantine",
-        statusNote: "Customer return awaiting QA disposition",
+        statusNote: `Customer return from ${row.reference}; awaiting QA disposition`,
         notes: input.condition,
         now,
       });

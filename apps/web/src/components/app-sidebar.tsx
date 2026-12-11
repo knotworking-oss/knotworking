@@ -81,7 +81,7 @@ export function AppSidebar({
   const { setOpenMobile } = useSidebar();
   const { setOpen } = useCommandMenu();
   const newTask = useNewTask();
-  const { canEdit, can, modules, viewer, idx } = useWorkspace();
+  const { canEdit, can, modules, viewer, idx, facilityAccess } = useWorkspace();
   const { filter: facilityFilter } = useFacilityFilter();
   const assistant = useOptionalAssistant();
   const slug = workspace.slug;
@@ -90,8 +90,13 @@ export function AppSidebar({
   useEffect(() => setOpenMobile(false), [pathname, setOpenMobile]);
 
   const access = useMemo<NavAccess>(
-    () => ({ can, canEdit, isActive: (id) => modules.some((m) => m.id === id) }),
-    [can, canEdit, modules],
+    () => ({
+      can,
+      canEdit,
+      allFacilities: facilityAccess.all,
+      isActive: (id) => modules.some((m) => m.id === id),
+    }),
+    [can, canEdit, modules, facilityAccess.all],
   );
   const areas = useMemo(() => visibleAreas(access), [access]);
 

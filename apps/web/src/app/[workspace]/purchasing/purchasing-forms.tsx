@@ -33,6 +33,7 @@ export interface SupplierOption {
 export interface LocationOption {
   id: string;
   name: string;
+  facilityId: string;
 }
 
 export interface OrderOptions {

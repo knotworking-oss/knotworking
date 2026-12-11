@@ -1,4 +1,6 @@
 import {
+  ALL_FACILITIES,
+  canSeeFacility,
   creditExcess,
   creditLineValue,
   creditNoteTotals,
@@ -6,6 +8,7 @@ import {
   purchaseCreditNoteStatusLabels,
   purchaseInvoiceTotals,
   roundQuantity,
+  type FacilityAccess,
   type PurchaseCreditLineInput,
   type PurchaseCreditNoteCreateInput,
   type PurchaseCreditNoteListQuery,
@@ -31,6 +34,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, inArray, isNull, lte, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, isPrimaryKeyViolation, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { itemSummary } from "./ports/stock";
 
 /**
@@ -59,16 +63,18 @@ const strip = <T extends { workspaceId: string; deletedAt: Date | null }>(row: T
   return rest;
 };
 
-const noteChange = (row: NoteRow): ChangeInput => ({
+const noteChange = (row: NoteRow, facilityId: string): ChangeInput => ({
   entity: "purchase_credit_note",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
-const noteLineChange = (row: NoteLineRow): ChangeInput => ({
+const noteLineChange = (row: NoteLineRow, facilityId: string): ChangeInput => ({
   entity: "purchase_credit_note_line",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
 
@@ -218,6 +224,7 @@ async function loadNotes(db: Executor, notes: NoteRow[]) {
       lines: lineViews,
       summary: {
         ...strip(note),
+        facilityId: invoice.facilityId,
         invoice: {
           id: invoice.id,
           invoiceNumber: invoice.invoiceNumber,
@@ -236,15 +243,32 @@ async function loadNotes(db: Executor, notes: NoteRow[]) {
   });
 }
 
-export async function getCreditNote(db: Executor, workspaceId: string, id: string) {
+export async function getCreditNote(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const note = await findNote(db, workspaceId, id);
+  const invoice = await findInvoice(db, workspaceId, note.invoiceId);
+  assertFacilityAccess(access, invoice.facilityId, "read", "Credit note");
   const [loaded] = await loadNotes(db, [note]);
   return { ...loaded!.summary, lines: loaded!.lines };
 }
 
-export async function listCreditNotes(db: Executor, workspaceId: string, query: PurchaseCreditNoteListQuery) {
+export async function listCreditNotes(
+  db: Executor,
+  workspaceId: string,
+  query: PurchaseCreditNoteListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const effective = narrowFacilityAccess(access, query.facilityIds);
   const cn = purchaseCreditNotes;
-  const where: (SQL | undefined)[] = [eq(cn.workspaceId, workspaceId), isNull(cn.deletedAt)];
+  const where: (SQL | undefined)[] = [
+    eq(cn.workspaceId, workspaceId),
+    isNull(cn.deletedAt),
+    facilityPredicate(effective, purchaseInvoices.facilityId),
+  ];
   if (query.status === "current") where.push(inArray(cn.status, ["draft", "approved"]));
   else if (query.status !== "all") where.push(eq(cn.status, query.status));
   if (query.supplierId) where.push(eq(cn.supplierId, query.supplierId));
@@ -478,11 +502,13 @@ async function assertNumberFree(
   workspaceId: string,
   supplierId: string,
   number: string,
+  access: FacilityAccess,
   exceptId?: string,
 ) {
   const [taken] = await tx
-    .select({ id: purchaseCreditNotes.id })
+    .select({ id: purchaseCreditNotes.id, facilityId: purchaseInvoices.facilityId })
     .from(purchaseCreditNotes)
+    .innerJoin(purchaseInvoices, eq(purchaseInvoices.id, purchaseCreditNotes.invoiceId))
     .where(
       and(
         eq(purchaseCreditNotes.workspaceId, workspaceId),
@@ -499,7 +525,7 @@ async function assertNumberFree(
       409,
       "duplicate_credit_note_number",
       `This supplier already has a credit note numbered ${number}`,
-      { creditNoteId: taken.id },
+      canSeeFacility(access, taken.facilityId) ? { creditNoteId: taken.id } : undefined,
     );
   }
 }
@@ -524,13 +550,15 @@ export async function createCreditNote(
   workspaceId: string,
   actorId: string,
   input: PurchaseCreditNoteCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   try {
     return await db.transaction(async (tx) => {
       await lockWorkspaceLog(tx, workspaceId);
       const invoice = await findInvoice(tx, workspaceId, input.invoiceId);
+      assertFacilityAccess(access, invoice.facilityId, "write", "Invoice");
       assertCreditable(invoice);
-      await assertNumberFree(tx, workspaceId, invoice.supplierId, input.creditNoteNumber);
+      await assertNumberFree(tx, workspaceId, invoice.supplierId, input.creditNoteNumber, access);
       const values = await lineValues(tx, invoice, input.lines);
       await assertWithinInvoice(tx, workspaceId, invoice, null, values, input.vat);
       const [note] = await tx
@@ -548,8 +576,11 @@ export async function createCreditNote(
         })
         .returning();
       const lines = await insertLines(tx, workspaceId, note!.id, values);
-      await recordChanges(tx, workspaceId, actorId, [noteChange(note!), ...lines.map(noteLineChange)]);
-      return getCreditNote(tx, workspaceId, note!.id);
+      await recordChanges(tx, workspaceId, actorId, [
+        noteChange(note!, invoice.facilityId),
+        ...lines.map((l) => noteLineChange(l, invoice.facilityId)),
+      ]);
+      return getCreditNote(tx, workspaceId, note!.id, access);
     });
   } catch (err) {
     if (input.id && isPrimaryKeyViolation(err)) {
@@ -566,19 +597,21 @@ export async function updateCreditNote(
   actorId: string,
   id: string,
   patch: PurchaseCreditNoteUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
+    const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
+    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "draft") throw immutable(current);
     const { lines: lineInput, ...header } = patch;
     if (
       header.creditNoteNumber !== undefined &&
       header.creditNoteNumber.toLowerCase() !== current.creditNoteNumber.toLowerCase()
     ) {
-      await assertNumberFree(tx, workspaceId, current.supplierId, header.creditNoteNumber, id);
+      await assertNumberFree(tx, workspaceId, current.supplierId, header.creditNoteNumber, access, id);
     }
-    const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
     const changes: ChangeInput[] = [];
     if (lineInput) {
       assertCreditable(invoice);
@@ -596,26 +629,41 @@ export async function updateCreditNote(
             ),
           );
         for (const l of existing)
-          changes.push({ entity: "purchase_credit_note_line", entityId: l.id, action: "delete" });
+          changes.push({
+            entity: "purchase_credit_note_line",
+            entityId: l.id,
+            action: "delete",
+            facilityId: invoice.facilityId,
+          });
       }
-      changes.push(...(await insertLines(tx, workspaceId, id, values)).map(noteLineChange));
+      changes.push(
+        ...(await insertLines(tx, workspaceId, id, values)).map((l) => noteLineChange(l, invoice.facilityId)),
+      );
     }
     const [row] = await tx
       .update(purchaseCreditNotes)
       .set({ ...header, updatedAt: new Date() })
       .where(eq(purchaseCreditNotes.id, id))
       .returning();
-    changes.unshift(noteChange(row!));
+    changes.unshift(noteChange(row!, invoice.facilityId));
     await recordChanges(tx, workspaceId, actorId, changes);
-    return getCreditNote(tx, workspaceId, id);
+    return getCreditNote(tx, workspaceId, id, access);
   });
 }
 
 /** Deletes a draft (soft). An approved credit note is voided instead. */
-export async function deleteCreditNote(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function deleteCreditNote(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
+    const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
+    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "draft") throw immutable(current);
     const now = new Date();
     const lines = await tx
@@ -625,11 +673,12 @@ export async function deleteCreditNote(db: Database, workspaceId: string, actorI
       .returning({ id: purchaseCreditNoteLines.id });
     await tx.update(purchaseCreditNotes).set({ deletedAt: now }).where(eq(purchaseCreditNotes.id, id));
     await recordChanges(tx, workspaceId, actorId, [
-      { entity: "purchase_credit_note", entityId: id, action: "delete" },
+      { entity: "purchase_credit_note", entityId: id, action: "delete", facilityId: invoice.facilityId },
       ...lines.map((l): ChangeInput => ({
         entity: "purchase_credit_note_line",
         entityId: l.id,
         action: "delete",
+        facilityId: invoice.facilityId,
       })),
     ]);
   });
@@ -642,10 +691,18 @@ export async function deleteCreditNote(db: Database, workspaceId: string, actorI
  * invoice still the one in force, and the credit still within what the invoice billed (other
  * credit notes may have been approved since it was entered). Immutable afterwards.
  */
-export async function approveCreditNote(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function approveCreditNote(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
+    const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
+    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "draft") {
       throw new ApiError(
         409,
@@ -655,7 +712,6 @@ export async function approveCreditNote(db: Database, workspaceId: string, actor
     }
     const lines = await liveNoteLines(tx, [id]);
     if (!lines.length) throw badRequest("A credit note needs at least one line to be approved");
-    const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
     assertCreditable(invoice);
     await assertWithinInvoice(tx, workspaceId, invoice, id, lines, current.vat);
     const now = new Date();
@@ -664,8 +720,8 @@ export async function approveCreditNote(db: Database, workspaceId: string, actor
       .set({ status: "approved", approvedAt: now, approvedBy: actorId, updatedAt: now })
       .where(eq(purchaseCreditNotes.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [noteChange(row!)]);
-    return getCreditNote(tx, workspaceId, id);
+    await recordChanges(tx, workspaceId, actorId, [noteChange(row!, invoice.facilityId)]);
+    return getCreditNote(tx, workspaceId, id, access);
   });
 }
 
@@ -679,10 +735,13 @@ export async function voidCreditNote(
   actorId: string,
   id: string,
   input: PurchaseCreditNoteVoidInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findNote(tx, workspaceId, id);
+    const invoice = await findInvoice(tx, workspaceId, current.invoiceId);
+    assertFacilityAccess(access, invoice.facilityId, "write", "Credit note");
     if (current.status !== "approved") {
       throw new ApiError(
         409,
@@ -698,8 +757,8 @@ export async function voidCreditNote(
       .set({ status: "voided", voidedAt: now, voidedBy: actorId, voidReason: input.reason, updatedAt: now })
       .where(eq(purchaseCreditNotes.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [noteChange(row!)]);
-    return getCreditNote(tx, workspaceId, id);
+    await recordChanges(tx, workspaceId, actorId, [noteChange(row!, invoice.facilityId)]);
+    return getCreditNote(tx, workspaceId, id, access);
   });
 }
 

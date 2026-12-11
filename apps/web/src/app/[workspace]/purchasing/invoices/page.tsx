@@ -1,7 +1,14 @@
+import { parseFacilityParam } from "@knotworking/core";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
 import { PurchasingNav } from "@/components/purchasing-nav";
-import { canReadModule, getInvoiceTolerances, getPurchaseInvoices, getSuppliers } from "@/lib/api";
+import {
+  canReadModule,
+  getFacilities,
+  getInvoiceTolerances,
+  getPurchaseInvoices,
+  getSuppliers,
+} from "@/lib/api";
 import { InvoicesBoard, type InvoiceFilter } from "./invoices-board";
 
 export const metadata: Metadata = { title: "Supplier invoices" };
@@ -13,12 +20,26 @@ export default async function PurchaseInvoicesPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ status?: string; q?: string; supplier?: string; order?: string; offset?: string }>;
+  searchParams: Promise<{
+    status?: string;
+    q?: string;
+    supplier?: string;
+    order?: string;
+    facility?: string;
+    offset?: string;
+  }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
   const status = FILTERS.find((f) => f === search.status) ?? "current";
   const q = search.q?.trim() || undefined;
-  const suppliers = (await canReadModule(slug, "items"))
+  const [register, canItems] = await Promise.all([getFacilities(slug), canReadModule(slug, "items")]);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const suppliers = canItems
     ? (await getSuppliers(slug)).suppliers.map((s) => ({
         id: s.id,
         name: s.name,
@@ -35,6 +56,7 @@ export default async function PurchaseInvoicesPage({
       ...(q ? { q } : {}),
       ...(supplierId ? { supplierId } : {}),
       ...(orderId ? { purchaseOrderId: orderId } : {}),
+      ...(facilityIds ? { facilityIds } : {}),
       ...(offset ? { offset: String(offset) } : {}),
     }),
     getInvoiceTolerances(slug),
@@ -53,6 +75,7 @@ export default async function PurchaseInvoicesPage({
             q={q ?? ""}
             supplierId={supplierId ?? null}
             orderId={orderId ?? null}
+            facility={search.facility}
             page={page}
             suppliers={suppliers}
             tolerances={tolerances}

@@ -34,6 +34,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { toast } from "sonner";
+import { FacilityPicker } from "@/components/facilities";
 import { SupplierApprovalBadge } from "@/components/item-badges";
 import { formatPrice } from "@/components/purchasing-badges";
 import { stackedTable } from "@/components/stacked-table";
@@ -127,15 +128,30 @@ function SuggestionsForm({
   onCreated: (orders: PurchaseOrderRow[]) => void;
 }) {
   const router = useRouter();
-  const { can } = useWorkspace();
-  const canWrite = can("purchasing", "write");
+  const { canInFacility, defaultFacilityId, facilities, facilityNoun } = useWorkspace();
+  const writableFacilities = facilities.filter(
+    (f) => f.status === "active" && canInFacility("purchasing", "write", f.id),
+  );
+  const writableFacilityIds = new Set(writableFacilities.map((f) => f.id));
+  const canWrite = writableFacilities.length > 0;
+  const initialFacility =
+    defaultFacilityId && writableFacilityIds.has(defaultFacilityId)
+      ? defaultFacilityId
+      : writableFacilities.length === 1
+        ? writableFacilities[0]!.id
+        : null;
+  const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
+  const eligibleLocations = options.locations.filter(
+    (l) => writableFacilityIds.has(l.facilityId) && (!facilityId || l.facilityId === facilityId),
+  );
   const [rows, setRows] = useState<Record<string, RowState>>(() =>
     Object.fromEntries(data.groups.flatMap((g) => g.suggestions.map((s) => [s.item.id, initialRow(s)]))),
   );
   const [locationId, setLocationId] = useState(
-    options.locations.length === 1 ? options.locations[0]!.id : NONE,
+    eligibleLocations.length === 1 ? eligibleLocations[0]!.id : NONE,
   );
   const [pending, setPending] = useState(false);
+  const needsFacility = writableFacilities.length > 1 && !facilityId && locationId === NONE;
   const update = (itemId: string, patch: Partial<RowState>) =>
     setRows((all) => ({ ...all, [itemId]: { ...all[itemId]!, ...patch } }));
 
@@ -158,7 +174,7 @@ function SuggestionsForm({
       return {
         supplierId,
         expectedOn,
-        ...(locationId !== NONE ? { deliveryLocationId: locationId } : {}),
+        ...(locationId !== NONE ? { deliveryLocationId: locationId } : facilityId ? { facilityId } : {}),
         lines: suggestions.map((s) => {
           const r = rows[s.item.id]!;
           return {
@@ -214,15 +230,34 @@ function SuggestionsForm({
                 ? `Choose a supplier for ${unassigned.map((s) => s.item.name).join(", ")}.`
                 : `${included.length} line${included.length === 1 ? "" : "s"} → ${supplierCount} draft order${supplierCount === 1 ? "" : "s"}`}
           </span>
-          {options.locations.length > 0 && (
-            <Select value={locationId} onValueChange={setLocationId}>
+          <FacilityPicker
+            id="sug-facility"
+            facilities={writableFacilities}
+            value={facilityId}
+            noun={facilityNoun}
+            className="w-48"
+            onChange={(next) => {
+              setFacilityId(next);
+              const current = options.locations.find((l) => l.id === locationId);
+              if (current && next && current.facilityId !== next) setLocationId(NONE);
+            }}
+          />
+          {eligibleLocations.length > 0 && (
+            <Select
+              value={locationId}
+              onValueChange={(next) => {
+                setLocationId(next);
+                const loc = options.locations.find((l) => l.id === next);
+                if (loc) setFacilityId(loc.facilityId);
+              }}
+            >
               <SelectTrigger aria-label="Deliver to" className="w-48">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
                 <SelectGroup>
                   <SelectItem value={NONE}>Deliver to: not set</SelectItem>
-                  {options.locations.map((l) => (
+                  {eligibleLocations.map((l) => (
                     <SelectItem key={l.id} value={l.id}>
                       Deliver to {l.name}
                     </SelectItem>
@@ -232,7 +267,9 @@ function SuggestionsForm({
             </Select>
           )}
           <Button
-            disabled={pending || included.length === 0 || unassigned.length > 0 || badQuantity}
+            disabled={
+              pending || included.length === 0 || unassigned.length > 0 || badQuantity || needsFacility
+            }
             onClick={() => void create()}
           >
             {pending ? <Spinner data-icon="inline-start" /> : <FilePlus2 data-icon="inline-start" />}

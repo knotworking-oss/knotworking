@@ -39,7 +39,7 @@ export async function loadOrderOptions(slug: string): Promise<OrderOptions> {
       code: s.code,
       approvalStatus: s.approvalStatus,
     })),
-    locations: locations.map((l) => ({ id: l.id, name: l.name })),
+    locations: locations.map((l) => ({ id: l.id, name: l.name, facilityId: l.facilityId })),
     stock: canStock,
   };
 }

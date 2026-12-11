@@ -146,6 +146,7 @@ export const accountingRoutes = new Hono<WorkspaceEnv>()
           c.var.workspace.id,
           c.req.valid("param").id,
           c.req.valid("query"),
+          c.var.facilities,
         ),
       );
     },
@@ -156,7 +157,9 @@ export const accountingRoutes = new Hono<WorkspaceEnv>()
     async (c) => {
       assertModule(c, "purchasing", "read");
       const { id: connectionId, invoiceId } = c.req.valid("param");
-      return c.json(await getPreparableInvoice(c.var.db, c.var.workspace.id, connectionId, invoiceId));
+      return c.json(
+        await getPreparableInvoice(c.var.db, c.var.workspace.id, connectionId, invoiceId, c.var.facilities),
+      );
     },
   )
   .post(
@@ -174,6 +177,7 @@ export const accountingRoutes = new Hono<WorkspaceEnv>()
           connectionId,
           invoiceId,
           c.req.valid("json"),
+          c.var.facilities,
         ),
         201,
       );

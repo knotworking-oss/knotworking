@@ -140,7 +140,15 @@ export async function convertMaterialProposals(
         });
         if (!parsed.success)
           throw badRequest("A proposed purchase exceeds the order quantity or line limits");
-        const draft = await createDraftOrder(tx, workspaceId, actorId, parsed.data, plan.today);
+        const draft = await createDraftOrder(
+          tx,
+          workspaceId,
+          actorId,
+          parsed.data,
+          plan.today,
+          undefined,
+          access,
+        );
         notified.push(...draft.notified);
         for (const [index, entry] of group.entries()) {
           const line = draft.order.lines.find((line) => line.lineNo === index + 1)!;

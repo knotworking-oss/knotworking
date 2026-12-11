@@ -41,7 +41,7 @@ describe("module route table", () => {
     expect(moduleOfRoute("/facilities")).toBe("platform");
     expect(moduleOfRoute("/facilities/:id")).toBe("platform");
     expect(moduleOfRoute("/members/:userId/facility-access")).toBe("platform");
-    // Stock and Production scope their records (docs/plans/multi-site.md, Phase 2).
+    // Stock, Production and Purchasing scope their records (docs/plans/multi-site.md, Phase 2).
     expect(facilityScopedEntities()).toEqual([
       { module: "stock", entity: "stock_location", cls: "required" },
       { module: "stock", entity: "stock_movement", cls: "derived:stock_location" },
@@ -60,6 +60,14 @@ describe("module route table", () => {
       { module: "production", entity: "production_packing_check", cls: "derived:production_packing_run" },
       { module: "production", entity: "production_device", cls: "optional" },
       { module: "production", entity: "production_device_reading", cls: "derived:production_device" },
+      { module: "purchasing", entity: "purchase_order", cls: "required" },
+      { module: "purchasing", entity: "purchase_order_line", cls: "derived:purchase_order" },
+      { module: "purchasing", entity: "purchase_receipt", cls: "derived:purchase_order" },
+      { module: "purchasing", entity: "purchase_order_email", cls: "derived:purchase_order" },
+      { module: "purchasing", entity: "purchase_invoice", cls: "required" },
+      { module: "purchasing", entity: "purchase_invoice_line", cls: "derived:purchase_invoice" },
+      { module: "purchasing", entity: "purchase_credit_note", cls: "derived:purchase_invoice" },
+      { module: "purchasing", entity: "purchase_credit_note_line", cls: "derived:purchase_credit_note" },
     ]);
     expect(facilityScopeOf("facility")).toBe("required");
   });

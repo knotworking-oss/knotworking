@@ -86,7 +86,11 @@ type Row = Record<string, unknown>;
 
 const targets: Record<
   Exclude<AttachmentTargetType, "expense_line">,
-  { table: TargetTable; locked: (row: Row) => boolean }
+  {
+    table: TargetTable;
+    locked: (row: Row) => boolean;
+    facility?: AttachmentTarget["facility"];
+  }
 > = {
   risk_register_risk: { table: riskRegisterRisks, locked: (r) => r.status === "closed" },
   // Reference files for a room, vehicle or piece of equipment: never final.
@@ -114,9 +118,38 @@ const targets: Record<
   purchase_order: {
     table: purchaseOrders,
     locked: (r) => r.status === "closed" || r.status === "cancelled",
+    facility: async (db, workspaceId, id) => {
+      const [row] = await db
+        .select({ facilityId: purchaseOrders.facilityId })
+        .from(purchaseOrders)
+        .where(
+          and(
+            eq(purchaseOrders.id, id),
+            eq(purchaseOrders.workspaceId, workspaceId),
+            isNull(purchaseOrders.deletedAt),
+          ),
+        );
+      return row?.facilityId ?? null;
+    },
   },
   // Approved invoices are immutable (a correction is a new version), and so is their evidence.
-  purchase_invoice: { table: purchaseInvoices, locked: (r) => r.status !== "draft" },
+  purchase_invoice: {
+    table: purchaseInvoices,
+    locked: (r) => r.status !== "draft",
+    facility: async (db, workspaceId, id) => {
+      const [row] = await db
+        .select({ facilityId: purchaseInvoices.facilityId })
+        .from(purchaseInvoices)
+        .where(
+          and(
+            eq(purchaseInvoices.id, id),
+            eq(purchaseInvoices.workspaceId, workspaceId),
+            isNull(purchaseInvoices.deletedAt),
+          ),
+        );
+      return row?.facilityId ?? null;
+    },
+  },
   // An audit is final once completed or cancelled; its working papers can be added to until then.
   quality_audit: { table: qualityAudits, locked: (r) => r.status !== "planned" },
   // A recall test is recorded complete and never edited (a mistake is voided), so its evidence
@@ -125,9 +158,45 @@ const targets: Record<
   // The first receipt row of a delivery stands for the whole delivery (the delivery note, photos of
   // the load). Receipts are append-only (a correction is a reversal on the lot), but a wrong photo
   // may still be removed by its uploader or a manager, so the delivery is never locked.
-  purchase_receipt: { table: purchaseReceipts, locked: () => false },
+  purchase_receipt: {
+    table: purchaseReceipts,
+    locked: () => false,
+    facility: async (db, workspaceId, id) => {
+      const [row] = await db
+        .select({ facilityId: purchaseOrders.facilityId })
+        .from(purchaseReceipts)
+        .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
+        .where(
+          and(
+            eq(purchaseReceipts.id, id),
+            eq(purchaseReceipts.workspaceId, workspaceId),
+            eq(purchaseOrders.workspaceId, workspaceId),
+            isNull(purchaseOrders.deletedAt),
+          ),
+        );
+      return row?.facilityId ?? null;
+    },
+  },
   // A single line of a delivery (the receipt row itself): its own photos, never locked for the same reason.
-  purchase_receipt_line: { table: purchaseReceipts, locked: () => false },
+  purchase_receipt_line: {
+    table: purchaseReceipts,
+    locked: () => false,
+    facility: async (db, workspaceId, id) => {
+      const [row] = await db
+        .select({ facilityId: purchaseOrders.facilityId })
+        .from(purchaseReceipts)
+        .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
+        .where(
+          and(
+            eq(purchaseReceipts.id, id),
+            eq(purchaseReceipts.workspaceId, workspaceId),
+            eq(purchaseOrders.workspaceId, workspaceId),
+            isNull(purchaseOrders.deletedAt),
+          ),
+        );
+      return row?.facilityId ?? null;
+    },
+  },
   // Append-only: a calibration is never edited, so its certificate is final once filed.
   haccp_calibration_record: { table: haccpCalibrationRecords, locked: () => true },
   // Locked once a second person has verified the cleaning.
@@ -158,7 +227,7 @@ export const attachmentTargetRegistry = Object.fromEntries(
       };
       return [type, { module: attachmentTargets[type].module, load }];
     }
-    const { table, locked } = targets[type];
+    const { table, locked, facility } = targets[type];
     const load: AttachmentTarget["load"] = async (db, workspaceId, id) => {
       if (type === "service_desk_message") {
         const [row] = await db
@@ -190,6 +259,6 @@ export const attachmentTargetRegistry = Object.fromEntries(
         );
       return row ? { locked: locked(row as Row) } : null;
     };
-    return [type, { module: attachmentTargets[type].module, load }];
+    return [type, { module: attachmentTargets[type].module, load, ...(facility ? { facility } : {}) }];
   }),
 ) as Record<AttachmentTargetType, AttachmentTarget>;

@@ -1,5 +1,6 @@
 import {
   ALL_FACILITIES,
+  canSeeFacility,
   type FacilityAccess,
   absorbConversion,
   absorptionRateOn,
@@ -602,7 +603,12 @@ export async function listBatchCosts(
  * What a lot costs per unit and why: its purchase receipts (with the order reference), or the
  * batch that made it, or the standard cost it falls back to.
  */
-export async function getLotCost(db: Executor, workspaceId: string, lotId: string) {
+export async function getLotCost(
+  db: Executor,
+  workspaceId: string,
+  lotId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const { lot } = await findLot(db, workspaceId, lotId);
   const loaded = await loadGraph(db, workspaceId, [], [lot.id]);
   const cost = loaded.engine.lotCost(lot.id)!;
@@ -616,7 +622,13 @@ export async function getLotCost(db: Executor, workspaceId: string, lotId: strin
     .from(purchaseReceipts)
     .innerJoin(purchaseOrders, eq(purchaseOrders.id, purchaseReceipts.purchaseOrderId))
     .leftJoin(reversal, eq(reversal.reversesMovementId, purchaseReceipts.stockMovementId))
-    .where(and(eq(purchaseReceipts.lotId, lot.id), eq(purchaseReceipts.outcome, "accepted")))
+    .where(
+      and(
+        eq(purchaseReceipts.lotId, lot.id),
+        eq(purchaseReceipts.outcome, "accepted"),
+        facilityPredicate(access, purchaseOrders.facilityId),
+      ),
+    )
     .orderBy(asc(purchaseReceipts.receivedOn), asc(purchaseReceipts.id));
   const perItemUnit = (price: number | null) =>
     price === null ? null : convertUnitPrice(price, itemBaseUnit(item), item.unit, item, UNIT_COST_DECIMALS);
@@ -625,12 +637,16 @@ export async function getLotCost(db: Executor, workspaceId: string, lotId: strin
     workspaceId,
     receiptRows.map((r) => r.receipt.lineId),
   );
+  const sourceBatch = cost.batchId ? loaded.batches.get(cost.batchId) : undefined;
+  const visibleSourceBatch =
+    sourceBatch && canSeeFacility(access, sourceBatch.facilityId) ? sourceBatch : undefined;
   return {
     lot: { id: lot.id, lotCode: lot.lotCode, status: lot.status, receivedOn: lot.receivedOn },
     item: itemSummary(item),
     standardCost: item.standardCost,
     ...cost,
-    sourceBatch: batchRef(cost.batchId ? loaded.batches.get(cost.batchId) : undefined),
+    batchId: visibleSourceBatch ? cost.batchId : null,
+    sourceBatch: batchRef(visibleSourceBatch),
     receipts: receiptRows.map(({ receipt, reference, reversalId }) => {
       const price = receiptInvoicePrice(invoiced, receipt);
       return {

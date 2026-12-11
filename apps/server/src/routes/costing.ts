@@ -61,7 +61,7 @@ export const costingRoutes = new Hono<WorkspaceEnv>()
     ),
   )
   .get("/costing/lots/:id", validate("param", idParam), async (c) =>
-    c.json(await getLotCost(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await getLotCost(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .get("/costing/report", validate("query", costingReportQuerySchema), async (c) => {
     const query = c.req.valid("query");

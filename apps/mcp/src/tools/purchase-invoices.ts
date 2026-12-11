@@ -7,6 +7,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import type { ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -91,6 +92,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
 
   const header = (i: Summary | Detail) => ({
     id: i.id,
+    facilityId: i.facilityId,
     invoiceNumber: i.invoiceNumber,
     version: i.version,
     supplier: i.supplier.name,
@@ -170,6 +172,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         status: z.enum(purchaseInvoiceListStatuses).optional().describe("Default current."),
         supplier: z.string().max(200).optional().describe("Supplier id, code or exact name."),
         order: z.string().max(60).optional().describe("Purchase order reference (PO-2026-001) or id."),
@@ -182,11 +185,13 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const [supplierId, order] = await Promise.all([
+      const [facility, supplierId, order] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
         a.supplier ? resolveSupplierId(api, slug, a.supplier) : undefined,
         a.order ? getOrderByRef(api, slug, a.order) : undefined,
       ]);
       const page = await listInvoices(api, slug, {
+        ...(facility ? { facilityIds: facility.id } : {}),
         ...(a.status ? { status: a.status } : {}),
         ...(supplierId ? { supplierId } : {}),
         ...(order ? { purchaseOrderId: order.id } : {}),
@@ -261,6 +266,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
       annotations: DRAFT,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         invoice_id: z
           .string()
           .max(60)
@@ -283,6 +289,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "write") : null;
       const orders = new Map<string, Awaited<ReturnType<typeof getOrderByRef>>>();
       const lines = a.lines
         ? await Promise.all(
@@ -316,6 +323,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
           )
         : undefined;
       const header = {
+        ...(facility ? { facilityId: facility.id } : {}),
         ...(a.invoice_number !== undefined ? { invoiceNumber: a.invoice_number } : {}),
         ...(a.invoice_date !== undefined ? { invoiceDate: a.invoice_date } : {}),
         ...(a.due_date !== undefined ? { dueDate: a.due_date } : {}),
@@ -386,6 +394,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
   // ── Credit notes ──
   const creditHeader = (n: {
     id: string;
+    facilityId: string;
     creditNoteNumber: string;
     status: string;
     creditDate: string;
@@ -397,6 +406,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
     voidReason?: string | null;
   }) => ({
     id: n.id,
+    facilityId: n.facilityId,
     creditNoteNumber: n.creditNoteNumber,
     status: n.status,
     creditDate: n.creditDate,
@@ -447,6 +457,7 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         credit_note: z.string().max(60).optional().describe("A credit note id: returns it with its lines."),
         status: z.enum(purchaseCreditNoteListStatuses).optional().describe("Default current."),
         supplier: z.string().max(200).optional().describe("Supplier id, code or exact name."),
@@ -459,12 +470,16 @@ export function registerPurchaseInvoiceTools({ define, slugOf, workspaceParam }:
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
       if (a.credit_note) return creditDetail(await getCreditNote(api, slug, a.credit_note));
-      const supplierId = a.supplier ? await resolveSupplierId(api, slug, a.supplier) : undefined;
-      const invoiceId = a.invoice ? await resolveInvoiceId(api, slug, a.invoice, a.supplier) : undefined;
+      const [facility, supplierId, invoiceId] = await Promise.all([
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
+        a.supplier ? resolveSupplierId(api, slug, a.supplier) : undefined,
+        a.invoice ? resolveInvoiceId(api, slug, a.invoice, a.supplier) : undefined,
+      ]);
       const page = await api.call(
         p(api)["credit-notes"].$get({
           param: { slug },
           query: {
+            ...(facility ? { facilityIds: facility.id } : {}),
             ...(a.status ? { status: a.status } : {}),
             ...(supplierId ? { supplierId } : {}),
             ...(invoiceId ? { invoiceId } : {}),

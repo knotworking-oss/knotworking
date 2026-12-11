@@ -1,8 +1,10 @@
 import {
+  ALL_FACILITIES,
   canApproveOrderSend,
   purchaseOrderStatusLabels,
   renderPurchaseOrderEmail,
   sendApprovalState,
+  type FacilityAccess,
   type PurchaseOrderApproveInput,
   type PurchaseOrderEmailInput,
   type PurchaseReceiptVoidInput,
@@ -18,6 +20,7 @@ import {
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess } from "../middleware/facilities";
 import type { Mailer } from "../mailer";
 import {
   findOrder,
@@ -51,11 +54,13 @@ export async function approveOrderSend(
   id: string,
   input: PurchaseOrderApproveInput,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const order = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, order.facilityId, "write", "Purchase order");
     if (order.status !== "draft") {
       throw new ApiError(
         409,
@@ -104,7 +109,7 @@ export async function approveOrderSend(
       .where(eq(purchaseOrders.id, id))
       .returning();
     await recordChanges(tx, workspaceId, actorId, [orderChange(row!)]);
-    return getOrder(tx, workspaceId, id, today);
+    return getOrder(tx, workspaceId, id, today, access);
   });
 }
 
@@ -125,9 +130,11 @@ export async function emailOrder(
   id: string,
   input: PurchaseOrderEmailInput,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   const order = await findOrder(db, workspaceId, id);
+  assertFacilityAccess(access, order.facilityId, "write", "Purchase order");
   if (order.status !== "sent") {
     throw new ApiError(
       409,
@@ -207,7 +214,13 @@ export async function emailOrder(
         })
         .returning();
       await recordChanges(tx, workspaceId, actor.id, [
-        { entity: "purchase_order_email", entityId: row!.id, action: "upsert", data: strip(row!) },
+        {
+          entity: "purchase_order_email",
+          entityId: row!.id,
+          action: "upsert",
+          facilityId: order.facilityId,
+          data: strip(row!),
+        },
       ]);
       return row!;
     });
@@ -222,7 +235,7 @@ export async function emailOrder(
       toEmail: email.toEmail,
       createdAt: email.createdAt,
     },
-    order: await getOrder(db, workspaceId, id, today),
+    order: await getOrder(db, workspaceId, id, today, access),
   };
 }
 
@@ -243,11 +256,13 @@ export async function voidRejectedReceipt(
   receiptId: string,
   input: PurchaseReceiptVoidInput,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const order = await findOrder(tx, workspaceId, orderId);
+    assertFacilityAccess(access, order.facilityId, "write", "Purchase order");
     const [receipt] = await tx
       .select()
       .from(purchaseReceipts)
@@ -273,7 +288,7 @@ export async function voidRejectedReceipt(
       .set({ voidedAt: new Date(), voidedBy: actorId, voidReason: input.reason, updatedAt: new Date() })
       .where(and(eq(purchaseReceipts.id, receiptId), isNull(purchaseReceipts.voidedAt)))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [receiptChange(row!)]);
-    return getOrder(tx, workspaceId, orderId, today);
+    await recordChanges(tx, workspaceId, actorId, [receiptChange(row!, order.facilityId)]);
+    return getOrder(tx, workspaceId, orderId, today, access);
   });
 }

@@ -87,6 +87,7 @@ const runs: Record<string, MetricRun> = {
       ws.id,
       { from: range!.from, to: lastDay(range!) },
       ws.today,
+      ws.facilities,
     );
     return performance.totals.otifPercent;
   },

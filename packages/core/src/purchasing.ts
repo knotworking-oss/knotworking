@@ -7,7 +7,7 @@ import {
   type UnitBridge,
   type UnitCode,
 } from "./items";
-import { addDays, expiryTypes, receivableItemTypes } from "./stock";
+import { addDays, expiryTypes, facilityIdsQuery, receivableItemTypes } from "./stock";
 
 /**
  * Purchasing module: purchase orders raised from the material shortfall, goods-in against an
@@ -631,6 +631,11 @@ const headerFields = {
   expectedOn: isoDate.nullable(),
   /** The default location in the receive form. */
   deliveryLocationId: z.uuid().nullable(),
+  /**
+   * The facility the order delivers to. Default: the delivery location's facility, else the
+   * caller's default or only writable facility (or the primary for all-facilities callers).
+   */
+  facilityId: z.uuid(),
   /** The supplier's order confirmation number. */
   supplierReference: optionalText(120),
   notes: optionalText(4000),
@@ -641,6 +646,7 @@ export const purchaseOrderCreateSchema = z.object({
   supplierId: headerFields.supplierId,
   expectedOn: headerFields.expectedOn.optional(),
   deliveryLocationId: headerFields.deliveryLocationId.optional(),
+  facilityId: headerFields.facilityId.optional(),
   supplierReference: headerFields.supplierReference.optional(),
   notes: headerFields.notes.optional(),
   lines: z.array(purchaseOrderLineSchema).max(PURCHASE_ORDER_MAX_LINES).default([]),
@@ -781,6 +787,8 @@ export const purchaseOrderListQuerySchema = z
     /** Inclusive, on the order's expected date. */
     from: isoDate.optional(),
     to: isoDate.optional(),
+    /** Comma-separated facility ids: narrows to those the caller can see (the switcher's selection). */
+    facilityIds: facilityIdsQuery,
     ...page,
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ["to"], message: "`to` is before `from`" });
@@ -792,13 +800,14 @@ export const supplierPerformanceQuerySchema = z
     from: isoDate.optional(),
     to: isoDate.optional(),
     supplierId: z.uuid().optional(),
+    facilityIds: facilityIdsQuery,
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ["to"], message: "`to` is before `from`" });
 export type SupplierPerformanceQuery = z.infer<typeof supplierPerformanceQuerySchema>;
 
 /** Default: today to 28 days ahead, at most a year (`purchaseSuggestionsRange`). */
 export const purchaseSuggestionsQuerySchema = z
-  .object({ from: isoDate.optional(), to: isoDate.optional() })
+  .object({ from: isoDate.optional(), to: isoDate.optional(), facilityIds: facilityIdsQuery })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ["to"], message: "`to` is before `from`" })
   .refine((v) => !v.from || !v.to || spanDays(v.from, v.to) <= PURCHASE_SUGGESTIONS_MAX_DAYS, {
     path: ["to"],

@@ -59,18 +59,20 @@ interface PendingUpload {
 export function RecordAttachments({
   entityType,
   entityId,
+  facilityId,
   className,
   readOnly = false,
   expenseClaimId,
 }: {
   entityType: AttachmentTargetType;
   entityId: string;
+  facilityId?: string | null;
   className?: string;
   readOnly?: boolean;
   expenseClaimId?: string;
 }) {
   const target = attachmentTargets[entityType];
-  const { slug, viewer, can, idx, sync } = useWorkspace();
+  const { slug, viewer, can, canInFacility, idx, sync } = useWorkspace();
   const kinds = target.kinds as readonly AttachmentKind[];
   const [files, setFiles] = useState<Attachment[] | null>(null);
   const [locked, setLocked] = useState(false);
@@ -84,9 +86,14 @@ export function RecordAttachments({
   /** The file a "Replace" click is for, until a new one is picked. */
   const replacing = useRef<Attachment | null>(null);
 
-  const canRead = can(target.module, "read");
-  const canWrite = !readOnly && viewer.role !== "guest" && can(target.module, "write");
-  const canManage = viewer.role !== "guest" && can(target.module, "manage");
+  const canRead = facilityId ? canInFacility(target.module, "read", facilityId) : can(target.module, "read");
+  const canWrite =
+    !readOnly &&
+    viewer.role !== "guest" &&
+    (facilityId ? canInFacility(target.module, "write", facilityId) : can(target.module, "write"));
+  const canManage =
+    viewer.role !== "guest" &&
+    (facilityId ? canInFacility(target.module, "manage", facilityId) : can(target.module, "manage"));
 
   const load = useCallback(async () => {
     try {
@@ -344,19 +351,24 @@ export function RecordAttachments({
 export function RecordFilesButton({
   entityType,
   entityId,
+  facilityId,
   title,
   description,
   label = "Files",
 }: {
   entityType: AttachmentTargetType;
   entityId: string;
+  facilityId?: string | null;
   title: string;
   description?: string;
   label?: string;
 }) {
-  const { can } = useWorkspace();
+  const { can, canInFacility } = useWorkspace();
   const [open, setOpen] = useState(false);
-  if (!can(attachmentTargets[entityType].module, "read")) return null;
+  const allowed = facilityId
+    ? canInFacility(attachmentTargets[entityType].module, "read", facilityId)
+    : can(attachmentTargets[entityType].module, "read");
+  if (!allowed) return null;
   return (
     <>
       <Button type="button" size="sm" variant="ghost" onClick={() => setOpen(true)}>
@@ -368,7 +380,7 @@ export function RecordFilesButton({
             <DialogTitle>{title}</DialogTitle>
             {description && <DialogDescription>{description}</DialogDescription>}
           </DialogHeader>
-          <RecordAttachments entityType={entityType} entityId={entityId} />
+          <RecordAttachments entityType={entityType} entityId={entityId} facilityId={facilityId} />
         </DialogContent>
       </Dialog>
     </>

@@ -1,7 +1,9 @@
 import {
+  ALL_FACILITIES,
   currencyDigits,
   type AccountingInvoicePrepareInput,
   type AccountingPosting,
+  type FacilityAccess,
 } from "@knotworking/core";
 import {
   accountingPostings as postings,
@@ -16,6 +18,7 @@ import {
 } from "@knotworking/db";
 import { and, asc, desc, eq, isNull, ne, sql } from "drizzle-orm";
 import { ApiError, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import {
   assertAccountingConnection,
   enabledAccountingMappings,
@@ -146,6 +149,7 @@ export async function listPreparableInvoices(
   ws: string,
   connectionId: string,
   query: { offset: number; show: "open" | "all" },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await findAccountingConnection(db, ws, connectionId);
   const rows = await db
@@ -175,6 +179,7 @@ export async function listPreparableInvoices(
         eq(purchaseInvoices.workspaceId, ws),
         eq(purchaseInvoices.status, "approved"),
         isNull(purchaseInvoices.deletedAt),
+        facilityPredicate(access, purchaseInvoices.facilityId),
         query.show === "open" ? isNull(postings.id) : undefined,
       ),
     )
@@ -193,9 +198,11 @@ export async function getPreparableInvoice(
   ws: string,
   connectionId: string,
   invoiceId: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const connection = await findAccountingConnection(db, ws, connectionId);
   const source = await findApprovedSource(db, ws, invoiceId);
+  assertFacilityAccess(access, source.invoice.facilityId, "read", "Invoice");
   const currency = await workspaceCurrency(db, ws);
   const digits = currencyDigits(currency);
   const mapped = await enabledAccountingMappings(db, ws, connectionId);
@@ -300,6 +307,7 @@ export async function prepareInvoicePosting(
   connectionId: string,
   invoiceId: string,
   input: AccountingInvoicePrepareInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return executeLedgerCommand(
     db,
@@ -322,6 +330,7 @@ export async function prepareInvoicePosting(
       });
       const source = await findApprovedSource(tx, ws, invoiceId);
       const { invoice, supplier } = source;
+      assertFacilityAccess(access, invoice.facilityId, "read", "Invoice");
       if (invoice.status !== "approved")
         throw conflict(
           "invoice_not_approved",

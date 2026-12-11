@@ -313,6 +313,12 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
   if (dataset.table === "production_batches" && ctx.facilities && !ctx.facilities.all) {
     where.push(facilityPredicate(ctx.facilities, sql`${alias()}.facility_id`) ?? sql`false`);
   }
+  if (dataset.table === "purchase_order_lines" && ctx.facilities && !ctx.facilities.all) {
+    where.push(facilityPredicate(ctx.facilities, sql`${alias("order")}.facility_id`) ?? sql`false`);
+  }
+  if (dataset.table === "purchase_invoice_lines" && ctx.facilities && !ctx.facilities.all) {
+    where.push(facilityPredicate(ctx.facilities, sql`${alias("invoice")}.facility_id`) ?? sql`false`);
+  }
   if (base.hasDeletedAt) where.push(sql`${alias()}.deleted_at is null`);
   for (const condition of dataset.scope ?? []) where.push(conditionSql(condition, ctx));
   for (const entry of filters) {

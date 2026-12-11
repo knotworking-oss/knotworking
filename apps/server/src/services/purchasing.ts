@@ -1,11 +1,13 @@
 import { executeLedgerCommand } from "./ledger-command";
 import {
+  ALL_FACILITIES,
   BASE_PRICE_DECIMALS,
   PRICE_DECIMALS,
   PURCHASE_MAX_BASE_QUANTITY,
   canOrderFromSupplier,
   convertQuantity,
   moduleIds,
+  type FacilityAccess,
   type ModuleId,
   convertUnitPrice,
   isOverDeliveryTolerance,
@@ -70,6 +72,8 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNull, lte, or, sql, type SQL } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { assertActiveFacility, chooseNewFacility } from "./production-facilities";
 import { workspaceToday } from "./time-zone";
 import {
   deliverNotifications,
@@ -160,18 +164,21 @@ export const orderChange = (row: OrderRow): ChangeInput => ({
   entity: "purchase_order",
   entityId: row.id,
   action: "upsert",
+  facilityId: row.facilityId,
   data: strip(row),
 });
-const lineChange = (row: LineRow): ChangeInput => ({
+const lineChange = (row: LineRow, facilityId: string): ChangeInput => ({
   entity: "purchase_order_line",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
-export const receiptChange = (row: ReceiptRow): ChangeInput => ({
+export const receiptChange = (row: ReceiptRow, facilityId: string): ChangeInput => ({
   entity: "purchase_receipt",
   entityId: row.id,
   action: "upsert",
+  facilityId,
   data: strip(row),
 });
 
@@ -439,9 +446,16 @@ export async function loadOrders(db: Executor, orders: OrderRow[], today: string
 }
 
 /** One order as the detail page shows it: lines, receipts grouped by delivery, names. */
-export async function getOrder(db: Executor, workspaceId: string, id: string, todayOn?: string) {
+export async function getOrder(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   const order = await findOrder(db, workspaceId, id);
+  assertFacilityAccess(access, order.facilityId, "read", "Purchase order");
   const [loaded] = await loadOrders(db, [order], today);
   const { summary, lines } = loaded!;
   const [settings, emails] = [
@@ -621,8 +635,10 @@ export async function listOrders(
   workspaceId: string,
   query: PurchaseOrderListQuery,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
+  const effective = narrowFacilityAccess(access, query.facilityIds);
   const po = purchaseOrders;
   const received = db
     .select({
@@ -668,7 +684,11 @@ export async function listOrders(
     from ${purchaseOrderLines} where ${purchaseOrderLines.purchaseOrderId} = ${po.id}
     and ${purchaseOrderLines.deletedAt} is null), ${po.expectedOn})`;
 
-  const where: (SQL | undefined)[] = [eq(po.workspaceId, workspaceId), isNull(po.deletedAt)];
+  const where: (SQL | undefined)[] = [
+    eq(po.workspaceId, workspaceId),
+    isNull(po.deletedAt),
+    facilityPredicate(effective, po.facilityId),
+  ];
   if (query.status === "open") where.push(sql`${state} in ('sent', 'part_received')`);
   else if (query.status !== "all") where.push(sql`${state} = ${query.status}`);
   if (query.supplierId) where.push(eq(po.supplierId, query.supplierId));
@@ -852,12 +872,33 @@ async function insertOrder(
   input: PurchaseOrderCreateInput,
   today: string,
   stock: StockCheck,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const supplier = await findSupplier(tx, workspaceId, input.supplierId);
   assertOrderable(supplier);
+  let facilityId: string;
   if (input.deliveryLocationId) {
     stock();
-    await findActiveLocation(tx, workspaceId, input.deliveryLocationId);
+    const location = await findActiveLocation(tx, workspaceId, input.deliveryLocationId);
+    assertFacilityAccess(access, location.facilityId, "write", "Location");
+    if (input.facilityId && input.facilityId !== location.facilityId) {
+      throw new ApiError(
+        400,
+        "facility_mismatch",
+        "A purchase order's facility must match its delivery location's facility",
+      );
+    }
+    await assertActiveFacility(tx, workspaceId, location.facilityId);
+    facilityId = location.facilityId;
+  } else {
+    facilityId = await chooseNewFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      input.facilityId,
+      "purchase order",
+    );
   }
   const lineValues = [];
   for (const line of input.lines)
@@ -869,6 +910,8 @@ async function insertOrder(
       ...(input.id ? { id: input.id } : {}),
       workspaceId,
       reference,
+      facilityId,
+      facilityDefaulted: false,
       supplierId: supplier.id,
       status: "draft",
       expectedOn: input.expectedOn ?? null,
@@ -884,7 +927,10 @@ async function insertOrder(
         .values(lineValues.map((v, i) => ({ ...v, workspaceId, purchaseOrderId: order!.id, lineNo: i + 1 })))
         .returning()
     : [];
-  await recordChanges(tx, workspaceId, actorId, [orderChange(order!), ...lines.map(lineChange)]);
+  await recordChanges(tx, workspaceId, actorId, [
+    orderChange(order!),
+    ...lines.map((l) => lineChange(l, order!.facilityId)),
+  ]);
   return order!;
 }
 
@@ -895,11 +941,12 @@ export async function createOrder(
   input: PurchaseOrderCreateInput,
   todayOn?: string,
   stock: StockCheck = stockAllowed,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   const { order, notified } = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    return createDraftOrder(tx, workspaceId, actorId, input, today, stock);
+    return createDraftOrder(tx, workspaceId, actorId, input, today, stock, access);
   });
   void deliverNotifications(db, notified);
   return order;
@@ -913,10 +960,11 @@ export async function createDraftOrder(
   input: PurchaseOrderCreateInput,
   today: string,
   stock: StockCheck = stockAllowed,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const row = await insertOrder(tx, workspaceId, actorId, input, today, stock);
+  const row = await insertOrder(tx, workspaceId, actorId, input, today, stock, access);
   const notified = await notifyIfApprovalNeeded(tx, workspaceId, actorId, row, today);
-  return { order: await getOrder(tx, workspaceId, row.id, today), notified };
+  return { order: await getOrder(tx, workspaceId, row.id, today, access), notified };
 }
 
 /** A draft above the approval threshold tells the managers who may approve it (once per state). */
@@ -971,12 +1019,14 @@ export async function updateOrder(
   patch: PurchaseOrderUpdateInput,
   todayOn?: string,
   stock: StockCheck = stockAllowed,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   const notified: NotificationRow[] = [];
   const result = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, current.facilityId, "write", "Purchase order");
     if (current.status === "closed" || current.status === "cancelled") throw orderClosed(current);
     const sent = current.status !== "draft";
     const { lines: lineInput, ...header } = patch;
@@ -986,15 +1036,51 @@ export async function updateOrder(
       }
       assertOrderable(await findSupplier(tx, workspaceId, header.supplierId));
     }
+    if (sent && header.facilityId !== undefined && header.facilityId !== current.facilityId) {
+      throw new ApiError(409, "not_draft", `${current.reference} has been sent; its facility can't change`);
+    }
+    const nextLocationId =
+      header.deliveryLocationId !== undefined ? header.deliveryLocationId : current.deliveryLocationId;
+    let nextFacilityId = current.facilityId;
     if (header.deliveryLocationId && header.deliveryLocationId !== current.deliveryLocationId) {
       stock();
-      await findActiveLocation(tx, workspaceId, header.deliveryLocationId);
+      const location = await findActiveLocation(tx, workspaceId, header.deliveryLocationId);
+      assertFacilityAccess(access, location.facilityId, "write", "Location");
+      if (sent && location.facilityId !== current.facilityId) {
+        throw new ApiError(
+          400,
+          "facility_mismatch",
+          "A sent order's delivery location must be at the order's facility",
+        );
+      }
+      if (header.facilityId && header.facilityId !== location.facilityId) {
+        throw new ApiError(
+          400,
+          "facility_mismatch",
+          "A purchase order's facility must match its delivery location's facility",
+        );
+      }
+      nextFacilityId = location.facilityId;
+    } else if (header.facilityId !== undefined && header.facilityId !== current.facilityId) {
+      if (nextLocationId) {
+        throw new ApiError(
+          400,
+          "facility_mismatch",
+          "A purchase order's facility must match its delivery location's facility",
+        );
+      }
+      assertFacilityAccess(access, header.facilityId, "write", "Facility");
+      nextFacilityId = header.facilityId;
     }
+    const movedFacility = nextFacilityId !== current.facilityId;
+    if (movedFacility) await assertActiveFacility(tx, workspaceId, nextFacilityId);
     // The header first: lines added to a sent order are promised its (new) expected date.
     const [row] = await tx
       .update(purchaseOrders)
       .set({
         ...header,
+        facilityId: nextFacilityId,
+        ...(movedFacility || header.facilityId !== undefined ? { facilityDefaulted: false } : {}),
         // An approval to send was for this supplier.
         ...(header.supplierId !== undefined && header.supplierId !== current.supplierId
           ? { sendApprovedBy: null, sendApprovedAt: null, sendApprovedValue: null, sendApprovalNote: null }
@@ -1004,6 +1090,17 @@ export async function updateOrder(
       .where(eq(purchaseOrders.id, id))
       .returning();
     const changes: ChangeInput[] = [orderChange(row!)];
+    if (movedFacility) {
+      for (const site of [current.facilityId, nextFacilityId]) {
+        changes.push({
+          entity: "facility_scope",
+          entityId: site,
+          action: "upsert",
+          facilityId: site,
+          data: { reason: "reassigned" },
+        });
+      }
+    }
     if (lineInput) {
       const supplier = sent ? await findSupplier(tx, workspaceId, row!.supplierId) : null;
       changes.push(
@@ -1017,7 +1114,7 @@ export async function updateOrder(
     if (sent) assertSendable(row!, await liveLines(tx, [id]), "The order has been sent, so it needs");
     await recordChanges(tx, workspaceId, actorId, changes);
     notified.push(...(await notifyIfApprovalNeeded(tx, workspaceId, actorId, row!, today)));
-    return getOrder(tx, workspaceId, id, today);
+    return getOrder(tx, workspaceId, id, today, access);
   });
   void deliverNotifications(db, notified);
   return result;
@@ -1101,7 +1198,12 @@ async function replaceLines(
         ),
       );
     for (const line of removed)
-      changes.push({ entity: "purchase_order_line", entityId: line.id, action: "delete" });
+      changes.push({
+        entity: "purchase_order_line",
+        entityId: line.id,
+        action: "delete",
+        facilityId: order.facilityId,
+      });
   }
   for (const [index, line] of input.entries()) {
     const lineNo = index + 1;
@@ -1120,7 +1222,7 @@ async function replaceLines(
         .insert(purchaseOrderLines)
         .values({ ...values, workspaceId, purchaseOrderId: order.id, lineNo })
         .returning();
-      changes.push(lineChange(row!));
+      changes.push(lineChange(row!, order.facilityId));
       continue;
     }
     const t = totals.get(prior.id) ?? { received: 0, rejected: 0, receipts: 0 };
@@ -1148,7 +1250,7 @@ async function replaceLines(
         .set({ ...values, promisedOn: prior.promisedOn, lineNo, updatedAt: now })
         .where(eq(purchaseOrderLines.id, prior.id))
         .returning();
-      changes.push(lineChange(row!));
+      changes.push(lineChange(row!, order.facilityId));
       continue;
     }
     const below = (
@@ -1201,7 +1303,7 @@ async function replaceLines(
         })
         .where(eq(purchaseOrderLines.id, prior.id))
         .returning();
-      changes.push(lineChange(row!));
+      changes.push(lineChange(row!, order.facilityId));
       continue;
     }
     const sameItem = line.itemId === prior.itemId;
@@ -1255,16 +1357,23 @@ async function replaceLines(
       })
       .where(eq(purchaseOrderLines.id, prior.id))
       .returning();
-    changes.push(lineChange(row!));
+    changes.push(lineChange(row!, order.facilityId));
   }
   return changes;
 }
 
 /** Deletes a draft (soft). Sent orders are cancelled or closed instead. */
-export async function deleteOrder(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function deleteOrder(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, current.facilityId, "write", "Purchase order");
     if (current.status !== "draft") {
       throw new ApiError(
         409,
@@ -1280,8 +1389,13 @@ export async function deleteOrder(db: Database, workspaceId: string, actorId: st
       .returning({ id: purchaseOrderLines.id });
     await tx.update(purchaseOrders).set({ deletedAt: now }).where(eq(purchaseOrders.id, id));
     await recordChanges(tx, workspaceId, actorId, [
-      { entity: "purchase_order", entityId: id, action: "delete" },
-      ...lines.map((l): ChangeInput => ({ entity: "purchase_order_line", entityId: l.id, action: "delete" })),
+      { entity: "purchase_order", entityId: id, action: "delete", facilityId: current.facilityId },
+      ...lines.map((l): ChangeInput => ({
+        entity: "purchase_order_line",
+        entityId: l.id,
+        action: "delete",
+        facilityId: current.facilityId,
+      })),
     ]);
   });
 }
@@ -1304,6 +1418,7 @@ export async function sendOrder(
   maxOrderValue: number | null = null,
   /** For the supplier control check: active modules, and whether the sender may override (a person with Items manage). */
   options: { active?: readonly ModuleId[]; mayOverride?: boolean } = {},
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   const orderedOn = input.orderedOn ?? today;
@@ -1311,6 +1426,7 @@ export async function sendOrder(
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, current.facilityId, "write", "Purchase order");
     if (current.status !== "draft") {
       throw new ApiError(409, "not_draft", `${current.reference} has already been sent`);
     }
@@ -1320,7 +1436,7 @@ export async function sendOrder(
     if (maxOrderValue !== null) {
       // The value the order has now (the same sum the order page shows), checked under the lock so
       // a line edited meanwhile can't slip past. An order with an unpriced line can't be checked.
-      const { value, valueComplete } = await getOrder(tx, workspaceId, id, today);
+      const { value, valueComplete } = await getOrder(tx, workspaceId, id, today, access);
       if (!valueComplete || value > maxOrderValue) {
         throw new ApiError(
           403,
@@ -1355,8 +1471,11 @@ export async function sendOrder(
       })
       .where(eq(purchaseOrders.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [orderChange(row!), ...promised.map(lineChange)]);
-    return getOrder(tx, workspaceId, id, today);
+    await recordChanges(tx, workspaceId, actorId, [
+      orderChange(row!),
+      ...promised.map((l) => lineChange(l, row!.facilityId)),
+    ]);
+    return getOrder(tx, workspaceId, id, today, access);
   });
 }
 
@@ -1397,11 +1516,13 @@ export async function closeOrder(
   id: string,
   input: PurchaseOrderCloseInput,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, current.facilityId, "write", "Purchase order");
     if (current.status !== "sent") {
       throw new ApiError(
         409,
@@ -1417,7 +1538,7 @@ export async function closeOrder(
       .where(eq(purchaseOrders.id, id))
       .returning();
     await recordChanges(tx, workspaceId, actorId, [orderChange(row!)]);
-    return getOrder(tx, workspaceId, id, today);
+    return getOrder(tx, workspaceId, id, today, access);
   });
 }
 
@@ -1433,11 +1554,13 @@ export async function cancelOrder(
   id: string,
   input: PurchaseOrderCancelInput,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, current.facilityId, "write", "Purchase order");
     if (current.status === "closed" || current.status === "cancelled") throw orderClosed(current);
     const lines = await liveLines(tx, [id]);
     const totals = await lineTotals(
@@ -1470,7 +1593,7 @@ export async function cancelOrder(
       .where(eq(purchaseOrders.id, id))
       .returning();
     await recordChanges(tx, workspaceId, actorId, [orderChange(row!)]);
-    return getOrder(tx, workspaceId, id, today);
+    return getOrder(tx, workspaceId, id, today, access);
   });
 }
 
@@ -1503,12 +1626,14 @@ export async function receiveOrder(
   todayOn?: string,
   stock: StockCheck = stockAllowed,
   foodItems = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   notInFuture(input.receivedOn, "receivedOn", today);
   return executeLedgerCommand(db, workspaceId, actorId, "receiveOrder", input, { id, input }, async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const order = await findOrder(tx, workspaceId, id);
+    assertFacilityAccess(access, order.facilityId, "write", "Purchase order");
     if (order.status !== "sent") {
       throw new ApiError(
         409,
@@ -1596,7 +1721,7 @@ export async function receiveOrder(
           .insert(purchaseReceipts)
           .values({ ...common, outcome: "rejected", reason: entry.reason })
           .returning();
-        changes.push(receiptChange(receipt!));
+        changes.push(receiptChange(receipt!, order.facilityId));
         created.push({ receipt: receipt!, lotCode: null, item, line });
         continue;
       }
@@ -1630,7 +1755,7 @@ export async function receiveOrder(
             overDeliveryReason,
           })
           .returning();
-        changes.push(receiptChange(receipt!));
+        changes.push(receiptChange(receipt!, order.facilityId));
         created.push({ receipt: receipt!, lotCode: null, item, line });
         continue;
       }
@@ -1641,6 +1766,7 @@ export async function receiveOrder(
         );
       }
       const location = await findActiveLocation(tx, workspaceId, locationId);
+      assertFacilityAccess(access, location.facilityId, "write", "Location");
       const lot = await createLot(tx, workspaceId, actorId, item!, {
         lotCode: entry.lotCode ?? null,
         receivedOn: input.receivedOn,
@@ -1683,7 +1809,7 @@ export async function receiveOrder(
           overDeliveryReason,
         })
         .returning();
-      changes.push(lotChange(lot), movementChange(movement!), receiptChange(receipt!));
+      changes.push(lotChange(lot), movementChange(movement!), receiptChange(receipt!, order.facilityId));
       created.push({ receipt: receipt!, lotCode: lot.lotCode, item, line });
     }
     await recordChanges(tx, workspaceId, actorId, changes);
@@ -1703,7 +1829,7 @@ export async function receiveOrder(
         reason: receipt.reason,
         overDeliveryReason: receipt.overDeliveryReason,
       })),
-      order: await getOrder(tx, workspaceId, id, today),
+      order: await getOrder(tx, workspaceId, id, today, access),
     };
   });
 }
@@ -1763,11 +1889,18 @@ export async function planningPurchaseSupply(
 export async function getSuggestions(
   db: Database,
   workspaceId: string,
-  range: { from: string; to: string },
+  range: { from: string; to: string; facilityIds?: string[] },
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
-  const requirements = await getMaterialRequirements(db, workspaceId, range);
+  const effective = narrowFacilityAccess(access, range.facilityIds);
+  const requirements = await getMaterialRequirements(
+    db,
+    workspaceId,
+    { from: range.from, to: range.to },
+    effective,
+  );
   const itemIds = requirements.requirements.map((r) => r.item.id);
   const [openLines, links, itemRows] = itemIds.length
     ? await Promise.all([
@@ -1781,6 +1914,7 @@ export async function getSuggestions(
               isNull(purchaseOrders.deletedAt),
               isNull(purchaseOrderLines.deletedAt),
               inArray(purchaseOrders.status, ["draft", "sent"]),
+              facilityPredicate(effective, purchaseOrders.facilityId),
               // Only stock lines cover a shortfall: a non-stock line naming the item isn't stock.
               eq(purchaseOrderLines.kind, "stock"),
               inArray(purchaseOrderLines.itemId, itemIds),
@@ -1903,6 +2037,7 @@ export async function createSuggestedOrders(
   input: PurchaseSuggestionsCreateInput,
   todayOn?: string,
   stock: StockCheck = stockAllowed,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   return db.transaction(async (tx) => {
@@ -1919,7 +2054,7 @@ export async function createSuggestedOrders(
     const orders: OrderRow[] = [];
     for (const [index, entry] of input.orders.entries()) {
       try {
-        orders.push(await insertOrder(tx, workspaceId, actorId, entry, today, stock));
+        orders.push(await insertOrder(tx, workspaceId, actorId, entry, today, stock, access));
       } catch (err) {
         if (!(err instanceof ApiError)) throw err;
         throw new ApiError(
@@ -1949,8 +2084,10 @@ export async function getSupplierPerformance(
   workspaceId: string,
   query: SupplierPerformanceQuery,
   todayOn?: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
+  const effective = narrowFacilityAccess(access, query.facilityIds);
   const { from, to } = supplierPerformanceRange(query, today);
   const promised = purchaseOrderLines.promisedOn;
   const lines = await db
@@ -1968,6 +2105,7 @@ export async function getSupplierPerformance(
         eq(purchaseOrders.workspaceId, workspaceId),
         isNull(purchaseOrders.deletedAt),
         isNull(purchaseOrderLines.deletedAt),
+        facilityPredicate(effective, purchaseOrders.facilityId),
         // Cancelled orders' lines are never due, but their deliveries (refusals) still count.
         inArray(purchaseOrders.status, ["sent", "closed", "cancelled"]),
         query.supplierId ? eq(purchaseOrders.supplierId, query.supplierId) : undefined,

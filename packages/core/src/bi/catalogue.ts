@@ -356,6 +356,13 @@ const purchaseOrders: BiDataset = {
   table: "purchase_order_lines",
   joins: {
     order: { table: "purchase_orders", from: "purchase_order_id", kind: "parent", module: "purchasing" },
+    facility: {
+      table: "facilities",
+      from: "facility_id",
+      fromJoin: "order",
+      kind: "lookup",
+      module: "purchasing",
+    },
     supplier: {
       table: "suppliers",
       from: "supplier_id",
@@ -377,6 +384,14 @@ const purchaseOrders: BiDataset = {
       join: "order",
       column: "status",
       values: purchaseOrderStatuses,
+    },
+    {
+      id: "facility",
+      label: "Facility",
+      type: "reference",
+      join: "facility",
+      column: "id",
+      labelColumn: "name",
     },
     {
       id: "supplier",
@@ -463,6 +478,13 @@ const purchaseInvoices: BiDataset = {
   table: "purchase_invoice_lines",
   joins: {
     invoice: { table: "purchase_invoices", from: "invoice_id", kind: "parent", module: "purchasing" },
+    facility: {
+      table: "facilities",
+      from: "facility_id",
+      fromJoin: "invoice",
+      kind: "lookup",
+      module: "purchasing",
+    },
     supplier: {
       table: "suppliers",
       from: "supplier_id",
@@ -483,6 +505,14 @@ const purchaseInvoices: BiDataset = {
       join: "invoice",
       column: "status",
       values: purchaseInvoiceStatuses.filter((s) => s !== "superseded"),
+    },
+    {
+      id: "facility",
+      label: "Facility",
+      type: "reference",
+      join: "facility",
+      column: "id",
+      labelColumn: "name",
     },
     {
       id: "line_kind",
@@ -1036,7 +1066,7 @@ export const biDatasets: readonly BiDataset[] = [
 ];
 
 /** The catalogue version: bumped whenever a dataset's meaning changes (board packs record it). */
-export const BI_CATALOGUE_VERSION = 7;
+export const BI_CATALOGUE_VERSION = 8;
 
 const byId = new Map(biDatasets.map((d) => [d.id, d]));
 export const biDataset = (id: string): BiDataset | undefined => byId.get(id);

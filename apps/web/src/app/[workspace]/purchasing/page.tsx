@@ -1,8 +1,9 @@
+import { parseFacilityParam } from "@knotworking/core";
 import type { Metadata } from "next";
 import { ModuleDashboardsLink } from "@/components/module-dashboards-link";
 import { PageHeader } from "@/components/page-header";
 import { PurchasingNav } from "@/components/purchasing-nav";
-import { getPurchaseOrders, getPurchaseSettings } from "@/lib/api";
+import { getFacilities, getPurchaseOrders, getPurchaseSettings } from "@/lib/api";
 import { loadOrderOptions } from "./options";
 import { OrdersBoard, type OrderFilter } from "./orders-board";
 
@@ -15,12 +16,24 @@ export default async function PurchaseOrdersPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ status?: string; q?: string; supplier?: string; offset?: string }>;
+  searchParams: Promise<{
+    status?: string;
+    q?: string;
+    supplier?: string;
+    facility?: string;
+    offset?: string;
+  }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
   const status = FILTERS.find((f) => f === search.status) ?? "open";
   const q = search.q?.trim() || undefined;
-  const options = await loadOrderOptions(slug);
+  const [register, options] = await Promise.all([getFacilities(slug), loadOrderOptions(slug)]);
+  const selected =
+    parseFacilityParam(
+      search.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
   const supplierId = options.suppliers.find((s) => s.id === search.supplier)?.id;
   const offset = Math.max(0, Number.parseInt(search.offset ?? "0", 10) || 0);
   const [page, settings] = await Promise.all([
@@ -28,6 +41,7 @@ export default async function PurchaseOrdersPage({
       status,
       ...(q ? { q } : {}),
       ...(supplierId ? { supplierId } : {}),
+      ...(facilityIds ? { facilityIds } : {}),
       ...(offset ? { offset: String(offset) } : {}),
     }),
     getPurchaseSettings(slug),
@@ -45,6 +59,8 @@ export default async function PurchaseOrdersPage({
             status={status}
             q={q ?? ""}
             supplierId={supplierId ?? null}
+            facility={search.facility}
+            facilityIds={facilityIds}
             page={page}
             options={options}
             settings={settings}

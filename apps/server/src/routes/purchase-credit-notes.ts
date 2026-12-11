@@ -32,13 +32,22 @@ const idParam = z.object({ id: z.uuid() });
  */
 export const purchaseCreditNoteRoutes = new Hono<WorkspaceEnv>()
   .get("/purchasing/credit-notes", validate("query", purchaseCreditNoteListQuerySchema), async (c) =>
-    c.json(await listCreditNotes(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listCreditNotes(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/purchasing/credit-notes/:id", validate("param", idParam), async (c) =>
-    c.json(await getCreditNote(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await getCreditNote(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .post("/purchasing/credit-notes", validate("json", purchaseCreditNoteCreateSchema), async (c) =>
-    c.json(await createCreditNote(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await createCreditNote(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   .patch(
     "/purchasing/credit-notes/:id",
@@ -52,11 +61,18 @@ export const purchaseCreditNoteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
   .delete("/purchasing/credit-notes/:id", validate("param", idParam), async (c) => {
-    await deleteCreditNote(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await deleteCreditNote(
+      c.var.db,
+      c.var.workspace.id,
+      c.var.user.id,
+      c.req.valid("param").id,
+      c.var.facilities,
+    );
     return c.body(null, 204);
   })
   // ── A signed-in person, always ──
@@ -66,7 +82,15 @@ export const purchaseCreditNoteRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("purchasing", "manage"),
     validate("param", idParam),
     async (c) =>
-      c.json(await approveCreditNote(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id)),
+      c.json(
+        await approveCreditNote(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("param").id,
+          c.var.facilities,
+        ),
+      ),
   )
   .post(
     "/purchasing/credit-notes/:id/void",
@@ -82,6 +106,7 @@ export const purchaseCreditNoteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   );

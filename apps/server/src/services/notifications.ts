@@ -2,6 +2,7 @@ import {
   addedMentions,
   canApproveSopVersion,
   describeNotification,
+  facilityCap,
   hasModuleLevel,
   isModuleId,
   moduleIds,
@@ -194,6 +195,7 @@ export async function withFacility(
   workspaceId: string,
   userIds: readonly string[],
   facilityId: string | null | undefined,
+  neededCap: "read" | "full" = "read",
 ): Promise<string[]> {
   if (!facilityId || userIds.length === 0) return [...userIds];
   const members = await db
@@ -213,7 +215,8 @@ export async function withFacility(
   const out: string[] = [];
   for (const m of members) {
     const access = await loadFacilityAccess(db, workspaceId, m);
-    if (access.all || access.ids.has(facilityId)) out.push(m.userId);
+    const cap = facilityCap(access, facilityId);
+    if (cap !== null && (neededCap === "read" || cap === "full")) out.push(m.userId);
   }
   return out;
 }
@@ -439,12 +442,13 @@ export async function notifyPurchaseOrderApprovalNeeded(
   tx: Transaction,
   workspaceId: string,
   actorId: string,
-  order: { id: string; reference: string; createdBy: string | null },
+  order: { id: string; reference: string; createdBy: string | null; facilityId: string },
   state: "needed" | "stale",
 ): Promise<NotificationRow[]> {
-  const approvers = audience(await memberAccess(tx, workspaceId), "purchasing", "manage").filter(
+  const candidates = audience(await memberAccess(tx, workspaceId), "purchasing", "manage").filter(
     (id) => id !== actorId && id !== order.createdBy,
   );
+  const approvers = await withFacility(tx, workspaceId, candidates, order.facilityId, "full");
   return insertNotifications(
     tx,
     workspaceId,
@@ -453,6 +457,7 @@ export async function notifyPurchaseOrderApprovalNeeded(
       userId,
       type: "purchase_order_approval_needed" as const,
       module: "purchasing" as const,
+      facilityId: order.facilityId,
       data: { title: order.reference, subjectId: order.id },
       dedupeKey: `po_approval:${order.id}:${state}`,
     })),

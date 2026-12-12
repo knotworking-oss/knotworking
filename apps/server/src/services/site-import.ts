@@ -1,5 +1,9 @@
 import {
+  ALL_FACILITIES,
+  canSeeFacility,
+  facilityCap,
   parseGlassCsv,
+  type FacilityAccess,
   type CsvImportInput,
   type CsvImportRowError,
   type GlassCsvColumn,
@@ -15,6 +19,7 @@ import {
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { chunks, importResult, invalidRows, type ImportChange } from "./csv-import";
+import { assetFacilityIds } from "./food-safety-facilities";
 import { listAreas } from "./ports/assets";
 
 /**
@@ -28,8 +33,8 @@ type GlassRow = typeof siteGlassItems.$inferSelect;
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 const itemChange = (row: GlassRow): ChangeInput => {
-  const { workspaceId: _ws, deletedAt: _deleted, ...data } = row;
-  return { entity: "site_glass_item", entityId: row.id, action: "upsert", data };
+  const { workspaceId: _ws, deletedAt: _deleted, facilityDefaulted: _fd, ...data } = row;
+  return { entity: "site_glass_item", entityId: row.id, action: "upsert", data, facilityId: row.facilityId };
 };
 
 type GlassPlan =
@@ -37,8 +42,18 @@ type GlassPlan =
   | { action: "update"; entry: GlassEntry; current: GlassRow; patch: Partial<GlassRow> }
   | { action: "unchanged"; entry: GlassEntry };
 
-async function planGlass(tx: Executor, workspaceId: string, entries: GlassEntry[]) {
-  const areas = await listAreas(tx, workspaceId);
+async function planGlass(tx: Executor, workspaceId: string, entries: GlassEntry[], access: FacilityAccess) {
+  // Only areas (and items) at the caller's facilities: an item is where its area is.
+  const allAreas = await listAreas(tx, workspaceId);
+  const areaFacility = await assetFacilityIds(
+    tx,
+    workspaceId,
+    allAreas.map((a) => a.id),
+  );
+  const areas = allAreas.filter((a) => {
+    const facilityId = areaFacility.get(a.id);
+    return !facilityId || canSeeFacility(access, facilityId);
+  });
   const byCode = new Map(areas.filter((a) => a.code).map((a) => [a.code!.toLowerCase(), a]));
   const byName = new Map<string, typeof areas>();
   for (const a of areas) {
@@ -69,6 +84,11 @@ async function planGlass(tx: Executor, workspaceId: string, entries: GlassEntry[
           ? `More than one area is called "${entry.area}"; use its code`
           : `No area is called or coded "${entry.area}". Areas are kept in Cleaning & calibration`,
       );
+      continue;
+    }
+    const facilityId = areaFacility.get(area.id);
+    if (facilityId && facilityCap(access, facilityId) !== "full") {
+      fail("area", "You have read-only access at this area's facility");
       continue;
     }
     const key = itemKey(area.id, entry.description);
@@ -103,6 +123,7 @@ async function planGlass(tx: Executor, workspaceId: string, entries: GlassEntry[
           checkUnit: "month",
           ...given,
           workspaceId,
+          ...(facilityId ? { facilityId } : {}),
           areaId: area.id,
           description: entry.description,
         } as typeof siteGlassItems.$inferInsert,
@@ -126,13 +147,14 @@ export async function importGlassCsv(
   workspaceId: string,
   actorId: string,
   input: CsvImportInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const parsed = parseGlassCsv(input.csv);
   const fileName = input.fileName ?? null;
 
   const check = async (tx: Executor) => {
     // A file that can't be read at all is not planned against the register.
-    const { plan, errors } = await planGlass(tx, workspaceId, parsed.entries);
+    const { plan, errors } = await planGlass(tx, workspaceId, parsed.entries, access);
     const all = [...parsed.errors, ...errors].sort((a, b) => a.row - b.row);
     return { plan: all.length ? [] : plan, errors: all };
   };

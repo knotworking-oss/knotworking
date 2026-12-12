@@ -136,6 +136,7 @@ const draftFields = {
 };
 
 export const defenceAssessmentCreateSchema = z.object({
+  facilityId: z.uuid().nullish(),
   id: z.uuid().optional(),
   title: z.string().trim().min(1).max(200),
   /** What it covers: the whole site, a building, a line. */
@@ -180,6 +181,7 @@ export const defenceApproveSchema = z.object({
 export type DefenceApproveInput = z.infer<typeof defenceApproveSchema>;
 
 export const defenceControlCreateSchema = z.object({
+  facilityId: z.uuid().nullish(),
   id: z.uuid().optional(),
   name: z.string().trim().min(1).max(200),
   kind: z.enum(defenceControlKinds),
@@ -233,6 +235,7 @@ export const defenceCheckListQuerySchema = z.object({
 export type DefenceCheckListQuery = z.infer<typeof defenceCheckListQuerySchema>;
 
 export const defenceExerciseSchema = z.object({
+  facilityId: z.uuid().nullish(),
   title: z.string().trim().min(1).max(200),
   /** The incident scenario tested: what was simulated and how. */
   scenario: z.string().trim().min(1).max(4000),

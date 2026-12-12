@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -14,6 +15,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { pk, ts, workspaceRef } from "./helpers";
 import { assets } from "./assets";
 export const hseRecords = pgTable(
@@ -21,6 +23,8 @@ export const hseRecords = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Optional facility scope: `null` means a group-wide register visible to every HSE reader. */
+    facilityId: uuid("facility_id"),
     title: text("title").notNull(),
     kind: text("kind").$type<HseKind>().notNull(),
     revision: integer("revision").notNull().default(1),
@@ -29,7 +33,15 @@ export const hseRecords = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
-  (t) => [index("hse_records_scope_idx").on(t.workspaceId, t.kind, t.status)],
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "hse_records_workspace_facility_fk",
+    }),
+    index("hse_records_scope_idx").on(t.workspaceId, t.kind, t.status),
+    index("hse_records_workspace_facility_idx").on(t.workspaceId, t.facilityId, t.kind, t.status),
+  ],
 );
 export const hseVersions = pgTable(
   "hse_versions",
@@ -141,6 +153,8 @@ export const hseIncidents = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Optional facility scope: `null` means an off-site or group incident. */
+    facilityId: uuid("facility_id"),
     reference: text("reference").notNull(),
     revision: integer("revision").notNull().default(1),
     status: text("status").$type<"open" | "closed">().notNull().default("open"),
@@ -149,7 +163,15 @@ export const hseIncidents = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
-  (t) => [index("hse_incidents_scope_idx").on(t.workspaceId, t.status)],
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "hse_incidents_workspace_facility_fk",
+    }),
+    index("hse_incidents_scope_idx").on(t.workspaceId, t.status),
+    index("hse_incidents_workspace_facility_idx").on(t.workspaceId, t.facilityId, t.status),
+  ],
 );
 export const hseIncidentEvents = pgTable(
   "hse_incident_events",

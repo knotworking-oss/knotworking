@@ -356,6 +356,7 @@ export const personOnlyActions: readonly PersonOnlyAction[] = [
   personOnly("haccp", "Sign off a day's CCP monitoring", "sign_off"),
   personOnly("haccp", "Sign off several plans' CCP monitoring at once", "sign_off"),
   personOnly("haccp", "Review a plan's hazard analysis", "sign_off"),
+  personOnly("haccp", "Sign off a plan at a covered facility", "sign_off"),
   personOnly("labels", "Approve product labels", "sign_off"),
   personOnly("specifications", "Approve specifications", "sign_off"),
   personOnly("testing", "Close test investigations", "sign_off"),

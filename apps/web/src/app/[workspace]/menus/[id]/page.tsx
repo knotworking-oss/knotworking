@@ -1,7 +1,7 @@
 import { allergens, allergenCodes } from "@knotworking/core";
 import Link from "next/link";
 import { getMenu } from "@/lib/api";
-import { MatrixExport } from "../matrix-export";
+import { MatrixExport, OutletPrint } from "../matrix-export";
 import { MenuEditLink } from "../menu-editor";
 
 export default async function MenuPage({ params }: { params: Promise<{ workspace: string; id: string }> }) {
@@ -10,15 +10,20 @@ export default async function MenuPage({ params }: { params: Promise<{ workspace
   const { menu, matrix, evaluatedAt } = data;
   return (
     <main className="workspace-content space-y-5 py-8">
-      <Link className="underline" href={`/${slug}/menus`}>
+      <Link className="underline print:hidden" href={`/${slug}/menus`}>
         Menus
       </Link>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="text-xl font-semibold">
           {menu.name}
+          {menu.outlets.length > 0 && (
+            <span className="block text-sm font-normal print:hidden">
+              {menu.outlets.map((o) => o.name).join(" · ")}
+            </span>
+          )}
           {menu.archived && " (archived)"}
         </h1>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-3 print:hidden">
           <MatrixExport data={data} />
           <MenuEditLink href={`/${slug}/menus/${id}/edit`}>Edit menu</MenuEditLink>
         </div>
@@ -29,7 +34,8 @@ export default async function MenuPage({ params }: { params: Promise<{ workspace
         list the allergen. Confirm current ingredients, preparation and cross-contact before advising a
         customer.
       </p>
-      <div className="overflow-x-auto rounded-md border">
+      <OutletPrint key={menu.id} data={data} />
+      <div className="overflow-x-auto rounded-md border print:hidden">
         <table className="w-full text-sm">
           <thead className="bg-muted">
             <tr>
@@ -59,7 +65,7 @@ export default async function MenuPage({ params }: { params: Promise<{ workspace
           </tbody>
         </table>
       </div>
-      <section className="space-y-2">
+      <section className="space-y-2 print:hidden">
         <h2 className="font-semibold">Source declarations</h2>
         {matrix.map((dish, index) => (
           <details key={index} className="rounded-md border p-3">

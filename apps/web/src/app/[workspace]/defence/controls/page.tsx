@@ -1,3 +1,5 @@
+import { selectedFacilityIds } from "@/lib/selected-facilities";
+import { SyncFacilityUrl } from "@/components/facilities";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
 import { getDefenceChecks, getDefenceControls } from "@/lib/api";
@@ -10,16 +12,18 @@ export default async function DefenceControlsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ status?: string }>;
+  searchParams: Promise<{ facility?: string; status?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const facilityIds = await selectedFacilityIds(slug, search.facility);
   const status = search.status === "all" ? "all" : "active";
   const [{ controls }, { checks }] = await Promise.all([
-    getDefenceControls(slug, status),
-    getDefenceChecks(slug, "all"),
+    getDefenceControls(slug, status, facilityIds),
+    getDefenceChecks(slug, "all", facilityIds),
   ]);
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Food defence</h1>
       </PageHeader>

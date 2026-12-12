@@ -1,7 +1,11 @@
 "use client";
 
-import { useWorkspaceToday } from "@/lib/workspace-time";
+import { useRecordFacility } from "@/components/record-facility";
+
+import { useWorkspaceTimeZone } from "@/lib/workspace-time";
 import {
+  facilityTimeZone,
+  todayInZone,
   pestActivityLabels,
   pestActivityLevels,
   pestDeviceKindLabels,
@@ -241,6 +245,7 @@ function DeviceDialog({ slug, areas, onClose }: { slug: string; areas: SiteArea[
   const [code, setCode] = useState("");
   const [location, setLocation] = useState("");
   const [area, setArea] = useState(NONE);
+  const { facilityId, picker } = useRecordFacility("site");
   return (
     <SiteDialog
       title="Add device"
@@ -255,13 +260,14 @@ function DeviceDialog({ slug, areas, onClose }: { slug: string; areas: SiteArea[
               kind,
               code: code.trim(),
               location: location.trim(),
-              ...(area !== NONE ? { areaId: area } : {}),
+              ...(area !== NONE ? { areaId: area } : facilityId ? { facilityId } : {}),
             },
           }),
         );
         return `${code.trim()} added`;
       }}
     >
+      {area === NONE && picker}
       <SelectField
         id="device-kind"
         label="Kind"
@@ -298,16 +304,22 @@ function VisitDialog({
   devices: PestDevice[];
   onClose: () => void;
 }) {
-  const today = useWorkspaceToday();
+  const zone = useWorkspaceTimeZone();
   const [contractor, setContractor] = useState("");
   const [technician, setTechnician] = useState("");
-  const [visitedOn, setVisitedOn] = useState(today);
+  const [visitDate, setVisitedOn] = useState<string | null>(null);
   const [nextVisitOn, setNextVisitOn] = useState("");
   const [summary, setSummary] = useState("");
   const [recommendations, setRecommendations] = useState("");
   const [actionsTaken, setActionsTaken] = useState("");
   const [rows, setRows] = useState<FindingRow[]>([]);
   const [seq, setSeq] = useState(0);
+  const { facilityId, facility, picker } = useRecordFacility(
+    "site",
+    rows.some((row) => row.device !== NONE),
+  );
+  const visitedOn = visitDate ?? todayInZone(facilityTimeZone(facility, zone));
+  const localDevices = devices.filter((d) => d.facilityId === facilityId);
 
   const add = (row: Partial<FindingRow>) => {
     setRows((prev) => [
@@ -340,6 +352,7 @@ function VisitDialog({
           siteApi().pest.visits.$post({
             param: { slug },
             json: {
+              ...(facilityId ? { facilityId } : {}),
               contractor: contractor.trim(),
               visitedOn,
               ...(text(technician) ? { technician: text(technician)! } : {}),
@@ -360,6 +373,7 @@ function VisitDialog({
         return "Visit recorded";
       }}
     >
+      {picker}
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField
           id="visit-contractor"
@@ -408,8 +422,8 @@ function VisitDialog({
               type="button"
               size="sm"
               variant="outline"
-              disabled={devices.length === 0}
-              onClick={() => devices.forEach((d) => add({ device: d.id }))}
+              disabled={localDevices.length === 0}
+              onClick={() => localDevices.forEach((d) => add({ device: d.id }))}
             >
               List every device
             </Button>
@@ -428,7 +442,7 @@ function VisitDialog({
                 onChange={(v) => patch(r.key, { device: v })}
                 options={[
                   [NONE, "Somewhere else"],
-                  ...devices.map((d) => [d.id, `${d.code} · ${d.location}`] as const),
+                  ...localDevices.map((d) => [d.id, `${d.code} · ${d.location}`] as const),
                 ]}
               />
             </div>

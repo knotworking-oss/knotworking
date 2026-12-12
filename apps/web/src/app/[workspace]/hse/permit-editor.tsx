@@ -18,7 +18,7 @@ export function PermitEditor({
   today: string;
   permit?: HsePermit;
 }) {
-  const { can } = useWorkspace(),
+  const { can, canInFacility } = useWorkspace(),
     router = useRouter();
   const [contractor, setContractor] = useState(p?.body.contractorRecordId ?? ""),
     [asset, setAsset] = useState(p?.assetId ?? ""),
@@ -76,7 +76,12 @@ export function PermitEditor({
       setBusy(false);
     }
   }
-  if (!can("hse", "write") || (p && p.status !== "draft"))
+  const canWrite = p
+    ? p.facilityId
+      ? canInFacility("hse", "write", p.facilityId)
+      : can("hse", "write")
+    : can("hse", "write");
+  if (!canWrite || (p && p.status !== "draft"))
     return (
       <p className="p-6 text-sm text-muted-foreground">A draft permit and HSE write access are required.</p>
     );

@@ -2,7 +2,7 @@ import { canSignOffSiteRecord, type ModuleId, type SiteFrequency } from "@knotwo
 import { type ChangeInput, type Executor, type Transaction, workspaceMembers } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
 import { ApiError, badRequest } from "../errors";
-import { audience, memberAccess } from "./notifications";
+import { audience, memberAccess, withFacility } from "./notifications";
 import { assetSummaries } from "./ports/assets";
 
 type AreaSummary = { id: string; code: string | null; name: string; status: string };
@@ -12,20 +12,37 @@ export const FUTURE_SKEW_MS = 5 * 60_000;
 
 // ─── Shared helpers ──────────────────────────────────────────────────────────
 
+/** Rows as clients see them: no workspace id, nor the upgrade-only `facilityDefaulted` flag. */
 export const strip = <T extends { workspaceId: string }>(row: T) => {
-  const { workspaceId: _ws, ...rest } = row;
-  return rest;
+  const { workspaceId: _ws, facilityDefaulted: _fd, ...rest } = row as T & { facilityDefaulted?: boolean };
+  return rest as Omit<T, "workspaceId" | "facilityDefaulted">;
 };
 export const stripSoft = <T extends { workspaceId: string; deletedAt: Date | null }>(row: T) => {
-  const { workspaceId: _ws, deletedAt: _deleted, ...rest } = row;
-  return rest;
+  const {
+    workspaceId: _ws,
+    deletedAt: _deleted,
+    facilityDefaulted: _fd,
+    ...rest
+  } = row as T & { facilityDefaulted?: boolean };
+  return rest as Omit<T, "workspaceId" | "deletedAt" | "facilityDefaulted">;
 };
+/**
+ * An upsert sync change of a row. `facilityId` stamps it for facility-scoped entities
+ * (docs/plans/multi-site.md): `recordChanges` refuses a required entity without one.
+ */
 export const change = (
   entity: ChangeInput["entity"],
-  row: { id: string; workspaceId: string; deletedAt?: Date | null },
+  row: { id: string; workspaceId: string; deletedAt?: Date | null; facilityDefaulted?: boolean },
+  facilityId?: string | null,
 ): ChangeInput => {
-  const { workspaceId: _ws, deletedAt: _deleted, ...data } = row;
-  return { entity, entityId: row.id, action: "upsert", data };
+  const { workspaceId: _ws, deletedAt: _deleted, facilityDefaulted: _fd, ...data } = row;
+  return {
+    entity,
+    entityId: row.id,
+    action: "upsert",
+    data,
+    ...(facilityId !== undefined ? { facilityId } : {}),
+  };
 };
 
 export const nameOf = (names: Map<string, string>, id: string | null) =>
@@ -88,9 +105,13 @@ export async function assertFourEyes(
   recordedBy: readonly (string | null)[],
   what: string,
   module: ModuleId,
+  facilityId?: string | null,
 ) {
   if (!recordedBy.includes(actorId)) return;
-  const managers = audience(await memberAccess(tx, workspaceId, active), module, "manage");
+  const allManagers = audience(await memberAccess(tx, workspaceId, active), module, "manage");
+  const managers = facilityId
+    ? await withFacility(tx, workspaceId, allManagers, facilityId, "full")
+    : allManagers;
   if (!canSignOffSiteRecord({ recordedBy, deciderId: actorId, managerIds: managers })) {
     throw new ApiError(
       403,

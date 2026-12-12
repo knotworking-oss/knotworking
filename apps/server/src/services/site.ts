@@ -1,4 +1,5 @@
 import {
+  ALL_FACILITIES,
   activityNeedsAction,
   actionableDueStates,
   pestTrendSeries,
@@ -22,6 +23,7 @@ import {
   storageMeasureDefaultUnits,
   storageUnitOf,
   type DueState,
+  type FacilityAccess,
   type ModuleId,
   type PestTrendFinding,
   type PestTrendQuery,
@@ -79,6 +81,9 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { assertArea, listAreas as listRegisterAreas } from "./ports/assets";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { facilityZone, facilityZoneMap, visibleActiveFacilities } from "./facility-time";
+import { assetFacilityId, newRecordFacility } from "./food-safety-facilities";
 import { workspaceTimeZone } from "./time-zone";
 import { deliverNotifications, notifyReadingOutOfLimit, type NotificationRow } from "./notifications";
 import { userNames } from "./ports/production";
@@ -116,6 +121,12 @@ import { checklistDueItems, pendingSiteChecks } from "./checklists";
  * - **What's due** is computed on read from the frequencies and the last records.
  *
  * Nothing is in the bootstrap; every write goes to the sync log, filtered by module access.
+ *
+ * Facility scope (docs/plans/multi-site.md, phase 3): pest devices, visits, glass items, checks and
+ * breakages, storage units, readings and corrective actions each carry their facility (an area's or
+ * unit's when they have one, else the one chosen), stamped on their sync changes. Lists are limited
+ * to the caller's facilities (`access`), gets of another facility's record are `404`, and writes
+ * need write access there. "What's due" is per facility, in each facility's time zone.
  */
 
 type DeviceRow = typeof sitePestDevices.$inferSelect;
@@ -138,8 +149,13 @@ function reviewOnEntry(source: SiteSource, actorId: string, at: Date) {
 // ─── Areas (the asset register) ──────────────────────────────────────────────
 
 /** Live areas of the asset register: where devices, items, assets, units and checklists are. */
-export async function listAreas(db: Database, workspaceId: string) {
-  return { areas: await listRegisterAreas(db, workspaceId) };
+export async function listAreas(
+  db: Database,
+  workspaceId: string,
+  access: FacilityAccess,
+  facilityIds?: readonly string[],
+) {
+  return { areas: await listRegisterAreas(db, workspaceId, access, facilityIds) };
 }
 
 /** `code` must be free among live rows of a table that has `workspaceId`, `code` and `deletedAt`. */
@@ -165,11 +181,47 @@ async function assertCodeFree(
   if (taken) throw new ApiError(409, "code_taken", `Another ${what} uses the code "${code}"`);
 }
 
+// ─── Facilities ──────────────────────────────────────────────────────────────
+
+/**
+ * A register entry's facility after an edit: unchanged unless the area or facility changes. A new
+ * area at a facility decides it; a facility asked for must agree. The caller needs write access at
+ * the new facility as well as the old one.
+ */
+async function movedFacility(
+  tx: Executor,
+  workspaceId: string,
+  actorId: string,
+  access: FacilityAccess,
+  current: { facilityId: string; areaId: string | null },
+  patch: { areaId?: string | null | undefined; facilityId?: string | undefined },
+  what: string,
+): Promise<string> {
+  if (patch.areaId === undefined && patch.facilityId === undefined) return current.facilityId;
+  const areaId = patch.areaId !== undefined ? patch.areaId : current.areaId;
+  const anchor = await assetFacilityId(tx, workspaceId, areaId);
+  const requested = patch.facilityId ?? (anchor ? undefined : current.facilityId);
+  return newRecordFacility(tx, workspaceId, actorId, access, anchor, requested, what);
+}
+
+/**
+ * When a register entry moves to another facility, members who saw it at the old one drop it: a
+ * delete stamped with the old facility, sent before the upsert stamped with the new one.
+ */
+const movedAway = (entity: ChangeInput["entity"], id: string, from: string, to: string): ChangeInput[] =>
+  from === to ? [] : [{ entity, entityId: id, action: "delete", facilityId: from }];
+
 // ─── Pest control ────────────────────────────────────────────────────────────
 
 const notCorrectedVisit = sql`not exists (select 1 from ${sitePestVisits} c where c.corrects_visit_id = ${sitePestVisits.id})`;
 
-async function findDevice(db: Executor, workspaceId: string, id: string) {
+async function findDevice(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(sitePestDevices)
@@ -181,6 +233,7 @@ async function findDevice(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Pest control device");
+  assertFacilityAccess(access, row.facilityId, needed, "Pest control device");
   return row;
 }
 
@@ -202,6 +255,13 @@ async function lastFindings(db: Executor, workspaceId: string, deviceIds: string
     })
     .from(sitePestFindings)
     .innerJoin(sitePestVisits, eq(sitePestVisits.id, sitePestFindings.visitId))
+    .innerJoin(
+      sitePestDevices,
+      and(
+        eq(sitePestDevices.id, sitePestFindings.deviceId),
+        eq(sitePestDevices.facilityId, sitePestVisits.facilityId),
+      ),
+    )
     .where(
       and(
         eq(sitePestFindings.workspaceId, workspaceId),
@@ -218,10 +278,16 @@ async function lastFindings(db: Executor, workspaceId: string, deviceIds: string
   return new Map(rows.map((r) => [r.deviceId!, r]));
 }
 
-export async function listPestDevices(db: Database, workspaceId: string, query: PestDeviceListQuery) {
+export async function listPestDevices(
+  db: Database,
+  workspaceId: string,
+  query: PestDeviceListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(sitePestDevices.workspaceId, workspaceId),
     isNull(sitePestDevices.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), sitePestDevices.facilityId),
   ];
   if (query.status !== "all") where.push(eq(sitePestDevices.status, query.status));
   const rows = await db
@@ -256,17 +322,27 @@ export async function createPestDevice(
   workspaceId: string,
   actorId: string,
   input: PestDeviceCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     await assertCodeFree(tx, sitePestDevices, workspaceId, input.code, "pest control device");
     if (input.areaId) await assertArea(tx, workspaceId, input.areaId);
-    const { id, ...fields } = input;
+    const { id, facilityId: requested, ...fields } = input;
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      await assetFacilityId(tx, workspaceId, input.areaId),
+      requested,
+      "pest control device",
+    );
     const [created] = await tx
       .insert(sitePestDevices)
-      .values({ ...(id ? { id } : {}), ...fields, workspaceId })
+      .values({ ...(id ? { id } : {}), ...fields, facilityId, workspaceId })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_pest_device", created!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_pest_device", created!, facilityId)]);
     return created!;
   });
   return (await describeDevices(db, workspaceId, [row]))[0]!;
@@ -278,19 +354,32 @@ export async function updatePestDevice(
   actorId: string,
   id: string,
   patch: PestDeviceUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findDevice(tx, workspaceId, id);
+    const device = await findDevice(tx, workspaceId, id, access, "write");
     if (patch.code)
       await assertCodeFree(tx, sitePestDevices, workspaceId, patch.code, "pest control device", id);
     if (patch.areaId) await assertArea(tx, workspaceId, patch.areaId);
+    const facilityId = await movedFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      device,
+      patch,
+      "pest control device",
+    );
     const [updated] = await tx
       .update(sitePestDevices)
-      .set(patch)
+      .set({ ...patch, facilityId })
       .where(eq(sitePestDevices.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_pest_device", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      ...movedAway("site_pest_device", id, device.facilityId, facilityId),
+      change("site_pest_device", updated!, facilityId),
+    ]);
     return updated!;
   });
   return (await describeDevices(db, workspaceId, [row]))[0]!;
@@ -337,8 +426,17 @@ async function describeVisits(db: Executor, rows: VisitRow[]) {
  * Findings of the visits in a range that no correction replaced, as sightings over time per
  * device, area or pest (`pestTrendSeries`).
  */
-export async function getPestTrends(db: Database, workspaceId: string, query: PestTrendQuery) {
-  const where: (SQL | undefined)[] = [eq(sitePestVisits.workspaceId, workspaceId), notCorrectedVisit];
+export async function getPestTrends(
+  db: Database,
+  workspaceId: string,
+  query: PestTrendQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(sitePestVisits.workspaceId, workspaceId),
+    notCorrectedVisit,
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), sitePestVisits.facilityId),
+  ];
   // Visit dates are calendar dates, compared as such.
   if (query.from) where.push(gte(sitePestVisits.visitedOn, query.from));
   if (query.to) where.push(sql`${sitePestVisits.visitedOn} <= ${query.to}`);
@@ -377,18 +475,32 @@ export async function getPestTrends(db: Database, workspaceId: string, query: Pe
   };
 }
 
-export async function getPestVisit(db: Executor, workspaceId: string, id: string) {
+export async function getPestVisit(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select()
     .from(sitePestVisits)
     .where(and(eq(sitePestVisits.id, id), eq(sitePestVisits.workspaceId, workspaceId)));
   if (!row) throw notFound("Pest control visit");
+  assertFacilityAccess(access, row.facilityId, "read", "Pest control visit");
   return (await describeVisits(db, [row]))[0]!;
 }
 
 /** Visits, newest first. */
-export async function listPestVisits(db: Database, workspaceId: string, query: PestVisitListQuery) {
-  const where: (SQL | undefined)[] = [eq(sitePestVisits.workspaceId, workspaceId)];
+export async function listPestVisits(
+  db: Database,
+  workspaceId: string,
+  query: PestVisitListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(sitePestVisits.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), sitePestVisits.facilityId),
+  ];
   if (query.from) where.push(gte(sitePestVisits.visitedOn, query.from));
   if (query.to) where.push(sql`${sitePestVisits.visitedOn} <= ${query.to}`);
   if (query.deviceId) {
@@ -427,31 +539,48 @@ async function insertVisit(
   actorId: string,
   source: SiteSource,
   input: VisitInput & { id?: string | undefined },
-  correction?: { originalId: string; reason: string },
+  correction?: { originalId: string; reason: string; facilityId: string },
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const timeZone = await workspaceTimeZone(tx, workspaceId);
+  const deviceIds = [...new Set(input.findings.map((f) => f.deviceId).filter((d): d is string => !!d))];
+  const found = deviceIds.length
+    ? await tx
+        .select({ id: sitePestDevices.id, facilityId: sitePestDevices.facilityId })
+        .from(sitePestDevices)
+        .where(
+          and(
+            eq(sitePestDevices.workspaceId, workspaceId),
+            isNull(sitePestDevices.deletedAt),
+            inArray(sitePestDevices.id, deviceIds),
+          ),
+        )
+    : [];
+  if (found.length !== deviceIds.length) throw notFound("Pest control device");
+  // A visit is to one facility: its devices' (they must all be there), else the one chosen.
+  for (const device of found) assertFacilityAccess(access, device.facilityId, "read", "Pest control device");
+  const deviceFacilities = [...new Set(found.map((d) => d.facilityId))];
+  if (deviceFacilities.length > 1) {
+    throw new ApiError(409, "facility_mismatch", "A visit's devices must all be at one facility");
+  }
+  const facilityId = await newRecordFacility(
+    tx,
+    workspaceId,
+    actorId,
+    access,
+    correction?.facilityId ?? deviceFacilities[0],
+    input.facilityId,
+    "pest control visit",
+  );
+  const timeZone = await facilityZone(tx, workspaceId, facilityId);
   if (input.visitedOn > todayInZone(timeZone, Date.now() + FUTURE_SKEW_MS)) {
     throw badRequest("A visit can't be dated in the future");
-  }
-  const deviceIds = [...new Set(input.findings.map((f) => f.deviceId).filter((d): d is string => !!d))];
-  if (deviceIds.length) {
-    const found = await tx
-      .select({ id: sitePestDevices.id })
-      .from(sitePestDevices)
-      .where(
-        and(
-          eq(sitePestDevices.workspaceId, workspaceId),
-          isNull(sitePestDevices.deletedAt),
-          inArray(sitePestDevices.id, deviceIds),
-        ),
-      );
-    if (found.length !== deviceIds.length) throw notFound("Pest control device");
   }
   const [visit] = await tx
     .insert(sitePestVisits)
     .values({
       ...(input.id ? { id: input.id } : {}),
       workspaceId,
+      facilityId,
       contractor: input.contractor,
       technician: input.technician ?? null,
       visitedOn: input.visitedOn,
@@ -484,8 +613,8 @@ async function insertVisit(
         .returning()
     : [];
   await recordChanges(tx, workspaceId, actorId, [
-    change("site_pest_visit", visit!),
-    ...findings.map((f) => change("site_pest_finding", f)),
+    change("site_pest_visit", visit!, facilityId),
+    ...findings.map((f) => change("site_pest_finding", f, facilityId)),
   ]);
   return visit!.id;
 }
@@ -496,13 +625,14 @@ export async function recordPestVisit(
   workspaceId: string,
   actorId: string,
   input: PestVisitCreateInput,
-  options: { source: SiteSource },
+  options: { source: SiteSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    return insertVisit(tx, workspaceId, actorId, options.source, input);
+    return insertVisit(tx, workspaceId, actorId, options.source, input, undefined, access);
   });
-  return getPestVisit(db, workspaceId, id);
+  return getPestVisit(db, workspaceId, id, access);
 }
 
 /** Corrects a visit: the whole visit again, pointing at the one it replaces. A person's act (the route). */
@@ -512,6 +642,7 @@ export async function correctPestVisit(
   actorId: string,
   id: string,
   input: PestVisitCorrectInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -520,22 +651,37 @@ export async function correctPestVisit(
       .from(sitePestVisits)
       .where(and(eq(sitePestVisits.id, id), eq(sitePestVisits.workspaceId, workspaceId)));
     if (!original) throw notFound("Pest control visit");
+    assertFacilityAccess(access, original.facilityId, "write", "Pest control visit");
     const [already] = await tx
       .select({ id: sitePestVisits.id })
       .from(sitePestVisits)
       .where(eq(sitePestVisits.correctsVisitId, id));
     if (already) throw new ApiError(409, "already_corrected", "This visit has already been corrected");
     const { reason, ...visit } = input;
-    return insertVisit(tx, workspaceId, actorId, "manual", visit, { originalId: id, reason });
+    return insertVisit(
+      tx,
+      workspaceId,
+      actorId,
+      "manual",
+      visit,
+      { originalId: id, reason, facilityId: original.facilityId },
+      access,
+    );
   });
-  return getPestVisit(db, workspaceId, newId);
+  return getPestVisit(db, workspaceId, newId, access);
 }
 
 // ─── Glass and brittle plastics ──────────────────────────────────────────────
 
 const notCorrectedGlassCheck = sql`not exists (select 1 from ${siteGlassChecks} c where c.corrects_check_id = ${siteGlassChecks.id})`;
 
-async function findGlassItem(db: Executor, workspaceId: string, id: string) {
+async function findGlassItem(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(siteGlassItems)
@@ -547,6 +693,7 @@ async function findGlassItem(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Glass register item");
+  assertFacilityAccess(access, row.facilityId, needed, "Glass register item");
   return row;
 }
 
@@ -560,6 +707,7 @@ async function lastGlassChecks(db: Executor, workspaceId: string, itemIds: strin
       and(
         eq(siteGlassChecks.workspaceId, workspaceId),
         inArray(siteGlassChecks.itemId, itemIds),
+        sql`exists (select 1 from ${siteGlassItems} where ${siteGlassItems.id} = ${siteGlassChecks.itemId} and ${siteGlassItems.facilityId} = ${siteGlassChecks.facilityId})`,
         notCorrectedGlassCheck,
       ),
     )
@@ -573,7 +721,10 @@ async function lastGlassChecks(db: Executor, workspaceId: string, itemIds: strin
 }
 
 async function describeGlassItems(db: Executor, workspaceId: string, rows: GlassItemRow[]) {
-  const timeZone = await workspaceTimeZone(db, workspaceId);
+  const [workspaceZone, zones] = await Promise.all([
+    workspaceTimeZone(db, workspaceId),
+    facilityZoneMap(db, workspaceId),
+  ]);
   const [areas, last] = await Promise.all([
     areasById(
       db,
@@ -588,6 +739,7 @@ async function describeGlassItems(db: Executor, workspaceId: string, rows: Glass
   return rows.map((row) => {
     const check = last.get(row.id) ?? null;
     const frequency = { every: row.checkEvery, unit: row.checkUnit };
+    const timeZone = zones.get(row.facilityId) ?? workspaceZone;
     const due = siteCheckDueState({ frequency, lastAt: check?.checkedAt ?? null, timeZone });
     return {
       ...stripSoft(row),
@@ -602,10 +754,16 @@ async function describeGlassItems(db: Executor, workspaceId: string, rows: Glass
   });
 }
 
-export async function listGlassItems(db: Database, workspaceId: string, query: GlassItemListQuery) {
+export async function listGlassItems(
+  db: Database,
+  workspaceId: string,
+  query: GlassItemListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(siteGlassItems.workspaceId, workspaceId),
     isNull(siteGlassItems.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteGlassItems.facilityId),
   ];
   if (query.areaId) where.push(eq(siteGlassItems.areaId, query.areaId));
   if (query.status !== "all") where.push(eq(siteGlassItems.status, query.status));
@@ -625,21 +783,33 @@ export async function createGlassItem(
   workspaceId: string,
   actorId: string,
   input: GlassItemCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     await assertArea(tx, workspaceId, input.areaId);
-    const { id, checkFrequency, ...fields } = input;
+    const { id, checkFrequency, facilityId: requested, ...fields } = input;
+    // A glass item is where its area is.
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      await assetFacilityId(tx, workspaceId, input.areaId),
+      requested,
+      "glass register item",
+    );
     const [created] = await tx
       .insert(siteGlassItems)
       .values({
         ...(id ? { id } : {}),
         ...fields,
         ...glassFrequencyColumns(checkFrequency),
+        facilityId,
         workspaceId,
       } as typeof siteGlassItems.$inferInsert)
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_glass_item", created!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_glass_item", created!, facilityId)]);
     return created!;
   });
   return (await describeGlassItems(db, workspaceId, [row]))[0]!;
@@ -651,18 +821,31 @@ export async function updateGlassItem(
   actorId: string,
   id: string,
   patch: GlassItemUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findGlassItem(tx, workspaceId, id);
+    const item = await findGlassItem(tx, workspaceId, id, access, "write");
     if (patch.areaId) await assertArea(tx, workspaceId, patch.areaId);
+    const facilityId = await movedFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      item,
+      { areaId: patch.areaId },
+      "glass register item",
+    );
     const { checkFrequency, ...fields } = patch;
     const [updated] = await tx
       .update(siteGlassItems)
-      .set({ ...fields, ...glassFrequencyColumns(checkFrequency) })
+      .set({ ...fields, ...glassFrequencyColumns(checkFrequency), facilityId })
       .where(eq(siteGlassItems.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_glass_item", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      ...movedAway("site_glass_item", id, item.facilityId, facilityId),
+      change("site_glass_item", updated!, facilityId),
+    ]);
     return updated!;
   });
   return (await describeGlassItems(db, workspaceId, [row]))[0]!;
@@ -705,17 +888,31 @@ async function describeGlassChecks(db: Executor, rows: GlassCheckRow[]) {
   });
 }
 
-export async function getGlassCheck(db: Executor, workspaceId: string, id: string) {
+export async function getGlassCheck(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select()
     .from(siteGlassChecks)
     .where(and(eq(siteGlassChecks.id, id), eq(siteGlassChecks.workspaceId, workspaceId)));
   if (!row) throw notFound("Glass check");
+  assertFacilityAccess(access, row.facilityId, "read", "Glass check");
   return (await describeGlassChecks(db, [row]))[0]!;
 }
 
-export async function listGlassChecks(db: Database, workspaceId: string, query: GlassCheckListQuery) {
-  const where: (SQL | undefined)[] = [eq(siteGlassChecks.workspaceId, workspaceId)];
+export async function listGlassChecks(
+  db: Database,
+  workspaceId: string,
+  query: GlassCheckListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(siteGlassChecks.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteGlassChecks.facilityId),
+  ];
   if (query.itemId) where.push(eq(siteGlassChecks.itemId, query.itemId));
   if (query.areaId) where.push(eq(siteGlassChecks.areaId, query.areaId));
   // `from` and `to` are inclusive local dates in the workspace's time zone.
@@ -747,6 +944,7 @@ export async function recordGlassChecks(
   workspaceId: string,
   actorId: string,
   input: GlassChecksCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const ids = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -762,6 +960,8 @@ export async function recordGlassChecks(
         ),
       );
     if (items.length !== wanted.length) throw notFound("Glass register item");
+    // Each check is where its item is: the caller writes at every item's facility.
+    for (const item of items) assertFacilityAccess(access, item.facilityId, "write", "Glass register item");
     const removed = items.find((i) => i.status === "removed");
     if (removed) {
       throw new ApiError(409, "item_removed", `${removed.description} was removed from the register`);
@@ -773,6 +973,7 @@ export async function recordGlassChecks(
       .values(
         input.checks.map((c) => ({
           workspaceId,
+          facilityId: itemById.get(c.itemId)!.facilityId,
           itemId: c.itemId,
           areaId: itemById.get(c.itemId)!.areaId,
           condition: c.condition,
@@ -786,7 +987,7 @@ export async function recordGlassChecks(
       tx,
       workspaceId,
       actorId,
-      rows.map((r) => change("site_glass_check", r)),
+      rows.map((r) => change("site_glass_check", r, r.facilityId)),
     );
     return rows.map((r) => r.id);
   });
@@ -805,6 +1006,7 @@ export async function correctGlassCheck(
   actorId: string,
   id: string,
   input: GlassCheckCorrectInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -813,6 +1015,7 @@ export async function correctGlassCheck(
       .from(siteGlassChecks)
       .where(and(eq(siteGlassChecks.id, id), eq(siteGlassChecks.workspaceId, workspaceId)));
     if (!original) throw notFound("Glass check");
+    assertFacilityAccess(access, original.facilityId, "write", "Glass check");
     const [already] = await tx
       .select({ id: siteGlassChecks.id })
       .from(siteGlassChecks)
@@ -822,6 +1025,7 @@ export async function correctGlassCheck(
       .insert(siteGlassChecks)
       .values({
         workspaceId,
+        facilityId: original.facilityId,
         itemId: original.itemId,
         areaId: original.areaId,
         condition: input.condition,
@@ -832,10 +1036,10 @@ export async function correctGlassCheck(
         correctionReason: input.reason,
       })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_glass_check", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_glass_check", row!, row!.facilityId)]);
     return row!.id;
   });
-  return getGlassCheck(db, workspaceId, newId);
+  return getGlassCheck(db, workspaceId, newId, access);
 }
 
 // Breakages ---------------------------------------------------------------
@@ -870,22 +1074,42 @@ async function describeBreakages(db: Executor, rows: BreakageRow[]) {
   });
 }
 
-async function findBreakage(db: Executor, workspaceId: string, id: string) {
+async function findBreakage(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(siteGlassBreakages)
     .where(and(eq(siteGlassBreakages.id, id), eq(siteGlassBreakages.workspaceId, workspaceId)));
   if (!row) throw notFound("Glass breakage");
+  assertFacilityAccess(access, row.facilityId, needed, "Glass breakage");
   return row;
 }
 
-export async function getGlassBreakage(db: Executor, workspaceId: string, id: string) {
-  return (await describeBreakages(db, [await findBreakage(db, workspaceId, id)]))[0]!;
+export async function getGlassBreakage(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  return (await describeBreakages(db, [await findBreakage(db, workspaceId, id, access)]))[0]!;
 }
 
 /** Breakages, open ones first. */
-export async function listGlassBreakages(db: Database, workspaceId: string, query: GlassBreakageListQuery) {
-  const where: (SQL | undefined)[] = [eq(siteGlassBreakages.workspaceId, workspaceId)];
+export async function listGlassBreakages(
+  db: Database,
+  workspaceId: string,
+  query: GlassBreakageListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(siteGlassBreakages.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteGlassBreakages.facilityId),
+  ];
   if (query.status !== "all") where.push(eq(siteGlassBreakages.status, query.status));
   if (query.areaId) where.push(eq(siteGlassBreakages.areaId, query.areaId));
   // `from` and `to` are inclusive local dates in the workspace's time zone.
@@ -919,21 +1143,34 @@ export async function createGlassBreakage(
   workspaceId: string,
   actorId: string,
   input: GlassBreakageCreateInput,
-  options: { source: SiteSource },
+  options: { source: SiteSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     await assertArea(tx, workspaceId, input.areaId);
+    let anchor = await assetFacilityId(tx, workspaceId, input.areaId);
     if (input.itemId) {
-      const item = await findGlassItem(tx, workspaceId, input.itemId);
+      const item = await findGlassItem(tx, workspaceId, input.itemId, access);
       if (item.areaId !== input.areaId) throw badRequest("That item is in a different area");
+      anchor ??= item.facilityId;
     }
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      anchor,
+      input.facilityId,
+      "glass breakage",
+    );
     const now = new Date();
     const [row] = await tx
       .insert(siteGlassBreakages)
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         areaId: input.areaId,
         itemId: input.itemId ?? null,
         occurredAt: momentOf(input.occurredAt, now),
@@ -945,10 +1182,10 @@ export async function createGlassBreakage(
         updatedBy: actorId,
       })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_glass_breakage", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_glass_breakage", row!, facilityId)]);
     return row!.id;
   });
-  return getGlassBreakage(db, workspaceId, id);
+  return getGlassBreakage(db, workspaceId, id, access);
 }
 
 /** Records what was quarantined and the clean-down while the breakage is open. */
@@ -958,10 +1195,11 @@ export async function updateGlassBreakage(
   actorId: string,
   id: string,
   patch: GlassBreakageUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const row = await findBreakage(tx, workspaceId, id);
+    const row = await findBreakage(tx, workspaceId, id, access, "write");
     if (row.status !== "open") {
       throw new ApiError(409, "breakage_released", "This breakage was released and can't change");
     }
@@ -978,9 +1216,9 @@ export async function updateGlassBreakage(
       })
       .where(eq(siteGlassBreakages.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_glass_breakage", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_glass_breakage", updated!, row.facilityId)]);
   });
-  return getGlassBreakage(db, workspaceId, id);
+  return getGlassBreakage(db, workspaceId, id, access);
 }
 
 /**
@@ -996,10 +1234,11 @@ export async function releaseGlassBreakage(
   active: readonly ModuleId[],
   id: string,
   input: GlassBreakageReleaseInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const row = await findBreakage(tx, workspaceId, id);
+    const row = await findBreakage(tx, workspaceId, id, access, "write");
     if (row.status !== "open") {
       throw new ApiError(409, "already_released", "This area has already been released");
     }
@@ -1027,9 +1266,9 @@ export async function releaseGlassBreakage(
       .where(and(eq(siteGlassBreakages.id, id), eq(siteGlassBreakages.status, "open")))
       .returning();
     if (!updated) throw new ApiError(409, "already_released", "This area has already been released");
-    await recordChanges(tx, workspaceId, actorId, [change("site_glass_breakage", updated)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_glass_breakage", updated, row.facilityId)]);
   });
-  return getGlassBreakage(db, workspaceId, id);
+  return getGlassBreakage(db, workspaceId, id, access);
 }
 
 // ─── Storage temperatures ────────────────────────────────────────────────────
@@ -1037,7 +1276,13 @@ export async function releaseGlassBreakage(
 const notCorrectedReading = sql`not exists (select 1 from ${siteStorageReadings} c where c.corrects_reading_id = ${siteStorageReadings.id})`;
 const notRejectedReading = ne(siteStorageReadings.reviewStatus, "rejected");
 
-async function findUnit(db: Executor, workspaceId: string, id: string) {
+async function findUnit(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(siteStorageUnits)
@@ -1049,6 +1294,7 @@ async function findUnit(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Storage unit");
+  assertFacilityAccess(access, row.facilityId, needed, "Storage unit");
   return row;
 }
 
@@ -1062,6 +1308,7 @@ async function lastReadings(db: Executor, workspaceId: string, unitIds: string[]
       and(
         eq(siteStorageReadings.workspaceId, workspaceId),
         inArray(siteStorageReadings.unitId, unitIds),
+        sql`exists (select 1 from ${siteStorageUnits} where ${siteStorageUnits.id} = ${siteStorageReadings.unitId} and ${siteStorageUnits.facilityId} = ${siteStorageReadings.facilityId})`,
         notCorrectedReading,
         notRejectedReading,
       ),
@@ -1085,7 +1332,10 @@ const limitsOf = (row: { limitMin: number | null; limitMax: number | null }) => 
 });
 
 async function describeUnits(db: Executor, workspaceId: string, rows: UnitRow[]) {
-  const timeZone = await workspaceTimeZone(db, workspaceId);
+  const [workspaceZone, zones] = await Promise.all([
+    workspaceTimeZone(db, workspaceId),
+    facilityZoneMap(db, workspaceId),
+  ]);
   const [areas, last] = await Promise.all([
     areasById(
       db,
@@ -1117,16 +1367,26 @@ async function describeUnits(db: Executor, workspaceId: string, rows: UnitRow[])
         : null,
       due:
         row.status === "active"
-          ? siteCheckDueState({ frequency: unitFrequency(row), lastAt: reading?.checkedAt ?? null, timeZone })
+          ? siteCheckDueState({
+              frequency: unitFrequency(row),
+              lastAt: reading?.checkedAt ?? null,
+              timeZone: zones.get(row.facilityId) ?? workspaceZone,
+            })
           : null,
     };
   });
 }
 
-export async function listStorageUnits(db: Database, workspaceId: string, query: StorageUnitListQuery) {
+export async function listStorageUnits(
+  db: Database,
+  workspaceId: string,
+  query: StorageUnitListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(siteStorageUnits.workspaceId, workspaceId),
     isNull(siteStorageUnits.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteStorageUnits.facilityId),
   ];
   if (query.kind) where.push(eq(siteStorageUnits.kind, query.kind));
   if (query.measure) where.push(eq(siteStorageUnits.measure, query.measure));
@@ -1147,12 +1407,22 @@ export async function createStorageUnit(
   workspaceId: string,
   actorId: string,
   input: StorageUnitCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     if (input.code) await assertCodeFree(tx, siteStorageUnits, workspaceId, input.code, "storage unit");
     if (input.areaId) await assertArea(tx, workspaceId, input.areaId);
-    const { id, readingFrequency, ...fields } = input;
+    const { id, readingFrequency, facilityId: requested, ...fields } = input;
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      await assetFacilityId(tx, workspaceId, input.areaId),
+      requested,
+      "storage unit",
+    );
     const [created] = await tx
       .insert(siteStorageUnits)
       .values({
@@ -1161,10 +1431,11 @@ export async function createStorageUnit(
         // The measure's own unit (°C, %RH, Pa) unless one was given.
         unit: storageUnitOf(input.measure, input.unit),
         ...unitFrequencyColumns(readingFrequency),
+        facilityId,
         workspaceId,
       } as typeof siteStorageUnits.$inferInsert)
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_storage_unit", created!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_storage_unit", created!, facilityId)]);
     return created!;
   });
   return (await describeUnits(db, workspaceId, [row]))[0]!;
@@ -1180,10 +1451,12 @@ export async function updateStorageUnit(
   actorId: string,
   id: string,
   patch: StorageUnitUpdateInput,
+  access: FacilityAccess,
+  canManage: boolean,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const unit = await findUnit(tx, workspaceId, id);
+    const unit = await findUnit(tx, workspaceId, id, access, "write");
     if (patch.code) await assertCodeFree(tx, siteStorageUnits, workspaceId, patch.code, "storage unit", id);
     if (patch.areaId) await assertArea(tx, workspaceId, patch.areaId);
     const min = patch.limitMin !== undefined ? patch.limitMin : unit.limitMin;
@@ -1215,17 +1488,42 @@ export async function updateStorageUnit(
       unitText = patch.unit ?? storageMeasureDefaultUnits[patch.measure] ?? undefined;
       if (!unitText) throw badRequest("Give the unit this measure is read in");
     }
+    // Moving a unit moves its future readings; past readings stay where they were taken.
+    const facilityId = await movedFacility(tx, workspaceId, actorId, access, unit, patch, "storage unit");
+    if (facilityId !== unit.facilityId) {
+      if (!access.all)
+        throw new ApiError(
+          403,
+          "facility_scope_required",
+          "Moving a storage unit requires access to every facility",
+        );
+      if (!canManage)
+        throw new ApiError(403, "module_forbidden", "Moving a storage unit requires manage access to Site");
+    }
     const { readingFrequency, ...fields } = patch;
     const [updated] = await tx
       .update(siteStorageUnits)
       .set({
         ...fields,
+        facilityId,
         ...(unitText !== undefined ? { unit: unitText } : {}),
         ...unitFrequencyColumns(readingFrequency),
       })
       .where(eq(siteStorageUnits.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_storage_unit", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      ...(facilityId === unit.facilityId
+        ? []
+        : [unit.facilityId, facilityId].map((site): ChangeInput => ({
+            entity: "facility_scope",
+            entityId: site,
+            action: "upsert",
+            facilityId: site,
+            data: { reason: "reassigned" },
+          }))),
+      ...movedAway("site_storage_unit", id, unit.facilityId, facilityId),
+      change("site_storage_unit", updated!, facilityId),
+    ]);
     return updated!;
   });
   return (await describeUnits(db, workspaceId, [row]))[0]!;
@@ -1275,18 +1573,32 @@ async function describeReadings(db: Executor, rows: ReadingRow[]) {
   });
 }
 
-export async function getStorageReading(db: Executor, workspaceId: string, id: string) {
+export async function getStorageReading(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select()
     .from(siteStorageReadings)
     .where(and(eq(siteStorageReadings.id, id), eq(siteStorageReadings.workspaceId, workspaceId)));
   if (!row) throw notFound("Storage reading");
+  assertFacilityAccess(access, row.facilityId, "read", "Storage reading");
   return (await describeReadings(db, [row]))[0]!;
 }
 
 /** Storage readings, newest first. */
-export async function listStorageReadings(db: Database, workspaceId: string, query: StorageReadingListQuery) {
-  const where: (SQL | undefined)[] = [eq(siteStorageReadings.workspaceId, workspaceId)];
+export async function listStorageReadings(
+  db: Database,
+  workspaceId: string,
+  query: StorageReadingListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(siteStorageReadings.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteStorageReadings.facilityId),
+  ];
   if (query.unitId) where.push(eq(siteStorageReadings.unitId, query.unitId));
   // `from` and `to` are inclusive local dates in the workspace's time zone.
   const zone = query.from || query.to ? await workspaceTimeZone(db, workspaceId) : null;
@@ -1328,6 +1640,8 @@ function excursionAction(
 ) {
   return {
     workspaceId,
+    // The excursion is where the reading was taken.
+    facilityId: reading.facilityId,
     title:
       `${unit.name}: ${describeStorageReading(reading.value, reading.unit)} (limit ${describeStorageLimits(limitsOf(reading), reading.unit)})`.slice(
         0,
@@ -1355,12 +1669,14 @@ export async function recordStorageReading(
   workspaceId: string,
   actorId: string,
   input: StorageReadingCreateInput,
-  options: { source: SiteSource },
+  options: { source: SiteSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   let notified: NotificationRow[] = [];
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const unit = await findUnit(tx, workspaceId, input.unitId);
+    // A reading is taken where its unit is: the caller writes there.
+    const unit = await findUnit(tx, workspaceId, input.unitId, access, "write");
     if (unit.status === "archived") {
       throw new ApiError(
         409,
@@ -1375,6 +1691,7 @@ export async function recordStorageReading(
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId: unit.facilityId,
         unitId: unit.id,
         value: input.value,
         ...limitsOf(unit),
@@ -1388,23 +1705,24 @@ export async function recordStorageReading(
         ...reviewOnEntry(options.source, actorId, now),
       })
       .returning();
-    const changes: ChangeInput[] = [change("site_storage_reading", reading!)];
+    const changes: ChangeInput[] = [change("site_storage_reading", reading!, reading!.facilityId)];
     if (!evaluation.withinLimits) {
       const [action] = await tx
         .insert(siteCorrectiveActions)
         .values(excursionAction(workspaceId, actorId, options.source, unit, reading!, input.correctiveAction))
         .returning();
-      changes.push(change("site_corrective_action", action!));
+      changes.push(change("site_corrective_action", action!, action!.facilityId));
       notified = await notifyReadingOutOfLimit(tx, workspaceId, actorId, "site", {
         id: reading!.id,
         title: action!.title,
+        facilityId: reading!.facilityId,
       });
     }
     await recordChanges(tx, workspaceId, actorId, changes);
     return reading!.id;
   });
   void deliverNotifications(db, notified);
-  return getStorageReading(db, workspaceId, id);
+  return getStorageReading(db, workspaceId, id, access);
 }
 
 /**
@@ -1423,8 +1741,9 @@ export async function correctStorageReading(
   actorId: string,
   id: string,
   input: StorageReadingCorrectInput,
-  options: { canManage: boolean },
+  options: { canManage: boolean; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   let notified: NotificationRow[] = [];
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -1433,6 +1752,7 @@ export async function correctStorageReading(
       .from(siteStorageReadings)
       .where(and(eq(siteStorageReadings.id, id), eq(siteStorageReadings.workspaceId, workspaceId)));
     if (!original) throw notFound("Storage reading");
+    assertFacilityAccess(access, original.facilityId, "write", "Storage reading");
     const [already] = await tx
       .select({ id: siteStorageReadings.id })
       .from(siteStorageReadings)
@@ -1451,6 +1771,8 @@ export async function correctStorageReading(
       .insert(siteStorageReadings)
       .values({
         workspaceId,
+        // A correction is of the reading where it was taken, wherever the unit is now.
+        facilityId: original.facilityId,
         unitId: original.unitId,
         value: input.value,
         ...limitsOf(original),
@@ -1466,7 +1788,7 @@ export async function correctStorageReading(
         ...reviewOnEntry("manual", actorId, new Date()),
       })
       .returning();
-    const changes: ChangeInput[] = [change("site_storage_reading", reading!)];
+    const changes: ChangeInput[] = [change("site_storage_reading", reading!, reading!.facilityId)];
     if (!evaluation.withinLimits) {
       const chain = [original.id];
       for (let previous = original.correctsReadingId; previous;) {
@@ -1489,11 +1811,12 @@ export async function correctStorageReading(
           .insert(siteCorrectiveActions)
           .values(excursionAction(workspaceId, actorId, "manual", unit, reading!, undefined))
           .returning();
-        changes.push(change("site_corrective_action", action!));
+        changes.push(change("site_corrective_action", action!, action!.facilityId));
         // A new excursion: managers hear about it as about a reading recorded out of limits.
         notified = await notifyReadingOutOfLimit(tx, workspaceId, actorId, "site", {
           id: reading!.id,
           title: action!.title,
+          facilityId: reading!.facilityId,
         });
       }
     }
@@ -1501,7 +1824,7 @@ export async function correctStorageReading(
     return reading!.id;
   });
   void deliverNotifications(db, notified);
-  return getStorageReading(db, workspaceId, newId);
+  return getStorageReading(db, workspaceId, newId, access);
 }
 
 /**
@@ -1515,6 +1838,7 @@ export async function reviewStorageReadings(
   workspaceId: string,
   actorId: string,
   input: StorageReadingBulkReviewInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const ids = [...new Set(input.ids)];
   await db.transaction(async (tx) => {
@@ -1524,6 +1848,7 @@ export async function reviewStorageReadings(
       .from(siteStorageReadings)
       .where(and(eq(siteStorageReadings.workspaceId, workspaceId), inArray(siteStorageReadings.id, ids)));
     if (rows.length !== ids.length) throw notFound("Storage reading");
+    for (const row of rows) assertFacilityAccess(access, row.facilityId, "write", "Storage reading");
     const reviewed = rows.filter((r) => r.reviewStatus !== "pending");
     if (reviewed.length) {
       throw new ApiError(
@@ -1562,7 +1887,7 @@ export async function reviewStorageReadings(
       tx,
       workspaceId,
       actorId,
-      updated.map((row) => change("site_storage_reading", row)),
+      updated.map((row) => change("site_storage_reading", row, row.facilityId)),
     );
   });
   const rows = await db
@@ -1579,14 +1904,21 @@ export async function reviewStorageReading(
   actorId: string,
   id: string,
   input: StorageReadingReviewInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  await reviewStorageReadings(db, workspaceId, actorId, { ...input, ids: [id] });
-  return getStorageReading(db, workspaceId, id);
+  await reviewStorageReadings(db, workspaceId, actorId, { ...input, ids: [id] }, access);
+  return getStorageReading(db, workspaceId, id, access);
 }
 
 // Corrective actions ----------------------------------------------------------
 
-async function findAction(db: Executor, workspaceId: string, id: string) {
+async function findAction(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(siteCorrectiveActions)
@@ -1598,6 +1930,7 @@ async function findAction(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Corrective action");
+  assertFacilityAccess(access, row.facilityId, needed, "Corrective action");
   return row;
 }
 
@@ -1650,14 +1983,25 @@ const missingForClose = (row: Pick<ActionRow, "actionTaken" | "rootCause" | "pre
     .filter(([, v]) => !v?.trim())
     .map(([k]) => k);
 
-export async function getSiteAction(db: Executor, workspaceId: string, id: string) {
-  return (await describeActions(db, [await findAction(db, workspaceId, id)]))[0]!;
+export async function getSiteAction(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  return (await describeActions(db, [await findAction(db, workspaceId, id, access)]))[0]!;
 }
 
-export async function listSiteActions(db: Database, workspaceId: string, query: SiteActionListQuery) {
+export async function listSiteActions(
+  db: Database,
+  workspaceId: string,
+  query: SiteActionListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(siteCorrectiveActions.workspaceId, workspaceId),
     isNull(siteCorrectiveActions.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteCorrectiveActions.facilityId),
   ];
   if (query.status !== "all") where.push(eq(siteCorrectiveActions.status, query.status));
   if (query.readingId) where.push(eq(siteCorrectiveActions.readingId, query.readingId));
@@ -1688,10 +2032,12 @@ export async function createSiteAction(
   workspaceId: string,
   actorId: string,
   input: SiteActionCreateInput,
-  options: { source: SiteSource },
+  options: { source: SiteSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    let anchor: string | null = null;
     if (input.readingId) {
       const [reading] = await tx
         .select()
@@ -1700,6 +2046,8 @@ export async function createSiteAction(
           and(eq(siteStorageReadings.id, input.readingId), eq(siteStorageReadings.workspaceId, workspaceId)),
         );
       if (!reading) throw notFound("Storage reading");
+      assertFacilityAccess(access, reading.facilityId, "read", "Storage reading");
+      anchor = reading.facilityId;
       if (reading.withinLimits) {
         throw badRequest("That reading was within its limits; there is no excursion to act on");
       }
@@ -1716,11 +2064,21 @@ export async function createSiteAction(
         });
       }
     }
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      anchor,
+      input.facilityId,
+      "corrective action",
+    );
     const [row] = await tx
       .insert(siteCorrectiveActions)
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         title: input.title,
         readingId: input.readingId ?? null,
         actionTaken: input.actionTaken ?? null,
@@ -1731,10 +2089,10 @@ export async function createSiteAction(
         updatedBy: actorId,
       })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_corrective_action", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_corrective_action", row!, facilityId)]);
     return row!.id;
   });
-  return getSiteAction(db, workspaceId, id);
+  return getSiteAction(db, workspaceId, id, access);
 }
 
 const assertActionOpen = (row: ActionRow) => {
@@ -1749,18 +2107,19 @@ export async function updateSiteAction(
   actorId: string,
   id: string,
   patch: SiteActionUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    assertActionOpen(await findAction(tx, workspaceId, id));
+    assertActionOpen(await findAction(tx, workspaceId, id, access, "write"));
     const [row] = await tx
       .update(siteCorrectiveActions)
       .set({ ...patch, updatedBy: actorId })
       .where(eq(siteCorrectiveActions.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_corrective_action", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_corrective_action", row!, row!.facilityId)]);
   });
-  return getSiteAction(db, workspaceId, id);
+  return getSiteAction(db, workspaceId, id, access);
 }
 
 /** The sign-off that closes a corrective action: needs all three fields recorded. */
@@ -1770,10 +2129,11 @@ export async function closeSiteAction(
   actorId: string,
   id: string,
   input: SiteActionCloseInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const action = await findAction(tx, workspaceId, id);
+    const action = await findAction(tx, workspaceId, id, access, "write");
     assertActionOpen(action);
     const missing = missingForClose(action);
     if (missing.length) {
@@ -1795,9 +2155,9 @@ export async function closeSiteAction(
       })
       .where(eq(siteCorrectiveActions.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_corrective_action", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_corrective_action", row!, row!.facilityId)]);
   });
-  return getSiteAction(db, workspaceId, id);
+  return getSiteAction(db, workspaceId, id, access);
 }
 
 // ─── What is due ─────────────────────────────────────────────────────────────
@@ -1828,57 +2188,94 @@ export async function getSiteDue(
   workspaceId: string,
   query: SiteDueQuery,
   options: SiteDueOptions = {},
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const timeZone = await workspaceTimeZone(db, workspaceId);
+  const workspaceZone = await workspaceTimeZone(db, workspaceId);
   const now = options.now ?? new Date();
+  // What's due is per facility, in each facility's zone (docs/plans/multi-site.md, phase 3).
+  const scope = narrowFacilityAccess(access, query.facilityIds);
+  const facilities = await visibleActiveFacilities(db, workspaceId, scope);
+  const zoneOf = new Map(facilities.map((f) => [f.id, f.timeZone]));
+  const facilityName = new Map(facilities.map((f) => [f.id, f.name]));
+  const several = facilities.length > 1;
+  /** "Where" with the facility first when the caller sees several. */
+  const at = (facilityId: string, where: string | null) =>
+    several ? [facilityName.get(facilityId), where].filter(Boolean).join(" · ") || null : where;
+  const visible = (column: Parameters<typeof facilityPredicate>[1]) => facilityPredicate(scope, column);
+  // The page's "today": the one facility's when a single one is shown, else the workspace's.
+  const timeZone = facilities.length === 1 ? facilities[0]!.timeZone : workspaceZone;
   const today = todayInZone(timeZone, now);
   const items: SiteDueItem[] = [];
   const want = (programme: SiteDueItem["programme"]) => !query.programme || query.programme === programme;
 
-  // Pest control: the next visit the latest visit set.
+  // Pest control: per facility, the next visit its latest visit set.
   if (want("pest")) {
-    const [last] = await db
-      .select()
+    const lastVisits = await db
+      .selectDistinctOn([sitePestVisits.facilityId])
       .from(sitePestVisits)
-      .where(and(eq(sitePestVisits.workspaceId, workspaceId), notCorrectedVisit))
-      .orderBy(desc(sitePestVisits.visitedOn), desc(sitePestVisits.createdAt), desc(sitePestVisits.id))
-      .limit(1);
-    if (!last) {
-      // Devices are in place but nobody has visited: that needs attention. No devices, no programme yet.
-      const [device] = await db
-        .select({ id: sitePestDevices.id })
-        .from(sitePestDevices)
-        .where(
-          and(
-            eq(sitePestDevices.workspaceId, workspaceId),
-            isNull(sitePestDevices.deletedAt),
-            eq(sitePestDevices.status, "active"),
-          ),
-        )
-        .limit(1);
-      if (device) {
-        items.push({
-          programme: "pest",
-          subjectId: "pest-visit",
-          title: "Pest control visit",
-          where: null,
-          state: "due",
-          dueOn: null,
-          dueAt: null,
-          lastAt: null,
-          note: siteDueReasonLabels.no_visit_recorded,
-          reason: "no_visit_recorded",
-        });
+      .where(
+        and(
+          eq(sitePestVisits.workspaceId, workspaceId),
+          notCorrectedVisit,
+          visible(sitePestVisits.facilityId),
+        ),
+      )
+      .orderBy(
+        sitePestVisits.facilityId,
+        desc(sitePestVisits.visitedOn),
+        desc(sitePestVisits.createdAt),
+        desc(sitePestVisits.id),
+      );
+    const lastAt = new Map(lastVisits.map((v) => [v.facilityId, v]));
+    const withDevices = new Set(
+      (
+        await db
+          .selectDistinct({ facilityId: sitePestDevices.facilityId })
+          .from(sitePestDevices)
+          .where(
+            and(
+              eq(sitePestDevices.workspaceId, workspaceId),
+              isNull(sitePestDevices.deletedAt),
+              eq(sitePestDevices.status, "active"),
+              visible(sitePestDevices.facilityId),
+            ),
+          )
+      ).map((r) => r.facilityId),
+    );
+    for (const facility of facilities) {
+      const last = lastAt.get(facility.id);
+      // The subject stays "pest-visit"; the item's facility says where (the sweep keys on both).
+      const subjectId = "pest-visit";
+      if (!last) {
+        // Devices are in place but nobody has visited: that needs attention. No devices, no programme yet.
+        if (withDevices.has(facility.id)) {
+          items.push({
+            programme: "pest",
+            subjectId,
+            facilityId: facility.id,
+            title: "Pest control visit",
+            where: at(facility.id, null),
+            state: "due",
+            dueOn: null,
+            dueAt: null,
+            lastAt: null,
+            note: siteDueReasonLabels.no_visit_recorded,
+            reason: "no_visit_recorded",
+          });
+        }
+        continue;
       }
-    } else {
       const noNext = !last.nextVisitOn;
       items.push({
         programme: "pest",
-        subjectId: "pest-visit",
+        subjectId,
+        facilityId: facility.id,
         title: `Pest control visit (${last.contractor})`,
-        where: null,
+        where: at(facility.id, null),
         // Without a next date nothing says when the contractor returns: treat it as needing attention.
-        state: last.nextVisitOn ? nextVisitState(last.nextVisitOn, today) : "due",
+        state: last.nextVisitOn
+          ? nextVisitState(last.nextVisitOn, todayInZone(facility.timeZone, now))
+          : "due",
         dueOn: last.nextVisitOn,
         dueAt: null,
         lastAt: last.visitedOn,
@@ -1888,7 +2285,7 @@ export async function getSiteDue(
     }
   }
 
-  // Glass: one line per area.
+  // Glass: one line per area (an area is at one facility).
   if (want("glass")) {
     const glass = await db
       .select()
@@ -1898,6 +2295,7 @@ export async function getSiteDue(
           eq(siteGlassItems.workspaceId, workspaceId),
           isNull(siteGlassItems.deletedAt),
           eq(siteGlassItems.status, "active"),
+          visible(siteGlassItems.facilityId),
         ),
       );
     const [last, areas] = await Promise.all([
@@ -1913,19 +2311,28 @@ export async function getSiteDue(
     ]);
     const byArea = new Map<
       string,
-      { states: DueState[]; dueOn: string | null; latestDueOn: string | null; lastAt: Date | null; n: number }
+      {
+        facilityId: string;
+        states: DueState[];
+        dueOn: string | null;
+        latestDueOn: string | null;
+        lastAt: Date | null;
+        n: number;
+      }
     >();
     for (const item of glass) {
+      if (!zoneOf.has(item.facilityId)) continue; // an archived facility: nothing is due there
       const check = last.get(item.id);
       const due = siteCheckDueState({
         frequency: { every: item.checkEvery, unit: item.checkUnit },
         lastAt: check?.checkedAt ?? null,
         now,
-        timeZone,
+        timeZone: zoneOf.get(item.facilityId)!,
       });
       if (query.include === "due" && !(actionableDueStates as readonly string[]).includes(due.state))
         continue;
       const entry = byArea.get(item.areaId) ?? {
+        facilityId: item.facilityId,
         states: [],
         dueOn: null,
         latestDueOn: null,
@@ -1945,8 +2352,9 @@ export async function getSiteDue(
       items.push({
         programme: "glass",
         subjectId: areaId,
+        facilityId: entry.facilityId,
         title: `Glass and brittle plastics checks${area ? `: ${area.name}` : ""}`,
-        where: area?.name ?? null,
+        where: at(entry.facilityId, area?.name ?? null),
         state: [...entry.states].sort(compareDueStates)[0] ?? "ok",
         dueOn: entry.dueOn,
         dueAt: null,
@@ -1957,21 +2365,24 @@ export async function getSiteDue(
   }
 
   if (options.withMaintenance && want("maintenance")) {
-    items.push(...(await maintenanceDueItems(db, workspaceId, today, timeZone)));
+    items.push(...(await maintenanceDueItems(db, workspaceId, today, timeZone, scope, now)));
   }
 
-  // Storage: each active unit.
+  // Storage: each active unit, in its facility's zone.
   if (want("storage")) {
-    const units = await db
-      .select()
-      .from(siteStorageUnits)
-      .where(
-        and(
-          eq(siteStorageUnits.workspaceId, workspaceId),
-          isNull(siteStorageUnits.deletedAt),
-          eq(siteStorageUnits.status, "active"),
-        ),
-      );
+    const units = (
+      await db
+        .select()
+        .from(siteStorageUnits)
+        .where(
+          and(
+            eq(siteStorageUnits.workspaceId, workspaceId),
+            isNull(siteStorageUnits.deletedAt),
+            eq(siteStorageUnits.status, "active"),
+            visible(siteStorageUnits.facilityId),
+          ),
+        )
+    ).filter((u) => zoneOf.has(u.facilityId));
     const last = await lastReadings(
       db,
       workspaceId,
@@ -1983,13 +2394,14 @@ export async function getSiteDue(
         frequency: unitFrequency(unit),
         lastAt: reading?.checkedAt ?? null,
         now,
-        timeZone,
+        timeZone: zoneOf.get(unit.facilityId)!,
       });
       items.push({
         programme: "storage",
         subjectId: unit.id,
+        facilityId: unit.facilityId,
         title: `${unit.name}: temperature reading`,
-        where: unit.location,
+        where: at(unit.facilityId, unit.location),
         state: due.state,
         dueOn: due.dueOn,
         dueAt: due.dueAt,
@@ -2000,7 +2412,9 @@ export async function getSiteDue(
   }
 
   if (options.withChecklists && want("checklist")) {
-    items.push(...(await checklistDueItems(db, workspaceId, "site", now, timeZone, options.withProduction)));
+    items.push(
+      ...(await checklistDueItems(db, workspaceId, "site", now, timeZone, options.withProduction, scope)),
+    );
   }
 
   const shown =
@@ -2026,16 +2440,23 @@ export async function getSiteDue(
           and(
             eq(siteStorageReadings.workspaceId, workspaceId),
             eq(siteStorageReadings.reviewStatus, "pending"),
+            visible(siteStorageReadings.facilityId),
             notCorrectedReading,
           ),
         ),
     ),
-    options.withChecklists ? pendingSiteChecks(db, workspaceId) : 0,
+    options.withChecklists ? pendingSiteChecks(db, workspaceId, scope) : 0,
     one(
       db
         .select({ n: count() })
         .from(siteGlassBreakages)
-        .where(and(eq(siteGlassBreakages.workspaceId, workspaceId), eq(siteGlassBreakages.status, "open"))),
+        .where(
+          and(
+            eq(siteGlassBreakages.workspaceId, workspaceId),
+            eq(siteGlassBreakages.status, "open"),
+            visible(siteGlassBreakages.facilityId),
+          ),
+        ),
     ),
     one(
       db
@@ -2046,13 +2467,14 @@ export async function getSiteDue(
             eq(siteCorrectiveActions.workspaceId, workspaceId),
             eq(siteCorrectiveActions.status, "open"),
             isNull(siteCorrectiveActions.deletedAt),
+            visible(siteCorrectiveActions.facilityId),
           ),
         ),
     ),
-    pestActivityOnLastVisit(db, workspaceId),
-    glassNeedingAction(db, workspaceId),
+    pestActivityOnLastVisit(db, workspaceId, scope),
+    glassNeedingAction(db, workspaceId, scope),
     options.withMaintenance
-      ? maintenanceCounts(db, workspaceId)
+      ? maintenanceCounts(db, workspaceId, scope)
       : { awaitingClearance: 0, openWorkOrders: 0 },
   ]);
 
@@ -2073,21 +2495,39 @@ export async function getSiteDue(
   };
 }
 
-/** Findings of moderate or high activity on the latest visit. */
-async function pestActivityOnLastVisit(db: Executor, workspaceId: string) {
-  const [last] = await db
-    .select({ id: sitePestVisits.id })
+/** Findings of moderate or high activity on the latest visit at each visible facility. */
+async function pestActivityOnLastVisit(db: Executor, workspaceId: string, access: FacilityAccess) {
+  const lastVisits = await db
+    .selectDistinctOn([sitePestVisits.facilityId], { id: sitePestVisits.id })
     .from(sitePestVisits)
-    .where(and(eq(sitePestVisits.workspaceId, workspaceId), notCorrectedVisit))
-    .orderBy(desc(sitePestVisits.visitedOn), desc(sitePestVisits.createdAt), desc(sitePestVisits.id))
-    .limit(1);
-  if (!last) return 0;
-  const findings = await db.select().from(sitePestFindings).where(eq(sitePestFindings.visitId, last.id));
+    .where(
+      and(
+        eq(sitePestVisits.workspaceId, workspaceId),
+        notCorrectedVisit,
+        facilityPredicate(access, sitePestVisits.facilityId),
+      ),
+    )
+    .orderBy(
+      sitePestVisits.facilityId,
+      desc(sitePestVisits.visitedOn),
+      desc(sitePestVisits.createdAt),
+      desc(sitePestVisits.id),
+    );
+  if (lastVisits.length === 0) return 0;
+  const findings = await db
+    .select()
+    .from(sitePestFindings)
+    .where(
+      inArray(
+        sitePestFindings.visitId,
+        lastVisits.map((v) => v.id),
+      ),
+    );
   return findings.filter((f) => activityNeedsAction(f.activity)).length;
 }
 
 /** Active items whose latest check found them damaged or missing. */
-async function glassNeedingAction(db: Executor, workspaceId: string) {
+async function glassNeedingAction(db: Executor, workspaceId: string, access: FacilityAccess) {
   const items = await db
     .select({ id: siteGlassItems.id })
     .from(siteGlassItems)
@@ -2096,6 +2536,7 @@ async function glassNeedingAction(db: Executor, workspaceId: string) {
         eq(siteGlassItems.workspaceId, workspaceId),
         isNull(siteGlassItems.deletedAt),
         eq(siteGlassItems.status, "active"),
+        facilityPredicate(access, siteGlassItems.facilityId),
       ),
     );
   const last = await lastGlassChecks(

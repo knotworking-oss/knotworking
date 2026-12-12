@@ -1,9 +1,16 @@
 import Link from "next/link";
 import { HseContentView } from "../../content-view";
 import type { HseContent } from "@knotworking/core";
+import { FacilityChip } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { RecordAttachments } from "@/components/record-attachments";
-import { getHsePermit, getHsePermitHistory, getWorkspaceTimeZone, getBootstrap } from "@/lib/api";
+import {
+  getHsePermit,
+  getHsePermitHistory,
+  getFacilities,
+  getWorkspaceTimeZone,
+  getBootstrap,
+} from "@/lib/api";
 import { printDateTime } from "@/lib/print";
 import { PermitActions } from "../../permit-actions";
 type Evidence = {
@@ -22,11 +29,12 @@ export default async function Page({
 }) {
   const [{ workspace: slug, id }, q] = await Promise.all([params, searchParams]);
   const offset = /^\d{1,8}$/.test(q.offset ?? "") ? Number(q.offset) : 0;
-  const [p, history, zone, boot] = await Promise.all([
+  const [p, history, zone, boot, register] = await Promise.all([
     getHsePermit(slug, id),
     getHsePermitHistory(slug, id, String(offset)),
     getWorkspaceTimeZone(slug),
     getBootstrap(slug),
+    getFacilities(slug),
   ]);
   const evidence = p.evidenceSnapshot as unknown as Evidence | null;
   return (
@@ -39,7 +47,12 @@ export default async function Page({
         </PageHeader>
       </div>
       <article className="print-sheet print-scroll mx-auto w-full max-w-5xl flex-1 space-y-5 overflow-y-auto p-6">
-        <h1 className="text-xl font-medium">{p.title}</h1>
+        <div className="flex flex-wrap items-center gap-2">
+          <h1 className="text-xl font-medium">{p.title}</h1>
+          {register.facilities.length > 1 && (
+            <FacilityChip facilityId={p.facilityId} facilities={register.facilities} showGroup />
+          )}
+        </div>
         <p className="text-sm">
           {p.status} · revision {p.revision} · {p.body.startsOn} to {p.body.endsOn}
         </p>
@@ -108,7 +121,7 @@ export default async function Page({
         </section>
         <section className="space-y-3 print:hidden">
           <h2 className="font-medium">Permit evidence</h2>
-          <RecordAttachments entityType="hse_permit" entityId={id} />
+          <RecordAttachments entityType="hse_permit" entityId={id} facilityId={p.facilityId} />
         </section>
         <section className="space-y-3">
           <h2 className="font-medium">Signed decision history</h2>

@@ -30,8 +30,10 @@ import { Lock, Plus, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 import { toast } from "sonner";
+import { FacilityPicker } from "@/components/facilities";
 import type { HseIncident } from "@/lib/api";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
+import { useFacilitySelection, useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { useWorkspaceToday } from "@/lib/workspace-time";
 
@@ -260,10 +262,14 @@ export function IncidentActions({
   today: string;
 }) {
   const router = useRouter();
-  const { can, viewer, idx } = useWorkspace();
+  const { can, canInFacility, viewer, idx } = useWorkspace();
   const open = i.status === "open";
-  const canWrite = can("hse_incidents", "write") && open;
-  const isManager = can("hse_incidents", "manage");
+  const canWrite =
+    (i.facilityId ? canInFacility("hse_incidents", "write", i.facilityId) : can("hse_incidents", "write")) &&
+    open;
+  const isManager = i.facilityId
+    ? canInFacility("hse_incidents", "manage", i.facilityId)
+    : can("hse_incidents", "manage");
   const [description, setDescription] = useState("");
   const [owner, setOwner] = useState("");
   const [dueOn, setDueOn] = useState("");
@@ -414,10 +420,19 @@ export function IncidentActions({
 
 /** Report an incident in which nobody was hurt (HSE write). Only its reference comes back. */
 export function ReportNearMissButton({ slug }: { slug: string }) {
-  const { can } = useWorkspace();
+  const { can, facilityNoun } = useWorkspace();
+  const writableFacilities = useWritableFacilities("hse", "write");
+  const { selection } = useFacilitySelection();
+  const initialFacility =
+    Array.isArray(selection) &&
+    selection.length === 1 &&
+    writableFacilities.some((f) => f.id === selection[0])
+      ? selection[0]!
+      : null;
   const today = useWorkspaceToday();
   const [open, setOpen] = useState(false);
   const [kind, setKind] = useState<(typeof hseReportableKinds)[number]>("near_miss");
+  const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const [occurredOn, setOccurredOn] = useState(today);
   const [place, setPlace] = useState("");
   const [summary, setSummary] = useState("");
@@ -433,6 +448,7 @@ export function ReportNearMissButton({ slug }: { slug: string }) {
           param: { slug },
           json: {
             commandId: newId(),
+            facilityId,
             kind,
             occurredOn,
             place: place.trim(),
@@ -492,6 +508,15 @@ export function ReportNearMissButton({ slug }: { slug: string }) {
                 onChange={(e) => setOccurredOn(e.target.value)}
               />
             </label>
+            <FacilityPicker
+              id="hse-report-facility"
+              facilities={writableFacilities}
+              value={facilityId}
+              onChange={setFacilityId}
+              mode="optional"
+              groupLabel="Off-site / Group"
+              noun={facilityNoun}
+            />
             <label className="block space-y-1">
               Where
               <Input required maxLength={500} value={place} onChange={(e) => setPlace(e.target.value)} />

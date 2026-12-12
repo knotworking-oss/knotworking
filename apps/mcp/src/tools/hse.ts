@@ -1,15 +1,15 @@
 import {
-  hseListSchema,
+  hseKinds,
   hsePageSchema,
   hseCreateSchema,
   hseSaveSchema,
-  hsePermitListSchema,
   hsePermitCreateSchema,
   hsePermitSaveSchema,
   hseReportableKinds,
   newId,
 } from "@knotworking/core";
 import { z } from "zod";
+import { facilityParam, resolveFacility } from "./facilities";
 import { READ, type ToolContext } from "./shared";
 import { ToolError } from "../api";
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -21,16 +21,28 @@ export function registerHseTools({ define, slugOf, workspaceParam }: ToolContext
       resource: { name: "hse_records", op: "list" },
       title: "List HSE registers and attention",
       description:
-        "Paged controlled risk/COSHH, contractor competence, inspection, emergency, waste, utility and environmental-obligation registers. Attention includes review/check dates and explicitly unresolved failures. This is recorded scope, not proof of full site coverage. No restricted accident or health records.",
+        "Paged controlled risk/COSHH, contractor competence, inspection, emergency, waste, utility and environmental-obligation registers. Attention includes review/check dates and explicitly unresolved failures. Filter by facility (group registers stay included). This is recorded scope, not proof of full site coverage. No restricted accident or health records.",
       annotations: READ,
-      input: { workspace: workspaceParam, ...hseListSchema.shape },
+      input: {
+        workspace: workspaceParam,
+        facility: facilityParam,
+        kind: z.enum(hseKinds).optional(),
+        status: z.enum(["active", "archived"]).default("active"),
+        ...hsePageSchema.shape,
+      },
     },
-    async ({ workspace, ...q }, api) => {
+    async ({ workspace, facility, ...q }, api) => {
       const slug = await slugOf(api, workspace);
+      const resolved = await resolveFacility(api, slug, facility, "filter");
       return api.call(
         api.client.v1.workspaces[":slug"].hse.registers.$get({
           param: { slug },
-          query: { ...q, limit: String(q.limit), offset: String(q.offset) },
+          query: {
+            ...q,
+            ...(resolved ? { facilityIds: resolved.id } : {}),
+            limit: String(q.limit),
+            offset: String(q.offset),
+          },
         }),
       );
     },
@@ -77,24 +89,29 @@ export function registerHseTools({ define, slugOf, workspaceParam }: ToolContext
       module: "hse",
       title: "Prepare HSE assessment draft",
       description:
-        "Create or save a draft register using a durable commandId and the reviewed revision for edits. Reuse the same commandId on identical retries. Earlier approved evidence remains in force while the new review is drafted. This cannot approve, archive, sign a verification, or handle private incidents.",
+        "Create or save a draft register using a durable commandId and the reviewed revision for edits. Pass facility to scope it to one facility (omit for group-wide or unchanged). Reuse the same commandId on identical retries. Earlier approved evidence remains in force while the new review is drafted. This cannot approve, archive, sign a verification, or handle private incidents.",
       annotations: WRITE,
       input: {
         workspace: workspaceParam,
         record_id: z.uuid().optional(),
+        facility: facilityParam,
         request: z.union([hseCreateSchema, hseSaveSchema]),
       },
     },
-    async ({ workspace, record_id: id, request }, api) => {
+    async ({ workspace, record_id: id, facility, request }, api) => {
       const slug = await slugOf(api, workspace),
         route = api.client.v1.workspaces[":slug"].hse.registers;
+      const facilityOverride =
+        facility !== undefined
+          ? { facilityId: (await resolveFacility(api, slug, facility, "write"))!.id }
+          : {};
       if (id) {
-        const p = hseSaveSchema.safeParse(request);
+        const p = hseSaveSchema.safeParse({ ...request, ...facilityOverride });
         if (!p.success)
           throw new ToolError("invalid_input", "Edits need a reviewed revision, content and reason");
         return api.call(route[":id"].draft.$put({ param: { slug, id }, json: p.data }));
       }
-      const p = hseCreateSchema.safeParse(request);
+      const p = hseCreateSchema.safeParse({ ...request, ...facilityOverride });
       if (!p.success) throw new ToolError("invalid_input", "New drafts need a title, kind and content");
       return api.call(route.$post({ param: { slug }, json: p.data }));
     },
@@ -107,16 +124,27 @@ export function registerHseTools({ define, slugOf, workspaceParam }: ToolContext
       resource: { name: "hse_permits", op: "list" },
       title: "List contractor permits",
       description:
-        "Paged contractor work permits and expiry flags. Issued/suspended asset isolations persist until signed return to service, including after permit expiry or HSE being hidden. No work is authorised by this tool.",
+        "Paged contractor work permits and expiry flags, optionally filtered by facility. Issued/suspended asset isolations persist until signed return to service, including after permit expiry or HSE being hidden. No work is authorised by this tool.",
       annotations: READ,
-      input: { workspace: workspaceParam, ...hsePermitListSchema.shape },
+      input: {
+        workspace: workspaceParam,
+        facility: facilityParam,
+        status: z.enum(["draft", "issued", "suspended", "closed", "cancelled"]).optional(),
+        ...hsePageSchema.shape,
+      },
     },
-    async ({ workspace, ...q }, api) => {
+    async ({ workspace, facility, ...q }, api) => {
       const slug = await slugOf(api, workspace);
+      const resolved = await resolveFacility(api, slug, facility, "filter");
       return api.call(
         api.client.v1.workspaces[":slug"].hse.permits.$get({
           param: { slug },
-          query: { ...q, limit: String(q.limit), offset: String(q.offset) },
+          query: {
+            ...q,
+            ...(resolved ? { facilityIds: resolved.id } : {}),
+            limit: String(q.limit),
+            offset: String(q.offset),
+          },
         }),
       );
     },
@@ -186,12 +214,15 @@ export function registerHseTools({ define, slugOf, workspaceParam }: ToolContext
       module: "hse",
       title: "Report a near miss or unsafe condition",
       description:
-        "Reports a near miss, unsafe condition or act, dangerous occurrence or environmental incident in which nobody was hurt, so the people who investigate restricted incidents can follow it up. Returns only the reference: incidents themselves, and anything about people hurt, are never available to tools. An injury must be recorded by a person in the app.",
+        "Reports a near miss, unsafe condition or act, dangerous occurrence or environmental incident in which nobody was hurt, so the people who investigate restricted incidents can follow it up. Pass facility when it happened at a site (omit for off-site). Returns only the reference: incidents themselves, and anything about people hurt, are never available to tools. An injury must be recorded by a person in the app.",
       annotations: { ...WRITE, idempotentHint: false },
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         kind: z.enum(hseReportableKinds),
-        occurred_on: z.iso.date().describe("The date it happened (workspace time zone), not in the future."),
+        occurred_on: z.iso
+          .date()
+          .describe("The date it happened (facility or workspace time zone), not in the future."),
         place: z.string().min(1).max(500),
         summary: z.string().min(1).max(3000),
         immediate_actions: z.string().max(4000).optional(),
@@ -199,11 +230,13 @@ export function registerHseTools({ define, slugOf, workspaceParam }: ToolContext
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
+      const facility = a.facility ? await resolveFacility(api, slug, a.facility, "write") : null;
       return api.call(
         api.client.v1.workspaces[":slug"].hse.reports.$post({
           param: { slug },
           json: {
             commandId: newId(),
+            ...(facility ? { facilityId: facility.id } : {}),
             kind: a.kind,
             occurredOn: a.occurred_on,
             place: a.place,

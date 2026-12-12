@@ -91,6 +91,7 @@ export const laboratoryUpdateSchema = laboratoryInputSchema
 export type LaboratoryUpdateInput = z.infer<typeof laboratoryUpdateSchema>;
 
 export const samplingPointInputSchema = z.object({
+  facilityId: z.uuid().optional(),
   /** Unique among live points, case-insensitively, e.g. "HC-Z1-07". */
   code: requiredText(40),
   name: requiredText(200),
@@ -101,6 +102,7 @@ export const samplingPointInputSchema = z.object({
 });
 export type SamplingPointInput = z.infer<typeof samplingPointInputSchema>;
 export const samplingPointUpdateSchema = samplingPointInputSchema
+  .omit({ facilityId: true })
   .extend({ status: z.enum(testingRecordStatuses) })
   .partial()
   .refine((p) => Object.keys(p).length > 0, "Nothing to update");
@@ -178,6 +180,7 @@ export type TestPlanUpdateInput = z.infer<typeof testPlanUpdateSchema>;
 
 export const testSampleCreateSchema = z
   .object({
+    facilityId: z.uuid().optional(),
     id: z.uuid().optional(),
     /** Generated (`S-2026-0001`) when left out; unique in the workspace. */
     reference: optionalText(40).optional(),

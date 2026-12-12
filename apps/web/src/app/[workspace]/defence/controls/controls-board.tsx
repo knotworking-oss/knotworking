@@ -1,4 +1,5 @@
 "use client";
+import { useRecordFacility } from "@/components/record-facility";
 
 import {
   defenceControlKindLabels,
@@ -303,6 +304,7 @@ function ControlDialog({
   control: DefenceControlRow | null;
   onClose: () => void;
 }) {
+  const { facilityId, picker } = useRecordFacility("defence");
   const { pending, submit } = useSubmit(onClose);
   const [name, setName] = useState(control?.name ?? "");
   const [kind, setKind] = useState<DefenceControlKind>(control?.kind ?? "access");
@@ -323,7 +325,7 @@ function ControlDialog({
         unwrap(
           control
             ? defenceApi().controls[":id"].$patch({ param: { slug, id: control.id }, json })
-            : defenceApi().controls.$post({ param: { slug }, json }),
+            : defenceApi().controls.$post({ param: { slug }, json: { ...json, facilityId } }),
         ),
       control ? "Control saved" : "Control added",
     );
@@ -337,6 +339,7 @@ function ControlDialog({
             <DialogDescription>What is checked, where, and how often.</DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
+            {!control && picker}
             <Field>
               <FieldLabel htmlFor="ctl-name">Name</FieldLabel>
               <Input

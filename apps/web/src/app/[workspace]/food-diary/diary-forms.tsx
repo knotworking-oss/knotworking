@@ -18,7 +18,7 @@ export function DiaryForms({
   data: Awaited<ReturnType<typeof getKitchenDay>>;
   checks: Awaited<ReturnType<typeof getKitchenChecks>>["checks"];
 }) {
-  const { can } = useWorkspace();
+  const { can, canInFacility } = useWorkspace();
   const router = useRouter();
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
@@ -40,7 +40,8 @@ export function DiaryForms({
       setSaving(false);
     }
   }
-  if (!can("food_diary", "write")) return null;
+  // One diary per outlet per day: writing needs write access at this outlet too.
+  if (!can("food_diary", "write") || !canInFacility("food_diary", "write", data.facilityId)) return null;
   const slots = [
     ["openingId", "Opening check", data.snapshot.opening],
     ["closingId", "Closing check", data.snapshot.closing],
@@ -60,6 +61,7 @@ export function DiaryForms({
               api().checks.$put({
                 param,
                 json: {
+                  facilityId: data.facilityId,
                   evidence: data.evidence,
                   openingId: String(fd.get("openingId")) || null,
                   closingId: String(fd.get("closingId")) || null,
@@ -110,6 +112,7 @@ export function DiaryForms({
               api().probes.$post({
                 param,
                 json: {
+                  facilityId: data.facilityId,
                   subject: String(fd.get("subject")),
                   celsius: Number(fd.get("celsius")),
                   measuredAt: timestamp || undefined,
@@ -141,7 +144,7 @@ export function DiaryForms({
           Record reading
         </Button>
       </form>
-      {can("food_diary", "manage") && data.ready && !data.reviewed && (
+      {canInFacility("food_diary", "manage", data.facilityId) && data.ready && !data.reviewed && (
         <form
           className="space-y-3 rounded-md border p-4"
           onSubmit={(e) =>
@@ -149,7 +152,11 @@ export function DiaryForms({
               unwrap(
                 api().reviews.$post({
                   param,
-                  json: { evidence: data.evidence, note: String(fd.get("note")) },
+                  json: {
+                    facilityId: data.facilityId,
+                    evidence: data.evidence,
+                    note: String(fd.get("note")),
+                  },
                 }),
               ),
             )

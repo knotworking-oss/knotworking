@@ -1,5 +1,7 @@
 "use client";
 
+import { useRecordFacility } from "@/components/record-facility";
+
 import {
   evaluateStorageReading,
   storageMeasureDefaultUnits,
@@ -330,6 +332,7 @@ function UnitDialog({ slug, areas, onClose }: { slug: string; areas: SiteArea[];
   const [measure, setMeasure] = useState<StorageMeasure>("temperature");
   const [location, setLocation] = useState("");
   const [area, setArea] = useState(NONE);
+  const { facilityId, picker } = useRecordFacility("site");
   const [min, setMin] = useState("");
   const [max, setMax] = useState("5");
   const [unit, setUnit] = useState("°C");
@@ -351,7 +354,7 @@ function UnitDialog({ slug, areas, onClose }: { slug: string; areas: SiteArea[];
               unit: unit.trim(),
               ...(text(code) ? { code: text(code)! } : {}),
               ...(text(location) ? { location: text(location)! } : {}),
-              ...(area !== NONE ? { areaId: area } : {}),
+              ...(area !== NONE ? { areaId: area } : facilityId ? { facilityId } : {}),
               ...(min !== "" ? { limitMin: Number(min) } : {}),
               ...(max !== "" ? { limitMax: Number(max) } : {}),
               readingFrequency: frequencyBody(frequency),
@@ -361,6 +364,7 @@ function UnitDialog({ slug, areas, onClose }: { slug: string; areas: SiteArea[];
         return `${name.trim()} added`;
       }}
     >
+      {area === NONE && picker}
       <TextField id="su-name" label="Name" required value={name} onChange={setName} />
       <div className="grid gap-4 sm:grid-cols-2">
         <TextField id="su-code" label="Code" value={code} onChange={setCode} />

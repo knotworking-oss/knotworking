@@ -9,6 +9,7 @@
  */
 import type {
   CcpInput,
+  HaccpFacilitySignoffKind,
   CcpLimitType,
   DecisionAnswers,
   CcpLogReviewStatus,
@@ -25,7 +26,9 @@ import type {
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  check,
   date,
+  foreignKey,
   index,
   integer,
   jsonb,
@@ -38,6 +41,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { assets } from "./assets";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { productionBatches } from "./production";
 import { stockLots } from "./stock";
@@ -50,6 +54,13 @@ export const haccpPlans = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Null: a group record, visible wherever the module is readable (docs/plans/multi-site.md). */
+    facilityId: uuid("facility_id"),
+    /** The facilities the plan covers: its own facility, or a group plan's explicit list. */
+    coveredFacilityIds: uuid("covered_facility_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'::uuid[]`),
     /** Document reference, e.g. `HACCP-01`. Unique among live plans, case-insensitively. */
     code: text("code").notNull(),
     name: text("name").notNull(),
@@ -71,6 +82,11 @@ export const haccpPlans = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_plans_workspace_facility_fk",
+    }),
     uniqueIndex("haccp_plans_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
       .where(sql`${t.deletedAt} is null`),
@@ -259,6 +275,12 @@ export const haccpCcpLogs = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     planId: uuid("plan_id")
       .notNull()
       .references(() => haccpPlans.id),
@@ -295,6 +317,12 @@ export const haccpCcpLogs = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_ccp_logs_workspace_facility_fk",
+    }),
+    index("haccp_ccp_logs_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("haccp_ccp_logs_workspace_checked_idx").on(t.workspaceId, t.checkedAt),
     index("haccp_ccp_logs_ccp_idx").on(t.planId, t.ccpCode, t.checkedAt),
     index("haccp_ccp_logs_batch_idx").on(t.batchId),
@@ -340,6 +368,12 @@ export const haccpCleaningRecords = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     assetId: uuid("asset_id")
       .notNull()
       .references(() => assets.id),
@@ -356,6 +390,12 @@ export const haccpCleaningRecords = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_cleaning_records_workspace_facility_fk",
+    }),
+    index("haccp_cleaning_records_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("haccp_cleaning_records_asset_idx").on(t.assetId, t.cleanedAt),
     uniqueIndex("haccp_cleaning_records_corrects_key")
       .on(t.correctsRecordId)
@@ -372,6 +412,12 @@ export const haccpCalibrationRecords = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     assetId: uuid("asset_id")
       .notNull()
       .references(() => assets.id),
@@ -390,6 +436,12 @@ export const haccpCalibrationRecords = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_calibration_records_workspace_facility_fk",
+    }),
+    index("haccp_calibration_records_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("haccp_calibration_records_asset_idx").on(t.assetId, t.calibratedAt),
     uniqueIndex("haccp_calibration_records_corrects_key")
       .on(t.correctsRecordId)
@@ -406,10 +458,16 @@ export const haccpDaySignoffs = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     planId: uuid("plan_id")
       .notNull()
       .references(() => haccpPlans.id),
-    /** The calendar day in the workspace's time zone. */
+    /** The calendar day in the facility's time zone. One sign-off per plan, facility and day. */
     day: date("day").notNull(),
     signedBy: uuid("signed_by").references(() => users.id, { onDelete: "set null" }),
     signedAt: ts("signed_at").notNull().defaultNow(),
@@ -417,7 +475,15 @@ export const haccpDaySignoffs = pgTable(
     checkCount: integer("check_count").notNull(),
     deviationCount: integer("deviation_count").notNull(),
   },
-  (t) => [uniqueIndex("haccp_day_signoffs_plan_day_key").on(t.planId, t.day)],
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_day_signoffs_workspace_facility_fk",
+    }),
+    index("haccp_day_signoffs_workspace_facility_idx").on(t.workspaceId, t.facilityId),
+    uniqueIndex("haccp_day_signoffs_plan_facility_day_key").on(t.planId, t.facilityId, t.day),
+  ],
 );
 
 /**
@@ -429,6 +495,12 @@ export const haccpCorrectiveActions = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     title: text("title").notNull(),
     /** The deviation: an out-of-limit log. */
     logId: uuid("log_id").references(() => haccpCcpLogs.id),
@@ -451,8 +523,48 @@ export const haccpCorrectiveActions = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_corrective_actions_workspace_facility_fk",
+    }),
+    index("haccp_corrective_actions_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("haccp_corrective_actions_workspace_idx").on(t.workspaceId, t.status, t.createdAt),
     index("haccp_corrective_actions_log_idx").on(t.logId),
     index("haccp_corrective_actions_batch_idx").on(t.batchId),
+  ],
+);
+
+/**
+ * Validation, verification or review of a plan signed off for one covered facility
+ * (docs/plans/multi-site.md, section 12, question 8): a group plan's sign-offs are per facility.
+ * **Append-only**: the latest of each kind per facility is the current one.
+ */
+export const haccpPlanFacilitySignoffs = pgTable(
+  "haccp_plan_facility_signoffs",
+  {
+    id: pk(),
+    workspaceId: workspaceRef(),
+    planId: uuid("plan_id")
+      .notNull()
+      .references(() => haccpPlans.id),
+    planVersionId: uuid("plan_version_id").references(() => haccpPlanVersions.id),
+    facilityId: uuid("facility_id").notNull(),
+    kind: text("kind").$type<HaccpFacilitySignoffKind>().notNull(),
+    signedBy: uuid("signed_by").references(() => users.id, { onDelete: "set null" }),
+    signedAt: ts("signed_at").notNull().defaultNow(),
+    note: text("note"),
+  },
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "haccp_plan_facility_signoffs_workspace_facility_fk",
+    }),
+    check(
+      "haccp_plan_facility_signoffs_kind_check",
+      sql`${t.kind} in ('validation', 'verification', 'review')`,
+    ),
+    index("haccp_plan_facility_signoffs_plan_idx").on(t.planId, t.facilityId, t.kind, t.signedAt),
   ],
 );

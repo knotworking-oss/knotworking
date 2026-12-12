@@ -182,6 +182,7 @@ export const syncEntityTypes = [
   "haccp_cleaning_record",
   "haccp_calibration_record",
   "haccp_day_signoff",
+  "haccp_plan_facility_signoff",
   "haccp_hazard_library",
   "haccp_plan_template",
   // People module (never PINs or lock-out counters).

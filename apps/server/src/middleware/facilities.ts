@@ -182,6 +182,19 @@ export function filterChangesByFacility(
     if (facilityId !== null && !access.all && !access.ids.has(facilityId)) continue;
     if (!access.all && change.data) {
       const { type, statusNote } = change.data;
+      // Group plans and lot status are shared. Their linked point and failed sample may be private.
+      if (change.entity === "testing_plan" && change.data.samplingPointId) {
+        out.push({ ...change, data: { ...change.data, samplingPointId: null } });
+        continue;
+      }
+      if (
+        change.entity === "stock_lot" &&
+        typeof statusNote === "string" &&
+        statusNote.startsWith("On hold: test sample ")
+      ) {
+        out.push({ ...change, data: { ...change.data, statusNote: "On hold after a failed test" } });
+        continue;
+      }
       if (change.entity === "stock_movement" && ["despatch", "customer_return"].includes(String(type))) {
         out.push({ ...change, data: { ...change.data, reference: null } });
         continue;

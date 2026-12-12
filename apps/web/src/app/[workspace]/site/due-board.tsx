@@ -13,6 +13,7 @@ import {
 } from "@knotworking/ui/components/table";
 import Link from "next/link";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { DueStateBadge } from "@/components/haccp-badges";
 import { ProgrammeBadge } from "@/components/site-badges";
 import type { SiteDue } from "@/lib/api";
@@ -37,7 +38,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
  */
 export function DueBoard({ slug, due }: { slug: string; due: SiteDue }) {
   const timeZone = useWorkspaceTimeZone();
-  const { can } = useWorkspace();
+  const { can, facilities } = useWorkspace();
   const canManage = can("site", "manage");
   const [showAll, setShowAll] = useState(false);
   const base = `/${slug}/site`;
@@ -143,7 +144,12 @@ export function DueBoard({ slug, due }: { slug: string; due: SiteDue }) {
                       </Link>
                     </TableCell>
                     <TableCell>
-                      <div className="font-medium">{item.title}</div>
+                      <div className="flex flex-wrap items-center gap-2 font-medium">
+                        {item.title}
+                        {facilities.length > 1 && (
+                          <FacilityChip facilityId={item.facilityId} facilities={facilities} />
+                        )}
+                      </div>
                       {item.note && <div className="text-xs text-muted-foreground">{item.note}</div>}
                     </TableCell>
                     <TableCell>{item.where ?? "—"}</TableCell>

@@ -796,8 +796,16 @@ const haccpCorrectiveActions: BiDataset = {
   grain: "one corrective action",
   module: "haccp",
   table: "haccp_corrective_actions",
-  joins: {},
+  joins: { facility: { table: "facilities", from: "facility_id", kind: "lookup", module: "haccp" } },
   dimensions: [
+    {
+      id: "facility",
+      label: "Facility",
+      type: "reference",
+      join: "facility",
+      column: "id",
+      labelColumn: "name",
+    },
     { id: "raised_on", label: "Raised", type: "date", column: "created_at", instant: true },
     { id: "closed_on", label: "Closed", type: "date", column: "closed_at", instant: true },
     { id: "status", label: "Status", type: "category", column: "status", values: correctiveActionStatuses },

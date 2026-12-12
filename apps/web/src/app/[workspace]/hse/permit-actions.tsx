@@ -5,12 +5,17 @@ import Link from "next/link";
 import { newId } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Input } from "@knotworking/ui/components/input";
+import { useCanActAt } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { ApiError, browserApi, unwrap, errorMessage } from "@/lib/auth-client";
 import type { HsePermit } from "@/lib/api";
 export function PermitActions({ slug, permit: p }: { slug: string; permit: HsePermit }) {
-  const { can } = useWorkspace(),
+  const { can, canInFacility } = useWorkspace(),
+    canActAt = useCanActAt(),
     router = useRouter();
+  const canWrite = p.facilityId ? canInFacility("hse", "write", p.facilityId) : can("hse", "write");
+  const canManage = p.facilityId ? canInFacility("hse", "manage", p.facilityId) : can("hse", "manage");
+  const canIssue = p.facilityId ? canActAt("hse", "manage", p.facilityId) : can("hse", "manage");
   const [reason, setReason] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -72,7 +77,7 @@ export function PermitActions({ slug, permit: p }: { slug: string; permit: HsePe
   return (
     <div className="space-y-3 print:hidden">
       <div className="flex gap-3">
-        {p.status === "draft" && can("hse", "write") && (
+        {p.status === "draft" && canWrite && (
           <Button asChild variant="outline">
             <Link href={`/${slug}/hse/permits/${p.id}/edit`}>Edit permit draft</Link>
           </Button>
@@ -81,7 +86,7 @@ export function PermitActions({ slug, permit: p }: { slug: string; permit: HsePe
           Print permit
         </Button>
       </div>
-      {can("hse", "manage") && !["closed", "cancelled"].includes(p.status) && (
+      {canManage && !["closed", "cancelled"].includes(p.status) && (
         <div className="space-y-3 rounded-lg border p-4">
           <label className="block space-y-1 text-sm">
             Permit decision reason
@@ -90,9 +95,11 @@ export function PermitActions({ slug, permit: p }: { slug: string; permit: HsePe
           <div className="flex flex-wrap gap-2">
             {p.status === "draft" && (
               <>
-                <Button disabled={busy || !reason.trim()} onClick={() => void act("issue")}>
-                  Sign and issue permit
-                </Button>
+                {canIssue && (
+                  <Button disabled={busy || !reason.trim()} onClick={() => void act("issue")}>
+                    Sign and issue permit
+                  </Button>
+                )}
                 <Button
                   variant="outline"
                   disabled={busy || !reason.trim()}
@@ -107,7 +114,7 @@ export function PermitActions({ slug, permit: p }: { slug: string; permit: HsePe
                 Suspend work
               </Button>
             )}
-            {p.status === "suspended" && (
+            {p.status === "suspended" && canIssue && (
               <Button disabled={busy || !reason.trim()} onClick={() => void act("resume")}>
                 Recheck evidence and resume
               </Button>

@@ -1,8 +1,12 @@
 import {
+  ALL_FACILITIES,
+  facilityTimeZone,
   hseDaysSince,
   hseIncidentActionState,
   hseYearAgo,
   newId,
+  todayInZone,
+  type FacilityAccess,
   type HseIncidentActionComplete,
   type HseIncidentActionCreate,
   type HseIncidentBody,
@@ -10,6 +14,7 @@ import {
   type HseReport,
 } from "@knotworking/core";
 import {
+  facilities,
   hseIncidentActions as actions,
   hseIncidentInjuries as injuries,
   hseIncidents as incidents,
@@ -21,10 +26,13 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, eq, gte, inArray, isNull, sql } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { facilityToday } from "./facility-time";
 import { executeLedgerCommand } from "./ledger-command";
-import { audience, memberAccess } from "./notifications";
+import { audience, memberAccess, withFacility } from "./notifications";
 import { auditHseIncident, findHseIncident, validateHseIncidentBody } from "./hse-incidents";
-import { workspaceToday } from "./time-zone";
+import { assertActiveFacility } from "./production-facilities";
+import { workspaceTimeZone, workspaceToday } from "./time-zone";
 
 /**
  * Follow-up to the restricted incidents of milestone 3.4.3 (`hse_incidents`): owned corrective
@@ -67,17 +75,24 @@ async function bump(tx: Transaction, row: IncidentRow) {
     .where(eq(incidents.id, row.id));
 }
 
-async function openIncident(tx: Executor, ws: string, id: string, expectedRevision: number) {
-  const row = await findHseIncident(tx, ws, id);
+async function openIncident(
+  tx: Executor,
+  ws: string,
+  id: string,
+  expectedRevision: number,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const row = await findHseIncident(tx, ws, id, access, "write");
   if (row.revision !== expectedRevision) throw conflict("The incident changed; reload and review it");
   if (row.status !== "open") throw conflict("Closed investigations are immutable");
   return row;
 }
 
-/** Members who can work on restricted incidents (write or above) — action owners must be one. */
-async function assertIncidentWorker(tx: Executor, ws: string, userId: string) {
+/** Members who can work on restricted incidents (write or above) at `facilityId` — action owners must be one. */
+async function assertIncidentWorker(tx: Executor, ws: string, userId: string, facilityId: string | null) {
   const workers = audience(await memberAccess(tx, ws), "hse_incidents", "write");
-  if (!workers.includes(userId))
+  const eligible = facilityId ? await withFacility(tx, ws, workers, facilityId, "full") : workers;
+  if (!eligible.includes(userId))
     throw badRequest("The action owner must have Restricted HSE incidents access to see the action");
 }
 
@@ -164,43 +179,69 @@ export async function openActionCount(db: Executor, ws: string, incidentId: stri
  * What needs attention among restricted incidents: open ones, those without a reporting decision,
  * overdue actions, days since the last lost-time or major injury, and the last twelve months by kind.
  */
-export async function hseIncidentOverview(db: Executor, ws: string, today: string) {
-  const live = eq(incidents.workspaceId, ws);
+export async function hseIncidentOverview(
+  db: Executor,
+  ws: string,
+  today: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  facilityIds?: readonly string[],
+  now: Date = new Date(),
+) {
+  const scopeFilter = facilityPredicate(
+    narrowFacilityAccess(access, facilityIds),
+    incidents.facilityId,
+    "optional",
+  );
+  const live = and(eq(incidents.workspaceId, ws), scopeFilter);
   const occurred = sql<string>`${incidents.body}->>'occurredOn'`;
-  const open = await db
-    .select({
-      id: incidents.id,
-      reference: incidents.reference,
-      kind: sql<string>`${incidents.body}->>'kind'`,
-      occurredOn: occurred,
-      decision: sql<string>`${incidents.body}->>'reportingDecision'`,
-    })
-    .from(incidents)
-    .where(and(live, eq(incidents.status, "open")))
-    .orderBy(sql`${occurred} desc`);
-  const byKind = await db
-    .select({ kind: sql<string>`${incidents.body}->>'kind'`, n: count() })
-    .from(incidents)
-    .where(and(live, gte(occurred, hseYearAgo(today))))
-    .groupBy(sql`${incidents.body}->>'kind'`);
-  const [lost] = await db
-    .select({ on: sql<string | null>`max(${occurred})` })
-    .from(incidents)
-    .where(and(live, sql`${incidents.body}->>'outcome' in ('lost_time', 'major')`));
-  const overdue = await db
-    .select({ action: actions, reference: incidents.reference, ownerName: users.name })
-    .from(actions)
-    .innerJoin(incidents, eq(incidents.id, actions.incidentId))
-    .leftJoin(users, eq(users.id, actions.ownerUserId))
-    .where(
-      and(
-        eq(actions.workspaceId, ws),
-        isNull(actions.deletedAt),
-        eq(actions.status, "open"),
-        sql`${actions.dueOn} < ${today}`,
-      ),
-    )
-    .orderBy(asc(actions.dueOn));
+  const [open, byKind, [lost], openActions, wsZone, facilityRows] = await Promise.all([
+    db
+      .select({
+        id: incidents.id,
+        facilityId: incidents.facilityId,
+        reference: incidents.reference,
+        kind: sql<string>`${incidents.body}->>'kind'`,
+        occurredOn: occurred,
+        decision: sql<string>`${incidents.body}->>'reportingDecision'`,
+      })
+      .from(incidents)
+      .where(and(live, eq(incidents.status, "open")))
+      .orderBy(sql`${occurred} desc`),
+    db
+      .select({ kind: sql<string>`${incidents.body}->>'kind'`, n: count() })
+      .from(incidents)
+      .where(and(live, gte(occurred, hseYearAgo(today))))
+      .groupBy(sql`${incidents.body}->>'kind'`),
+    db
+      .select({ on: sql<string | null>`max(${occurred})` })
+      .from(incidents)
+      .where(and(live, sql`${incidents.body}->>'outcome' in ('lost_time', 'major')`)),
+    db
+      .select({
+        action: actions,
+        facilityId: incidents.facilityId,
+        reference: incidents.reference,
+        ownerName: users.name,
+      })
+      .from(actions)
+      .innerJoin(incidents, eq(incidents.id, actions.incidentId))
+      .leftJoin(users, eq(users.id, actions.ownerUserId))
+      .where(
+        and(eq(actions.workspaceId, ws), isNull(actions.deletedAt), eq(actions.status, "open"), scopeFilter),
+      )
+      .orderBy(asc(actions.dueOn)),
+    workspaceTimeZone(db, ws),
+    db
+      .select({ id: facilities.id, timeZone: facilities.timeZone })
+      .from(facilities)
+      .where(eq(facilities.workspaceId, ws)),
+  ]);
+  const rawZoneByFacility = new Map(facilityRows.map((f) => [f.id, f.timeZone]));
+  const overdue = openActions.filter((o) => {
+    const ownZone = o.facilityId ? rawZoneByFacility.get(o.facilityId) : null;
+    const itemToday = ownZone ? todayInZone(facilityTimeZone({ timeZone: ownZone }, wsZone), now) : today;
+    return o.action.dueOn < itemToday;
+  });
   return {
     today,
     counts: {
@@ -214,6 +255,7 @@ export async function hseIncidentOverview(db: Executor, ws: string, today: strin
     overdueActions: overdue.map((o) => ({
       id: o.action.id,
       incidentId: o.action.incidentId,
+      facilityId: o.facilityId,
       reference: o.reference,
       description: o.action.description,
       dueOn: o.action.dueOn,
@@ -231,6 +273,7 @@ export async function addIncidentAction(
   actor: string,
   id: string,
   input: HseIncidentActionCreate,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return executeLedgerCommand(
     db,
@@ -240,8 +283,8 @@ export async function addIncidentAction(
     input,
     { id, ...input },
     async (tx) => {
-      const row = await openIncident(tx, ws, id, input.expectedRevision);
-      await assertIncidentWorker(tx, ws, input.ownerUserId);
+      const row = await openIncident(tx, ws, id, input.expectedRevision, access);
+      await assertIncidentWorker(tx, ws, input.ownerUserId, row.facilityId);
       await tx.insert(actions).values({
         workspaceId: ws,
         incidentId: id,
@@ -252,6 +295,9 @@ export async function addIncidentAction(
       });
       await bump(tx, row);
       return auditHseIncident(tx, ws, actor, id, "action_added", input.description);
+    },
+    async (tx) => {
+      await findHseIncident(tx, ws, id, access, "write");
     },
   );
 }
@@ -264,8 +310,9 @@ export async function completeIncidentAction(
   id: string,
   actionId: string,
   input: HseIncidentActionComplete,
-  options: { isManager: boolean },
+  options: { isManager: boolean; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   return executeLedgerCommand(
     db,
     ws,
@@ -274,7 +321,7 @@ export async function completeIncidentAction(
     input,
     { id, actionId, ...input },
     async (tx) => {
-      const row = await openIncident(tx, ws, id, input.expectedRevision);
+      const row = await openIncident(tx, ws, id, input.expectedRevision, access);
       const [action] = await tx
         .select()
         .from(actions)
@@ -311,6 +358,9 @@ export async function completeIncidentAction(
         `${action.description}: ${input.note}`,
       );
     },
+    async (tx) => {
+      await findHseIncident(tx, ws, id, access, "write");
+    },
   );
 }
 
@@ -324,37 +374,49 @@ export async function saveIncidentInjuries(
   actor: string,
   id: string,
   input: HseInjuriesSave,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  return executeLedgerCommand(db, ws, actor, "hse.incident.injuries", input, { id, ...input }, async (tx) => {
-    const row = await openIncident(tx, ws, id, input.expectedRevision);
-    if (input.injuries.length && (row.body.kind === "near_miss" || row.body.kind === "unsafe_condition"))
-      throw badRequest("A near miss or unsafe condition has no one hurt; change its kind first");
-    for (const injury of input.injuries) {
-      if (!injury.staffId) continue;
-      const [s] = await tx
-        .select({ id: staff.id })
-        .from(staff)
-        .where(and(eq(staff.workspaceId, ws), eq(staff.id, injury.staffId), isNull(staff.deletedAt)));
-      if (!s) throw badRequest("A person hurt must be a People record in this workspace");
-    }
-    await tx
-      .update(injuries)
-      .set({ deletedAt: new Date() })
-      .where(and(eq(injuries.incidentId, id), isNull(injuries.deletedAt)));
-    if (input.injuries.length)
+  return executeLedgerCommand(
+    db,
+    ws,
+    actor,
+    "hse.incident.injuries",
+    input,
+    { id, ...input },
+    async (tx) => {
+      const row = await openIncident(tx, ws, id, input.expectedRevision, access);
+      if (input.injuries.length && (row.body.kind === "near_miss" || row.body.kind === "unsafe_condition"))
+        throw badRequest("A near miss or unsafe condition has no one hurt; change its kind first");
+      for (const injury of input.injuries) {
+        if (!injury.staffId) continue;
+        const [s] = await tx
+          .select({ id: staff.id })
+          .from(staff)
+          .where(and(eq(staff.workspaceId, ws), eq(staff.id, injury.staffId), isNull(staff.deletedAt)));
+        if (!s) throw badRequest("A person hurt must be a People record in this workspace");
+      }
       await tx
-        .insert(injuries)
-        .values(input.injuries.map((i) => ({ ...i, workspaceId: ws, incidentId: id, recordedBy: actor })));
-    await tx
-      .update(incidents)
-      .set({
-        body: { ...row.body, outcome: input.outcome },
-        revision: row.revision + 1,
-        updatedAt: new Date(),
-      })
-      .where(eq(incidents.id, id));
-    return auditHseIncident(tx, ws, actor, id, "people_hurt_updated", input.reason);
-  });
+        .update(injuries)
+        .set({ deletedAt: new Date() })
+        .where(and(eq(injuries.incidentId, id), isNull(injuries.deletedAt)));
+      if (input.injuries.length)
+        await tx
+          .insert(injuries)
+          .values(input.injuries.map((i) => ({ ...i, workspaceId: ws, incidentId: id, recordedBy: actor })));
+      await tx
+        .update(incidents)
+        .set({
+          body: { ...row.body, outcome: input.outcome },
+          revision: row.revision + 1,
+          updatedAt: new Date(),
+        })
+        .where(eq(incidents.id, id));
+      return auditHseIncident(tx, ws, actor, id, "people_hurt_updated", input.reason);
+    },
+    async (tx) => {
+      await findHseIncident(tx, ws, id, access, "write");
+    },
+  );
 }
 
 /**
@@ -363,36 +425,59 @@ export async function saveIncidentInjuries(
  * it (the reporter may have no Restricted HSE incidents access, so can't see it), and only its id
  * and reference are returned.
  */
-export async function reportHseIncident(db: Database, ws: string, actor: string, input: HseReport) {
-  return executeLedgerCommand(db, ws, actor, "hse.report", input, input, async (tx) => {
-    const today = await workspaceToday(tx, ws);
-    if (input.occurredOn > today) throw badRequest("An incident cannot occur in the future");
-    const body: HseIncidentBody = {
-      kind: input.kind,
-      occurredOn: input.occurredOn,
-      place: input.place,
-      summary: input.summary,
-      staffIds: [],
-      healthDetails: "",
-      immediateActions: input.immediateActions || "Not recorded at report",
-      ownerUserId: actor,
-      investigation: "",
-      rootCause: "",
-      correctiveActions: "",
-      effectiveness: "",
-      reportingDecision: "not_assessed",
-      reportingBasis: "",
-      reportingDueOn: null,
-      reportReference: "",
-      outcome: "none",
-    };
-    await validateHseIncidentBody(tx, ws, body);
-    const id = newId();
-    const reference = `HSE-${id.slice(-12)}`;
-    await tx.insert(incidents).values({ workspaceId: ws, id, reference, body, createdBy: actor });
-    await auditHseIncident(tx, ws, actor, id, "reported", "Reported without health details");
-    return { id, reference };
-  });
+export async function reportHseIncident(
+  db: Database,
+  ws: string,
+  actor: string,
+  input: HseReport,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const facilityId = input.facilityId ?? null;
+  return executeLedgerCommand(
+    db,
+    ws,
+    actor,
+    "hse.report",
+    input,
+    input,
+    async (tx) => {
+      const today = facilityId ? await facilityToday(tx, ws, facilityId) : await workspaceToday(tx, ws);
+      if (input.occurredOn > today) throw badRequest("An incident cannot occur in the future");
+      const body: HseIncidentBody = {
+        kind: input.kind,
+        occurredOn: input.occurredOn,
+        place: input.place,
+        summary: input.summary,
+        staffIds: [],
+        healthDetails: "",
+        immediateActions: input.immediateActions || "Not recorded at report",
+        ownerUserId: actor,
+        investigation: "",
+        rootCause: "",
+        correctiveActions: "",
+        effectiveness: "",
+        reportingDecision: "not_assessed",
+        reportingBasis: "",
+        reportingDueOn: null,
+        reportReference: "",
+        outcome: "none",
+      };
+      await validateHseIncidentBody(tx, ws, body, facilityId);
+      const id = newId();
+      const reference = `HSE-${id.slice(-12)}`;
+      await tx
+        .insert(incidents)
+        .values({ workspaceId: ws, facilityId, id, reference, body, createdBy: actor });
+      await auditHseIncident(tx, ws, actor, id, "reported", "Reported without health details");
+      return { id, reference };
+    },
+    async (tx) => {
+      if (facilityId) {
+        assertFacilityAccess(access, facilityId, "write", "Facility");
+        await assertActiveFacility(tx, ws, facilityId);
+      }
+    },
+  );
 }
 
 export type { ActionRow };

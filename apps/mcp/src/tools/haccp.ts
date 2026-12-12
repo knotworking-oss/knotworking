@@ -7,6 +7,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import type { ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -173,15 +174,21 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
         workspace: workspaceParam,
         plan: z.string().min(1).max(200).optional().describe("Plan id or exact code, e.g. HACCP-01."),
         status: z.enum(["active", "archived", "all"]).optional().describe("When listing (default: active)."),
+        facility: facilityParam,
       },
     },
-    async ({ workspace, plan, status }, api) => {
+    async ({ workspace, plan, status, facility }, api) => {
       const slug = await slugOf(api, workspace);
       if (!plan) {
+        const place = facility ? await resolveFacility(api, slug, facility, "filter") : null;
         const page = await api.call(
           ws(api).haccp.plans.$get({
             param: { slug },
-            query: { ...(status ? { status } : {}), limit: "200" },
+            query: {
+              ...(status ? { status } : {}),
+              ...(place ? { facilityIds: place.id } : {}),
+              limit: "200",
+            },
           }),
         );
         return {
@@ -190,6 +197,9 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
             code: p.code,
             name: p.name,
             status: p.status,
+            /** null: a group plan, shared by the facilities in coveredFacilityIds. */
+            facilityId: p.facilityId,
+            coveredFacilityIds: p.coveredFacilityIds,
             currentVersion: p.currentVersion?.versionNumber ?? null,
             effectiveOn: p.currentVersion?.effectiveOn ?? null,
             inForceUntil: p.currentVersion?.inForceUntil ?? null,
@@ -213,6 +223,15 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
         name: found.name,
         description: found.description,
         status: found.status,
+        facilityId: found.facilityId,
+        /** Each covered facility with its latest validation, verification and review sign-off. */
+        facilities: found.facilities.map((f) => ({
+          code: f.code,
+          name: f.name,
+          validatedAt: f.validation?.signedAt ?? null,
+          verifiedAt: f.verification?.signedAt ?? null,
+          reviewedAt: f.review?.signedAt ?? null,
+        })),
         reviewIntervalMonths: found.reviewIntervalMonths,
         reviewState: found.reviewState,
         /** The hazard analysis is reviewed on its own date, apart from the plan's review date. */
@@ -653,11 +672,17 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
           .describe("YYYY-MM-DD, inclusive."),
         limit: z.number().int().min(1).max(200).optional().describe("Default 50."),
         offset: z.number().int().min(0).optional(),
+        facility: facilityParam,
       },
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const paging = { limit: String(a.limit ?? 50), offset: String(a.offset ?? 0) };
+      const place = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
+      const paging = {
+        limit: String(a.limit ?? 50),
+        offset: String(a.offset ?? 0),
+        ...(place ? { facilityIds: place.id } : {}),
+      };
       const dates = { ...(a.from ? { from: a.from } : {}), ...(a.to ? { to: a.to } : {}) };
       const pageOf = (p: { total: number; offset: number }, returned: number) => ({
         total: p.total,
@@ -728,6 +753,7 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
       return {
         logs: page.logs.map((l) => ({
           id: l.id,
+          facility: l.facility?.code ?? null,
           plan: l.plan?.code ?? null,
           ccp: l.ccpCode,
           processStep: l.ccp.processStep,
@@ -794,6 +820,9 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
       .datetime({ offset: true })
       .optional()
       .describe("When the check was made (ISO 8601 with an offset). Default: now; never in the future."),
+    facility: facilityParam.describe(
+      "Where the check was made (a facility code). A batch's or a facility plan's facility is used anyway; for a plan shared by several facilities, omit it for your default one.",
+    ),
   });
 
   define(
@@ -817,7 +846,7 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
       const batchIds = new Map<string, string>();
 
       // Resolve every reference before anything is written.
-      const resolved: { ccpId: string; batchId: string | null }[] = [];
+      const resolved: { ccpId: string; batchId: string | null; facilityId: string | null }[] = [];
       for (const [i, r] of readings.entries()) {
         const at = `readings[${i}]`;
         if ((r.value === undefined) === (r.passed === undefined)) {
@@ -855,12 +884,13 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
           if (!batchIds.has(r.batch)) batchIds.set(r.batch, await resolveBatchId(api, slug, r.batch));
           batchId = batchIds.get(r.batch)!;
         }
-        resolved.push({ ccpId, batchId });
+        const place = r.facility ? await resolveFacility(api, slug, r.facility, "write") : null;
+        resolved.push({ ccpId, batchId, facilityId: place?.id ?? null });
       }
 
       const results = [];
       for (const [i, r] of readings.entries()) {
-        const { ccpId, batchId } = resolved[i]!;
+        const { ccpId, batchId, facilityId } = resolved[i]!;
         try {
           const log = await api.call(
             ws(api).haccp.logs.$post({
@@ -869,6 +899,7 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
                 ccpId,
                 ...(r.value !== undefined ? { value: r.value } : { passed: r.passed! }),
                 ...(batchId ? { batchId } : {}),
+                ...(facilityId ? { facilityId } : {}),
                 ...(r.note ? { note: r.note } : {}),
                 ...(r.checked_at ? { checkedAt: r.checked_at } : {}),
               },
@@ -877,6 +908,7 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
           results.push({
             recorded: true,
             id: log.id,
+            facility: log.facility?.code ?? null,
             plan: log.plan?.code ?? null,
             ccp: log.ccpCode,
             processStep: log.ccp.processStep,
@@ -922,17 +954,22 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
         batch: z.string().min(1).max(200).optional().describe("Production batch id or code."),
         limit: z.number().int().min(1).max(200).optional().describe("Default 50."),
         offset: z.number().int().min(0).optional(),
+        facility: facilityParam,
       },
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
-      const batchId = a.batch ? await resolveBatchId(api, slug, a.batch) : undefined;
+      const [batchId, place] = await Promise.all([
+        a.batch ? resolveBatchId(api, slug, a.batch) : undefined,
+        a.facility ? resolveFacility(api, slug, a.facility, "filter") : null,
+      ]);
       const page = await api.call(
         ws(api).haccp["corrective-actions"].$get({
           param: { slug },
           query: {
             status: a.status ?? "open",
             ...(batchId ? { batchId } : {}),
+            ...(place ? { facilityIds: place.id } : {}),
             limit: String(a.limit ?? 50),
             offset: String(a.offset ?? 0),
           },
@@ -943,6 +980,7 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
           id: ca.id,
           title: ca.title,
           status: ca.status,
+          facility: ca.facility?.code ?? null,
           source: ca.source,
           raisedBy: ca.raisedByName,
           raisedAt: ca.createdAt,
@@ -989,20 +1027,29 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
         workspace: workspaceParam,
         include: z.enum(["due", "all"]).optional(),
         kind: z.enum(["ccp", "cleaning", "calibration"]).optional(),
+        facility: facilityParam,
       },
     },
-    async ({ workspace, include, kind }, api) => {
+    async ({ workspace, include, kind, facility }, api) => {
       const slug = await slugOf(api, workspace);
+      const place = facility ? await resolveFacility(api, slug, facility, "filter") : null;
       const due = await api.call(
         ws(api).haccp.due.$get({
           param: { slug },
-          query: { ...(include ? { include } : {}), ...(kind ? { kind } : {}) },
+          query: {
+            ...(include ? { include } : {}),
+            ...(kind ? { kind } : {}),
+            ...(place ? { facilityIds: place.id } : {}),
+          },
         }),
       );
       return {
         today: due.today,
+        /** Each facility's own business date (its time zone). */
+        facilities: due.facilities.map((f) => ({ code: f.code, today: f.today })),
         counts: due.counts,
         checks: due.checks.map((c) => ({
+          facility: c.facility?.code ?? null,
           kind: c.kind,
           label: c.label,
           state: c.state,
@@ -1045,6 +1092,9 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
         action_taken: z.string().max(4000).nullable().optional(),
         root_cause: z.string().max(4000).nullable().optional(),
         preventive_action: z.string().max(4000).nullable().optional(),
+        facility: facilityParam.describe(
+          "Where it happened (new ones): taken from the deviation or batch when given; otherwise omit it for your default facility.",
+        ),
       },
     },
     async (a, api) => {
@@ -1077,10 +1127,16 @@ export function registerHaccpTools({ define, slugOf, workspaceParam }: ToolConte
         return view(updated);
       }
       if (!a.title) throw new ToolError("invalid_input", "Give a `title` to raise a corrective action.");
+      const place = a.facility ? await resolveFacility(api, slug, a.facility, "write") : null;
       const created = await api.call(
         ws(api).haccp["corrective-actions"].$post({
           param: { slug },
-          json: { title: a.title, ...(a.deviation ? { logId: a.deviation } : {}), ...fields },
+          json: {
+            title: a.title,
+            ...(a.deviation ? { logId: a.deviation } : {}),
+            ...(place ? { facilityId: place.id } : {}),
+            ...fields,
+          },
         }),
       );
       return view(created);

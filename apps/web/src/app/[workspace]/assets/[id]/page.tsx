@@ -1,12 +1,20 @@
-import { assetKindLabels, formatMoney } from "@knotworking/core";
+import { assetKindLabels, facilityNounLabel, formatMoney } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
 import { AssetKindBadge } from "@/components/asset-dialog";
+import { FacilityChip } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
-import { canReadModule, getAsset, getAssets, getMembers, getWorkspaceCurrency } from "@/lib/api";
+import {
+  canReadModule,
+  getAsset,
+  getAssets,
+  getFacilities,
+  getMembers,
+  getWorkspaceCurrency,
+} from "@/lib/api";
 import { formatLongDate } from "@/lib/format";
 import { AssetActions } from "../asset-controls";
 
@@ -17,13 +25,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export default async function AssetPage({ params }: { params: Promise<{ workspace: string; id: string }> }) {
   const { workspace: slug, id } = await params;
   if (!UUID.test(id)) notFound();
-  const [asset, { assets: areas }, { members }, currency, haccp, maintenance] = await Promise.all([
+  const [asset, { assets: areas }, { members }, currency, haccp, maintenance, register] = await Promise.all([
     getAsset(slug, id),
     getAssets(slug, { kind: "area", status: "all", limit: "500" }),
     getMembers(slug),
     getWorkspaceCurrency(slug),
     canReadModule(slug, "haccp"),
     canReadModule(slug, "maintenance"),
+    getFacilities(slug),
   ]);
   const inside =
     asset.kind === "area" ? (await getAssets(slug, { areaId: id, status: "all", limit: "200" })).assets : [];
@@ -43,7 +52,7 @@ export default async function AssetPage({ params }: { params: Promise<{ workspac
             slug={slug}
             asset={asset}
             status={asset.status}
-            areas={areas.map((a) => ({ id: a.id, name: a.name, code: a.code }))}
+            areas={areas.map((a) => ({ id: a.id, name: a.name, code: a.code, facilityId: a.facilityId }))}
             members={members.filter((m) => !m.deactivatedAt).map((m) => ({ id: m.userId, name: m.name }))}
           />
         }
@@ -62,6 +71,15 @@ export default async function AssetPage({ params }: { params: Promise<{ workspac
           </div>
           <dl className="divide-y rounded-lg border px-4">
             {row("Kind", assetKindLabels[asset.kind])}
+            {register.facilities.length > 1 &&
+              row(
+                facilityNounLabel(register.facilityNoun),
+                <FacilityChip
+                  facilityId={asset.facilityId}
+                  facilities={register.facilities}
+                  showGroup={asset.kind !== "area"}
+                />,
+              )}
             {row(
               asset.kind === "area" ? "Inside area" : "Area",
               asset.parentArea ? (

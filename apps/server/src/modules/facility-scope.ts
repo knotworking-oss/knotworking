@@ -19,6 +19,58 @@ export type RouteFacilityScope = "scoped" | "unscoped" | "all_facilities";
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "*";
 
 export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope][] = [
+  // Food safety and site operations. Keep legacy maintenance paths under the same rules.
+  ["*", /^\/assets(?:\/[^/]+(?:\/(archive|restore))?)?$/, "scoped"],
+  ["*", /^\/(?:site\/)?maintenance\/(areas|calibration-instruments|(?:assets|tasks)(?:\/[^/]+)?)$/, "scoped"],
+  [
+    "*",
+    /^\/(?:site\/)?maintenance\/(records|work-orders)(?:\/[^/]+(?:\/(clearance|correct|cancel|complete))?)?$/,
+    "scoped",
+  ],
+  ["*", /^\/(?:site\/)?checklists\/(templates|checks)(?:\/[^/]+(?:\/(correct|sign-off))?)?$/, "scoped"],
+  ["*", /^\/checklists\/(due|actions(?:\/[^/]+\/resolve)?)$/, "scoped"],
+  [
+    "*",
+    /^\/site\/(areas|calibration-instruments|checklists\/allergen-risk|due|actions(?:\/[^/]+(?:\/close)?)?)$/,
+    "scoped",
+  ],
+  ["*", /^\/site\/pest\/(trends|devices(?:\/[^/]+)?|visits(?:\/[^/]+(?:\/correct)?)?)$/, "scoped"],
+  ["*", /^\/site\/glass\/(items|checks|breakages)(?:\/[^/]+(?:\/(release|correct))?)?$/, "scoped"],
+  ["*", /^\/site\/storage\/(units|readings)(?:\/[^/]+(?:\/(review|correct))?)?$/, "scoped"],
+  ["*", /^\/food-diary(?:\/[^/]+\/(checks|probes|reviews(?:\/[^/]+)?))?$/, "scoped"],
+  ["*", /^\/menus(?:\/[^/]+)?$/, "scoped"],
+  ["*", /^\/haccp\/(library|templates)(?:\/[^/]+)?$/, "unscoped"],
+  ["*", /^\/haccp\/(due|deviations|batches\/[^/]+|signoffs(?:\/bulk)?|assets(?:\/[^/]+)?)$/, "scoped"],
+  [
+    "*",
+    /^\/haccp\/plans(?:\/[^/]+(?:\/(draft(?:\/approve)?|hazard-review|facility-signoffs|status|versions\/[^/]+))?)?$/,
+    "scoped",
+  ],
+  [
+    "*",
+    /^\/haccp\/(calibration|cleaning|corrective-actions|logs)(?:\/[^/]+(?:\/(close|correct|review|verify))?)?$/,
+    "scoped",
+  ],
+  [
+    "*",
+    /^\/hse\/(reports|registers(?:\/[^/]+(?:\/(approve|archive|draft|entries(?:\/[^/]+\/void)?|history|review))?)?)$/,
+    "scoped",
+  ],
+  ["*", /^\/hse\/permits(?:\/[^/]+(?:\/(cancel|close|history|issue|resume|suspend))?)?$/, "scoped"],
+  [
+    "*",
+    /^\/hse\/incidents(?:\/[^/]+(?:\/(actions(?:\/[^/]+\/complete)?|close|history|injuries))?)?$/,
+    "scoped",
+  ],
+  ["*", /^\/testing\/laboratories(?:\/[^/]+)?$/, "unscoped"],
+  ["*", /^\/testing\/(analytes|trends|(?:plans|points)(?:\/[^/]+)?)$/, "scoped"],
+  ["*", /^\/testing\/samples(?:\/[^/]+(?:\/(cancel|results|investigation\/close))?)?$/, "scoped"],
+  [
+    "*",
+    /^\/defence\/(overview|exercises|checks(?:\/[^/]+\/resolve)?|controls(?:\/[^/]+(?:\/checks)?)?)$/,
+    "scoped",
+  ],
+  ["*", /^\/defence\/assessments(?:\/[^/]+(?:\/(draft(?:\/approve)?|review))?)?$/, "scoped"],
   ["GET", /^\/(stock\/retail-counts|waste|pos-import)$/, "scoped"],
   ["POST", /^\/(stock\/retail-counts|waste|pos-import)\/(preview|apply|[^/]+\/reverse)$/, "scoped"],
   ["GET", /^\/stock\/(locations|levels|lots|movements)$/, "scoped"],

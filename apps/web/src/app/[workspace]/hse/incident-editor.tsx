@@ -11,6 +11,8 @@ import {
 import { Button } from "@knotworking/ui/components/button";
 import { Input } from "@knotworking/ui/components/input";
 import { Textarea } from "@knotworking/ui/components/textarea";
+import { FacilityPicker } from "@/components/facilities";
+import { useFacilitySelection, useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { browserApi, unwrap, errorMessage } from "@/lib/auth-client";
 import type { HseIncident } from "@/lib/api";
@@ -25,7 +27,18 @@ export function IncidentEditor({
   incident?: HseIncident;
 }) {
   const router = useRouter(),
-    { can, viewer, idx } = useWorkspace();
+    { can, canInFacility, facilities, facilityNoun, viewer, idx } = useWorkspace();
+  const writableFacilities = useWritableFacilities("hse_incidents", "write");
+  const { selection } = useFacilitySelection();
+  const initialFacility =
+    incident !== undefined
+      ? incident.facilityId
+      : Array.isArray(selection) &&
+          selection.length === 1 &&
+          writableFacilities.some((f) => f.id === selection[0])
+        ? selection[0]!
+        : null;
+  const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const [body, setBody] = useState<HseIncidentBody>(
     () =>
       incident?.body ??
@@ -42,6 +55,11 @@ export function IncidentEditor({
   const [commandId, setCommandId] = useState(newId),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const currentFacility = incident?.facilityId ? facilities.find((f) => f.id === incident.facilityId) : null;
+  const pickerFacilities =
+    currentFacility && !writableFacilities.some((f) => f.id === currentFacility.id)
+      ? [currentFacility, ...writableFacilities]
+      : writableFacilities;
   function patch(p: Partial<HseIncidentBody>) {
     setBody((b) => ({ ...b, ...p }));
     setCommandId(newId());
@@ -60,12 +78,13 @@ export function IncidentEditor({
               json: {
                 commandId,
                 expectedRevision: incident.revision,
+                facilityId,
                 body: parsed,
                 reason: String(new FormData(e.currentTarget).get("reason")),
               },
             }),
           )
-        : await unwrap(api.$post({ param: { slug }, json: { commandId, body: parsed } }));
+        : await unwrap(api.$post({ param: { slug }, json: { commandId, facilityId, body: parsed } }));
       router.push(`/${slug}/hse/incidents/${r.id}`);
       router.refresh();
     } catch (e) {
@@ -74,7 +93,12 @@ export function IncidentEditor({
       setBusy(false);
     }
   }
-  if (!can("hse_incidents", "write") || incident?.status === "closed") return null;
+  const canWrite = incident
+    ? incident.facilityId
+      ? canInFacility("hse_incidents", "write", incident.facilityId)
+      : can("hse_incidents", "write")
+    : can("hse_incidents", "write");
+  if (!canWrite || incident?.status === "closed") return null;
   const field = (
     key:
       | "place"
@@ -159,6 +183,18 @@ export function IncidentEditor({
               ))}
             </select>
           </label>
+          <FacilityPicker
+            id="hse-incident-facility"
+            facilities={pickerFacilities}
+            value={facilityId}
+            onChange={(next) => {
+              setFacilityId(next);
+              setCommandId(newId());
+            }}
+            mode="optional"
+            groupLabel="Off-site / Group"
+            noun={facilityNoun}
+          />
         </div>
         {field("place", "Location", true)}
         {field("summary", "Incident summary", true)}
@@ -255,8 +291,11 @@ export function IncidentEditor({
   );
 }
 export function IncidentClose({ slug, incident }: { slug: string; incident: HseIncident }) {
-  const { can } = useWorkspace(),
+  const { can, canInFacility } = useWorkspace(),
     router = useRouter();
+  const canManage = incident.facilityId
+    ? canInFacility("hse_incidents", "manage", incident.facilityId)
+    : can("hse_incidents", "manage");
   const [reason, setReason] = useState(""),
     [commandId, setCommandId] = useState(newId),
     [busy, setBusy] = useState(false),
@@ -278,7 +317,7 @@ export function IncidentClose({ slug, incident }: { slug: string; incident: HseI
       setBusy(false);
     }
   }
-  return can("hse_incidents", "manage") && incident.status === "open" ? (
+  return canManage && incident.status === "open" ? (
     <section className="space-y-3 rounded-lg border p-4 print:hidden">
       <label className="block space-y-1 text-sm">
         Signed closure decision

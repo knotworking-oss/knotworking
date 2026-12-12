@@ -24,6 +24,7 @@ import {
 } from "@knotworking/ui/components/table";
 import { Plus } from "lucide-react";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import {
   SelectField,
   SiteDialog,
@@ -61,8 +62,11 @@ export function WorkOrdersCard({
   assets: MaintenanceAsset[];
 }) {
   const dateTime = useDateTime();
-  const { can } = useWorkspace();
+  const { can, canInFacility, facilities } = useWorkspace();
   const canWrite = can("maintenance", "write");
+  const canEditOrder = (facilityId: string | null | undefined) =>
+    facilityId ? canInFacility("maintenance", "write", facilityId) : canWrite;
+  const multiFacility = facilities.length > 1;
   const [dialog, setDialog] = useState<Dialog | null>(null);
   return (
     <Card className="py-0">
@@ -101,8 +105,13 @@ export function WorkOrdersCard({
                     <div className="text-xs text-muted-foreground">{o.requestedByName}</div>
                   </TableCell>
                   <TableCell className="max-w-md whitespace-normal">
-                    <div className="font-medium">
-                      {o.asset?.name}: {o.title}
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                      <span>
+                        {o.asset?.name}: {o.title}
+                      </span>
+                      {multiFacility && (
+                        <FacilityChip facilityId={o.facilityId} facilities={facilities} showGroup />
+                      )}
                     </div>
                     <div className="text-xs text-muted-foreground">
                       {workOrderKindLabels[o.kind]}
@@ -127,7 +136,7 @@ export function WorkOrdersCard({
                     {o.totalCost !== null ? money(o.totalCost) : "—"}
                   </TableCell>
                   <TableCell className="pr-4 text-right">
-                    {canWrite && o.isOpen && (
+                    {canEditOrder(o.facilityId) && o.isOpen && (
                       <div className="flex justify-end gap-2">
                         <Button
                           size="sm"

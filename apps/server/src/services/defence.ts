@@ -1,4 +1,9 @@
+import { facilityToday, facilityZones } from "./facility-time";
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { assertActiveFacility, assertGroupWrite } from "./production-facilities";
 import {
+  todayInZone,
   DEFENCE_EXERCISE_INTERVAL_DAYS,
   addDays,
   defenceApprovalBlockers,
@@ -33,7 +38,7 @@ import {
   type Database,
   type Executor,
 } from "@knotworking/db";
-import { and, asc, count, desc, eq, inArray, isNull, max, type SQL } from "drizzle-orm";
+import { or, and, asc, count, desc, eq, inArray, isNull, max, type SQL } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { ApiError, badRequest, notFound } from "../errors";
 
@@ -65,16 +70,29 @@ export const draftRevision = (v: VersionRow) =>
     .update(JSON.stringify([v.id, v.summary, v.threats, v.reviewDueOn, v.reviewTrigger, v.reviewReason]))
     .digest("hex");
 
+async function writableSite(tx: Executor, workspaceId: string, facilityId?: string | null) {
+  const access = requestFacilityAccess(workspaceId);
+  if (!facilityId) {
+    assertGroupWrite(access);
+    return null;
+  }
+  assertFacilityAccess(access, facilityId, "write");
+  await assertActiveFacility(tx, workspaceId, facilityId);
+  return facilityId;
+}
+
 // Sync: metadata only.
 const assessmentChange = (r: AssessmentRow): ChangeInput => ({
   entity: "defence_assessment",
   entityId: r.id,
+  facilityId: r.facilityId,
   action: "upsert",
   data: { id: r.id, title: r.title, status: r.status, updatedAt: r.updatedAt },
 });
 const versionChange = (r: VersionRow): ChangeInput => ({
   entity: "defence_assessment_version",
   entityId: r.id,
+  facilityId: r.facilityId,
   action: "upsert",
   data: {
     id: r.id,
@@ -90,6 +108,7 @@ const versionChange = (r: VersionRow): ChangeInput => ({
 const controlChange = (r: ControlRow): ChangeInput => ({
   entity: "defence_control",
   entityId: r.id,
+  facilityId: r.facilityId,
   action: "upsert",
   data: {
     id: r.id,
@@ -103,6 +122,7 @@ const controlChange = (r: ControlRow): ChangeInput => ({
 const checkChange = (r: CheckRow): ChangeInput => ({
   entity: "defence_check",
   entityId: r.id,
+  facilityId: r.facilityId,
   action: "upsert",
   data: {
     id: r.id,
@@ -116,6 +136,7 @@ const checkChange = (r: CheckRow): ChangeInput => ({
 const exerciseChange = (r: ExerciseRow): ChangeInput => ({
   entity: "defence_exercise",
   entityId: r.id,
+  facilityId: r.facilityId,
   action: "upsert",
   data: { id: r.id, title: r.title, heldOn: r.heldOn, outcome: r.outcome, updatedAt: r.updatedAt },
 });
@@ -142,6 +163,7 @@ async function findAssessment(db: Executor, workspaceId: string, id: string) {
       and(
         eq(defenceAssessments.id, id),
         eq(defenceAssessments.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceAssessments.facilityId, "optional"),
         isNull(defenceAssessments.deletedAt),
       ),
     );
@@ -162,15 +184,19 @@ async function versionsOf(db: Executor, assessmentId: string) {
     .orderBy(desc(defenceAssessmentVersions.versionNumber));
 }
 
-async function controlIdsOf(db: Executor, workspaceId: string) {
+async function controlIdsOf(db: Executor, workspaceId: string, facilityId: string | null) {
   const rows = await db
     .select({ id: defenceControls.id })
     .from(defenceControls)
     .where(
       and(
         eq(defenceControls.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceControls.facilityId, "optional"),
         isNull(defenceControls.deletedAt),
         eq(defenceControls.status, "active"),
+        facilityId
+          ? or(isNull(defenceControls.facilityId), eq(defenceControls.facilityId, facilityId))
+          : isNull(defenceControls.facilityId),
       ),
     );
   return new Set(rows.map((r) => r.id));
@@ -180,8 +206,15 @@ export async function listAssessments(db: Executor, workspaceId: string, today: 
   const rows = await db
     .select()
     .from(defenceAssessments)
-    .where(and(eq(defenceAssessments.workspaceId, workspaceId), isNull(defenceAssessments.deletedAt)))
+    .where(
+      and(
+        eq(defenceAssessments.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceAssessments.facilityId, "optional"),
+        isNull(defenceAssessments.deletedAt),
+      ),
+    )
     .orderBy(asc(defenceAssessments.status), asc(defenceAssessments.title));
+  const days = new Map((await facilityZones(db, workspaceId)).map((f) => [f.id, todayInZone(f.timeZone)]));
   const ids = rows.map((r) => r.id);
   const versions = ids.length
     ? await db
@@ -206,7 +239,12 @@ export async function listAssessments(db: Executor, workspaceId: string, today: 
         approvedAt: approved?.approvedAt ?? null,
         reviewDueOn: approved?.reviewDueOn ?? null,
         reviewStatus:
-          a.status === "active" ? defenceReviewStatus(approved?.reviewDueOn ?? null, today) : "ok",
+          a.status === "active"
+            ? defenceReviewStatus(
+                approved?.reviewDueOn ?? null,
+                a.facilityId ? (days.get(a.facilityId) ?? today) : today,
+              )
+            : "ok",
         hasDraft: !!draft,
         draftVersion: draft?.versionNumber ?? null,
         threatCount: approved?.threats.length ?? 0,
@@ -218,13 +256,23 @@ export async function listAssessments(db: Executor, workspaceId: string, today: 
 
 export async function getAssessment(db: Executor, workspaceId: string, id: string, today: string) {
   const assessment = await findAssessment(db, workspaceId, id);
+  if (assessment.facilityId) today = await facilityToday(db, workspaceId, assessment.facilityId);
   const versions = await versionsOf(db, id);
   const approved = versions.find((v) => v.status === "approved") ?? null;
   const draft = versions.find((v) => v.status === "draft") ?? null;
   const controls = await db
     .select({ id: defenceControls.id, name: defenceControls.name, status: defenceControls.status })
     .from(defenceControls)
-    .where(and(eq(defenceControls.workspaceId, workspaceId), isNull(defenceControls.deletedAt)));
+    .where(
+      and(
+        eq(defenceControls.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceControls.facilityId, "optional"),
+        isNull(defenceControls.deletedAt),
+        assessment.facilityId
+          ? or(isNull(defenceControls.facilityId), eq(defenceControls.facilityId, assessment.facilityId))
+          : isNull(defenceControls.facilityId),
+      ),
+    );
   const names = await userNames(db, [
     assessment.createdBy,
     ...versions.flatMap((v) => [v.approvedBy, v.lastEditedBy, v.createdBy]),
@@ -237,7 +285,13 @@ export async function getAssessment(db: Executor, workspaceId: string, id: strin
       outcome: defenceExercises.outcome,
     })
     .from(defenceExercises)
-    .where(and(eq(defenceExercises.assessmentId, id), isNull(defenceExercises.deletedAt)))
+    .where(
+      and(
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceExercises.facilityId, "optional"),
+        eq(defenceExercises.assessmentId, id),
+        isNull(defenceExercises.deletedAt),
+      ),
+    )
     .orderBy(desc(defenceExercises.heldOn));
   const versionView = (v: VersionRow) => ({
     ...strip(v),
@@ -268,11 +322,16 @@ export async function getAssessment(db: Executor, workspaceId: string, id: strin
   };
 }
 
-async function assertThreatControls(db: Executor, workspaceId: string, threats: DefenceThreat[] | undefined) {
+async function assertThreatControls(
+  db: Executor,
+  workspaceId: string,
+  threats: DefenceThreat[] | undefined,
+  facilityId: string | null,
+) {
   if (!threats) return;
   const wanted = new Set(threats.flatMap((t) => t.controlIds));
   if (!wanted.size) return;
-  const known = await controlIdsOf(db, workspaceId);
+  const known = await controlIdsOf(db, workspaceId, facilityId);
   for (const id of wanted)
     if (!known.has(id)) throw badRequest("A threat links a control that doesn't exist");
 }
@@ -286,10 +345,12 @@ export async function createAssessment(
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await assertThreatControls(tx, workspaceId, input.draft.threats);
+    const facilityId = await writableSite(tx, workspaceId, input.facilityId);
+    await assertThreatControls(tx, workspaceId, input.draft.threats, facilityId);
     const [a] = await tx
       .insert(defenceAssessments)
       .values({
+        facilityId,
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
         title: input.title,
@@ -300,6 +361,7 @@ export async function createAssessment(
     const [v] = await tx
       .insert(defenceAssessmentVersions)
       .values({
+        facilityId,
         workspaceId,
         assessmentId: a!.id,
         versionNumber: 1,
@@ -326,7 +388,7 @@ export async function updateAssessment(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findAssessment(tx, workspaceId, id);
+    await writableSite(tx, workspaceId, (await findAssessment(tx, workspaceId, id)).facilityId);
     const [row] = await tx
       .update(defenceAssessments)
       .set(patch)
@@ -365,10 +427,12 @@ export async function saveDraft(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    assertActive(await findAssessment(tx, workspaceId, id));
+    const assessment = await findAssessment(tx, workspaceId, id);
+    assertActive(assessment);
+    const facilityId = await writableSite(tx, workspaceId, assessment.facilityId);
     const draft = await draftOf(tx, id);
     if (!draft) throw new ApiError(409, "no_draft", "Start a review to change an approved assessment");
-    await assertThreatControls(tx, workspaceId, input.threats);
+    await assertThreatControls(tx, workspaceId, input.threats, facilityId);
     const [row] = await tx
       .update(defenceAssessmentVersions)
       .set({ ...input, lastEditedBy: actorId })
@@ -390,7 +454,9 @@ export async function startReview(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    assertActive(await findAssessment(tx, workspaceId, id));
+    const assessment = await findAssessment(tx, workspaceId, id);
+    assertActive(assessment);
+    const facilityId = await writableSite(tx, workspaceId, assessment.facilityId);
     if (await draftOf(tx, id)) throw new ApiError(409, "draft_exists", "A review is already in progress");
     const versions = await versionsOf(tx, id);
     const approved = versions.find((v) => v.status === "approved");
@@ -399,6 +465,7 @@ export async function startReview(
     const [row] = await tx
       .insert(defenceAssessmentVersions)
       .values({
+        facilityId,
         workspaceId,
         assessmentId: id,
         versionNumber: (versions[0]?.versionNumber ?? 0) + 1,
@@ -427,7 +494,9 @@ export async function approveDraft(
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    assertActive(await findAssessment(tx, workspaceId, id));
+    const assessment = await findAssessment(tx, workspaceId, id);
+    assertActive(assessment);
+    const facilityId = await writableSite(tx, workspaceId, assessment.facilityId);
     const draft = await draftOf(tx, id);
     if (!draft) throw new ApiError(409, "no_draft", "There is no draft to approve");
     if (draft.id !== input.draftId || draftRevision(draft) !== input.revision)
@@ -436,7 +505,8 @@ export async function approveDraft(
         "draft_changed",
         "This draft changed since you opened it. Reload and review it before approving.",
       );
-    const blockers = defenceApprovalBlockers(draft, today, await controlIdsOf(tx, workspaceId));
+    if (facilityId) today = await facilityToday(tx, workspaceId, facilityId);
+    const blockers = defenceApprovalBlockers(draft, today, await controlIdsOf(tx, workspaceId, facilityId));
     if (blockers.length)
       throw new ApiError(409, "not_ready", `Can't approve yet: ${blockers.join("; ")}`, { blockers });
     const changes: ChangeInput[] = [];
@@ -473,6 +543,7 @@ async function findControl(db: Executor, workspaceId: string, id: string) {
       and(
         eq(defenceControls.id, id),
         eq(defenceControls.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceControls.facilityId, "optional"),
         isNull(defenceControls.deletedAt),
       ),
     );
@@ -492,11 +563,13 @@ export async function listControls(
     .where(
       and(
         eq(defenceControls.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceControls.facilityId, "optional"),
         isNull(defenceControls.deletedAt),
         status === "active" ? eq(defenceControls.status, "active") : undefined,
       ),
     )
     .orderBy(asc(defenceControls.name));
+  const days = new Map((await facilityZones(db, workspaceId)).map((f) => [f.id, todayInZone(f.timeZone)]));
   const ids = rows.map((r) => r.id);
   const last = ids.length
     ? await db
@@ -524,7 +597,11 @@ export async function listControls(
   return {
     controls: rows.map((c) => {
       const lastCheckedOn = lastOf.get(c.id) ?? null;
-      const due = defenceControlDue(c.frequencyDays, lastCheckedOn, today);
+      const due = defenceControlDue(
+        c.frequencyDays,
+        lastCheckedOn,
+        c.facilityId ? (days.get(c.facilityId) ?? today) : today,
+      );
       return {
         ...strip(c),
         lastCheckedOn,
@@ -547,6 +624,7 @@ export async function createControl(
     const [row] = await tx
       .insert(defenceControls)
       .values({
+        facilityId: await writableSite(tx, workspaceId, input.facilityId),
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
         name: input.name,
@@ -571,7 +649,7 @@ export async function updateControl(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findControl(tx, workspaceId, id);
+    await writableSite(tx, workspaceId, (await findControl(tx, workspaceId, id)).facilityId);
     const [row] = await tx.update(defenceControls).set(patch).where(eq(defenceControls.id, id)).returning();
     await recordChanges(tx, workspaceId, actorId, [controlChange(row!)]);
     return strip(row!);
@@ -581,6 +659,7 @@ export async function updateControl(
 export async function listChecks(db: Executor, workspaceId: string, query: DefenceCheckListQuery) {
   const conditions: (SQL | undefined)[] = [
     eq(defenceChecks.workspaceId, workspaceId),
+    facilityPredicate(requestFacilityAccess(workspaceId), defenceChecks.facilityId, "optional"),
     isNull(defenceChecks.deletedAt),
     query.controlId ? eq(defenceChecks.controlId, query.controlId) : undefined,
     query.outcome === "pass" || query.outcome === "fail"
@@ -631,10 +710,12 @@ export async function recordCheck(
     await lockWorkspaceLog(tx, workspaceId);
     const control = await findControl(tx, workspaceId, controlId);
     if (control.status !== "active") throw new ApiError(409, "control_archived", "This control is archived");
+    if (control.facilityId) today = await facilityToday(tx, workspaceId, control.facilityId);
     if (input.checkedOn > today) throw badRequest("The check date can't be in the future");
     const [row] = await tx
       .insert(defenceChecks)
       .values({
+        facilityId: await writableSite(tx, workspaceId, control.facilityId),
         workspaceId,
         controlId,
         checkedOn: input.checkedOn,
@@ -665,10 +746,12 @@ export async function resolveCheck(
         and(
           eq(defenceChecks.id, id),
           eq(defenceChecks.workspaceId, workspaceId),
+          facilityPredicate(requestFacilityAccess(workspaceId), defenceChecks.facilityId, "optional"),
           isNull(defenceChecks.deletedAt),
         ),
       );
     if (!check) throw notFound("Check");
+    await writableSite(tx, workspaceId, check.facilityId);
     if (check.outcome !== "fail") throw badRequest("Only a failed check is resolved");
     if (check.resolvedAt) throw new ApiError(409, "already_resolved", "This failure is already resolved");
     const [row] = await tx
@@ -688,7 +771,13 @@ export async function listExercises(db: Executor, workspaceId: string) {
     .select({ exercise: defenceExercises, assessmentTitle: defenceAssessments.title })
     .from(defenceExercises)
     .leftJoin(defenceAssessments, eq(defenceAssessments.id, defenceExercises.assessmentId))
-    .where(and(eq(defenceExercises.workspaceId, workspaceId), isNull(defenceExercises.deletedAt)))
+    .where(
+      and(
+        eq(defenceExercises.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), defenceExercises.facilityId, "optional"),
+        isNull(defenceExercises.deletedAt),
+      ),
+    )
     .orderBy(desc(defenceExercises.heldOn), desc(defenceExercises.createdAt));
   const names = await userNames(
     db,
@@ -712,11 +801,17 @@ export async function recordExercise(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+
+    const assessment = input.assessmentId ? await findAssessment(tx, workspaceId, input.assessmentId) : null;
+    if (assessment?.facilityId && input.facilityId && input.facilityId !== assessment.facilityId)
+      throw badRequest("Choose the assessment's facility");
+    const facilityId = await writableSite(tx, workspaceId, assessment?.facilityId ?? input.facilityId);
+    if (facilityId) today = await facilityToday(tx, workspaceId, facilityId);
     if (input.heldOn > today) throw badRequest("The exercise date can't be in the future");
-    if (input.assessmentId) await findAssessment(tx, workspaceId, input.assessmentId);
     const [row] = await tx
       .insert(defenceExercises)
       .values({
+        facilityId,
         workspaceId,
         title: input.title,
         scenario: input.scenario,
@@ -755,7 +850,13 @@ export async function defenceOverview(
     db
       .select({ id: defenceExercises.id, title: defenceExercises.title, heldOn: defenceExercises.heldOn })
       .from(defenceExercises)
-      .where(and(eq(defenceExercises.workspaceId, workspaceId), isNull(defenceExercises.deletedAt)))
+      .where(
+        and(
+          eq(defenceExercises.workspaceId, workspaceId),
+          facilityPredicate(requestFacilityAccess(workspaceId), defenceExercises.facilityId, "optional"),
+          isNull(defenceExercises.deletedAt),
+        ),
+      )
       .orderBy(desc(defenceExercises.heldOn))
       .limit(1),
     listChecks(db, workspaceId, { outcome: "open", limit: 50, offset: 0 }),

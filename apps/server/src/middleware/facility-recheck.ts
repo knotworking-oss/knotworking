@@ -1,10 +1,11 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { FacilityAccess } from "@knotworking/core";
+import { facilityIdsQuery, type FacilityAccess } from "@knotworking/core";
 import { setWorkspaceLockHook, type Executor } from "@knotworking/db";
 import { createMiddleware } from "hono/factory";
 import type { WorkspaceEnv } from "../env";
 import { assertGroupWrite } from "../services/production-facilities";
-import { assertFacilityAccess } from "./facilities";
+import { badRequest } from "../errors";
+import { narrowFacilityAccess, assertFacilityAccess } from "./facilities";
 
 /**
  * Facility checks that hold until the write commits.
@@ -37,6 +38,13 @@ interface Scope {
 
 const scopes = new AsyncLocalStorage<Scope>();
 
+/** Access for services in a facilityRecheckScope. Fail closed if a route forgot the scope. */
+export function requestFacilityAccess(workspaceId: string) {
+  const scope = scopes.getStore();
+  if (!scope || scope.workspaceId !== workspaceId) throw new Error("Missing facility request scope");
+  return scope.access;
+}
+
 /** Checks `access` at the record's facility (`at` on the production routes). */
 export async function checkFacilityOf(
   db: Executor,
@@ -58,7 +66,7 @@ export function recheckInTransaction(check: Check) {
 }
 
 /**
- * Runs `fn` with its own set of remembered checks for `access`. The production routes wrap each
+ * Runs `fn` with its own set of remembered checks for `access`. The workspace middleware wraps each
  * request in one (`facilityRecheckScope`); tests call it directly.
  */
 export function withFacilityRechecks<T>(workspaceId: string, access: FacilityAccess, fn: () => Promise<T>) {
@@ -68,6 +76,18 @@ export function withFacilityRechecks<T>(workspaceId: string, access: FacilityAcc
 export const facilityRecheckScope = createMiddleware<WorkspaceEnv>((c, next) =>
   withFacilityRechecks(c.var.workspace.id, c.var.facilities, next),
 );
+
+/** Apply the switcher only to reads. A selection never grants access or changes write caps. */
+export const facilityReadSelection = createMiddleware<WorkspaceEnv>((c, next) => {
+  if (c.req.method !== "GET" || c.req.query("facilityIds") === undefined) return next();
+  const selection = facilityIdsQuery.safeParse(c.req.query("facilityIds"));
+  if (!selection.success) throw badRequest("Choose valid facilities");
+  return withFacilityRechecks(
+    c.var.workspace.id,
+    narrowFacilityAccess(c.var.facilities, selection.data),
+    next,
+  );
+});
 
 setWorkspaceLockHook(async (tx, workspaceId) => {
   const scope = scopes.getStore();

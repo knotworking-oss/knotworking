@@ -417,19 +417,48 @@ export const getNpdProject = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).npd.projects[":id"].$get({ param: { slug, id } })));
 
 /** Food defence: what needs attention. */
-export const getDefenceOverview = (slug: string) =>
-  load((api) => unwrap(ws(api).defence.overview.$get({ param: { slug } })));
-export const getDefenceAssessments = (slug: string) =>
-  load((api) => unwrap(ws(api).defence.assessments.$get({ param: { slug } })));
+export const getDefenceOverview = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).defence.overview.$get({ param: { slug }, ...(facilityIds ? { query: { facilityIds } } : {}) }),
+    ),
+  );
+export const getDefenceAssessments = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).defence.assessments.$get({
+        param: { slug },
+        ...(facilityIds ? { query: { facilityIds } } : {}),
+      }),
+    ),
+  );
 /** An assessment with its approved version, draft, history and exercises. */
 export const getDefenceAssessment = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).defence.assessments[":id"].$get({ param: { slug, id } })));
-export const getDefenceControls = (slug: string, status: "active" | "all") =>
-  load((api) => unwrap(ws(api).defence.controls.$get({ param: { slug }, query: { status } })));
-export const getDefenceChecks = (slug: string, outcome: "open" | "all") =>
-  load((api) => unwrap(ws(api).defence.checks.$get({ param: { slug }, query: { outcome, limit: "100" } })));
-export const getDefenceExercises = (slug: string) =>
-  load((api) => unwrap(ws(api).defence.exercises.$get({ param: { slug } })));
+export const getDefenceControls = (slug: string, status: "active" | "all", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).defence.controls.$get({
+        param: { slug },
+        query: { ...(facilityIds ? { facilityIds } : {}), status },
+      }),
+    ),
+  );
+export const getDefenceChecks = (slug: string, outcome: "open" | "all", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).defence.checks.$get({
+        param: { slug },
+        query: { ...(facilityIds ? { facilityIds } : {}), outcome, limit: "100" },
+      }),
+    ),
+  );
+export const getDefenceExercises = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).defence.exercises.$get({ param: { slug }, ...(facilityIds ? { query: { facilityIds } } : {}) }),
+    ),
+  );
 
 /** Governance (management review). */
 export const getGovernanceOverview = (slug: string) =>
@@ -507,6 +536,7 @@ export const getReleaseRules = (slug: string) =>
 export const getTestSamples = (
   slug: string,
   query: {
+    facilityIds?: string;
     q?: string;
     status?: TestSampleStatus | "all";
     outcome?: TestOutcome;
@@ -520,17 +550,43 @@ export const getTestSamples = (
 export const getTestSample = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).testing.samples[":id"].$get({ param: { slug, id } })));
 
-export const getTestPlans = (slug: string, status: "active" | "archived" | "all" = "active") =>
-  load((api) => unwrap(ws(api).testing.plans.$get({ param: { slug }, query: { status } })));
+export const getTestPlans = (
+  slug: string,
+  status: "active" | "archived" | "all" = "active",
+  facilityIds?: string,
+) =>
+  load((api) =>
+    unwrap(
+      ws(api).testing.plans.$get({
+        param: { slug },
+        query: { ...(facilityIds ? { facilityIds } : {}), status },
+      }),
+    ),
+  );
 export const getTestLaboratories = (slug: string, status: "active" | "archived" | "all" = "active") =>
   load((api) => unwrap(ws(api).testing.laboratories.$get({ param: { slug }, query: { status } })));
-export const getSamplingPoints = (slug: string, status: "active" | "archived" | "all" = "active") =>
-  load((api) => unwrap(ws(api).testing.points.$get({ param: { slug }, query: { status } })));
-export const getTestAnalytes = (slug: string) =>
-  load((api) => unwrap(ws(api).testing.analytes.$get({ param: { slug } })));
+export const getSamplingPoints = (
+  slug: string,
+  status: "active" | "archived" | "all" = "active",
+  facilityIds?: string,
+) =>
+  load((api) =>
+    unwrap(
+      ws(api).testing.points.$get({
+        param: { slug },
+        query: { ...(facilityIds ? { facilityIds } : {}), status },
+      }),
+    ),
+  );
+export const getTestAnalytes = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).testing.analytes.$get({ param: { slug }, ...(facilityIds ? { query: { facilityIds } } : {}) }),
+    ),
+  );
 export const getTestTrend = (
   slug: string,
-  query: { analyte: string; zone?: string; itemId?: string; samplingPointId?: string },
+  query: { facilityIds?: string; analyte: string; zone?: string; itemId?: string; samplingPointId?: string },
 ) => load((api) => unwrap(ws(api).testing.trends.$get({ param: { slug }, query })));
 
 export const getSuppliers = cache((slug: string) =>
@@ -1045,8 +1101,19 @@ export const getLotTrace = (slug: string, lotId: string) =>
   load((api) => unwrap(ws(api).production.lots[":lotId"].trace.$get({ param: { slug, lotId }, query: {} })));
 
 /** HACCP module: plans with their current version (see `haccpPlanListQuerySchema`). */
-export const getHaccpPlans = (slug: string, status: "active" | "archived" | "all" = "active") =>
-  load((api) => unwrap(ws(api).haccp.plans.$get({ param: { slug }, query: { status, limit: "200" } })));
+export const getHaccpPlans = (
+  slug: string,
+  status: "active" | "archived" | "all" = "active",
+  facilityIds?: string,
+) =>
+  load((api) =>
+    unwrap(
+      ws(api).haccp.plans.$get({
+        param: { slug },
+        query: { status, limit: "200", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
 /** The hazard library: reusable hazards a plan's hazard analysis copies from. */
 export const getHaccpLibrary = (slug: string) =>
@@ -1068,8 +1135,15 @@ export const getHaccpPlanVersion = (slug: string, id: string, versionId: string)
   );
 
 /** Scheduled checks and where each stands (`include: "all"` for those not yet due). */
-export const getHaccpDue = (slug: string, include: "due" | "all" = "all") =>
-  load((api) => unwrap(ws(api).haccp.due.$get({ param: { slug }, query: { include } })));
+export const getHaccpDue = (slug: string, include: "due" | "all" = "all", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).haccp.due.$get({
+        param: { slug },
+        query: { include, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
 /** CCP checks, newest first. */
 export const getHaccpLogs = (
@@ -1080,12 +1154,19 @@ export const getHaccpLogs = (
     review?: CcpLogReviewStatus;
     includeCorrected?: "true" | "false";
     limit?: string;
+    /** The switcher's selection (comma-separated ids). */
+    facilityIds?: string;
   } = {},
 ) => load((api) => unwrap(ws(api).haccp.logs.$get({ param: { slug }, query: { limit: "50", ...query } })));
 
 /** CCP readings from API tokens waiting for a person's review (corrected ones have left the queue). */
-export const getHaccpReviewQueue = (slug: string) =>
-  getHaccpLogs(slug, { review: "pending", includeCorrected: "false", limit: "200" });
+export const getHaccpReviewQueue = (slug: string, facilityIds?: string) =>
+  getHaccpLogs(slug, {
+    review: "pending",
+    includeCorrected: "false",
+    limit: "200",
+    ...(facilityIds ? { facilityIds } : {}),
+  });
 
 /** How many CCP readings wait for review: shown in the food safety navigation. */
 export const getHaccpAwaitingReviewCount = cache(
@@ -1094,9 +1175,14 @@ export const getHaccpAwaitingReviewCount = cache(
 );
 
 /** Corrective actions with what they answer (a deviation, a failed calibration). */
-export const getCorrectiveActions = (slug: string, status: "open" | "closed" | "all") =>
+export const getCorrectiveActions = (slug: string, status: "open" | "closed" | "all", facilityIds?: string) =>
   load((api) =>
-    unwrap(ws(api).haccp["corrective-actions"].$get({ param: { slug }, query: { status, limit: "100" } })),
+    unwrap(
+      ws(api).haccp["corrective-actions"].$get({
+        param: { slug },
+        query: { status, limit: "100", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
   );
 
 /** Routings module: work centres (see `workCentreListQuerySchema`). */
@@ -1161,6 +1247,7 @@ export const getAssets = (
     q?: string;
     kind?: AssetKind;
     areaId?: string;
+    facilityIds?: string;
     status?: "active" | "archived" | "all";
     limit?: string;
     offset?: string;
@@ -1172,79 +1259,167 @@ export const getAsset = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).assets[":id"].$get({ param: { slug, id } })));
 
 /** Areas and equipment of the asset register with their cleaning and calibration schedules. */
-export const getHaccpAssets = (slug: string) =>
-  load((api) => unwrap(ws(api).haccp.assets.$get({ param: { slug }, query: { status: "all" } })));
+export const getHaccpAssets = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).haccp.assets.$get({
+        param: { slug },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
-export const getCleaningRecords = (slug: string) =>
-  load((api) => unwrap(ws(api).haccp.cleaning.$get({ param: { slug }, query: { limit: "50" } })));
+export const getCleaningRecords = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).haccp.cleaning.$get({
+        param: { slug },
+        query: { limit: "50", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
-export const getCalibrationRecords = (slug: string) =>
-  load((api) => unwrap(ws(api).haccp.calibration.$get({ param: { slug }, query: { limit: "50" } })));
+export const getCalibrationRecords = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).haccp.calibration.$get({
+        param: { slug },
+        query: { limit: "50", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
 /** A production batch's food safety record: its CCP checks, the CCPs that cover it, open deviations. */
 export const getHaccpBatchRecord = (slug: string, batchId: string) =>
   load((api) => unwrap(ws(api).haccp.batches[":batchId"].$get({ param: { slug, batchId } })));
 
 /** Site programmes module: everything scheduled across the programmes, with what waits for a person. */
-export const getSiteDue = cache((slug: string, include: "due" | "all" = "all") =>
-  load((api) => unwrap(ws(api).site.due.$get({ param: { slug }, query: { include } }))),
+export const getSiteDue = cache((slug: string, include: "due" | "all" = "all", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.due.$get({ param: { slug }, query: { include, ...(facilityIds ? { facilityIds } : {}) } }),
+    ),
+  ),
 );
 
 /** Areas of the asset register (where devices, items, assets, units and checklists are). */
-export const getSiteAreas = (slug: string) =>
-  load((api) => unwrap(ws(api).site.areas.$get({ param: { slug } })));
-
-export const getMaintenanceAreas = (slug: string) =>
-  load((api) => unwrap(ws(api).maintenance.areas.$get({ param: { slug } })));
-
-export const getPestDevices = (slug: string) =>
-  load((api) => unwrap(ws(api).site.pest.devices.$get({ param: { slug }, query: { status: "all" } })));
-
-export const getPestVisits = (slug: string) =>
+export const getSiteAreas = (slug: string, facilityIds?: string) =>
   load((api) =>
-    unwrap(
-      ws(api).site.pest.visits.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false" } }),
-    ),
+    unwrap(ws(api).site.areas.$get({ param: { slug }, query: facilityIds ? { facilityIds } : {} })),
   );
 
-/** Pest sightings over time per device, area or pest (visits a correction replaced are left out). */
-export const getPestTrends = (slug: string, groupBy: "device" | "area" | "pest" = "device") =>
-  load((api) => unwrap(ws(api).site.pest.trends.$get({ param: { slug }, query: { groupBy } })));
+export const getMaintenanceAreas = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(ws(api).maintenance.areas.$get({ param: { slug }, query: facilityIds ? { facilityIds } : {} })),
+  );
 
-/** Equipment of the HACCP calibration register a maintained asset can be linked to. */
-export const getCalibrationInstruments = (slug: string) =>
-  load((api) => unwrap(ws(api).maintenance["calibration-instruments"].$get({ param: { slug } })));
-
-/** Open breakdowns and work requests first, then the newest closed ones. */
-export const getWorkOrders = (slug: string) =>
+export const getPestDevices = (slug: string, facilityIds?: string) =>
   load((api) =>
     unwrap(
-      ws(api).maintenance["work-orders"].$get({
+      ws(api).site.pest.devices.$get({
         param: { slug },
-        query: { status: "all", limit: "100" },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
       }),
     ),
   );
 
-export const getGlassItems = (slug: string) =>
-  load((api) => unwrap(ws(api).site.glass.items.$get({ param: { slug }, query: { status: "all" } })));
-
-export const getGlassBreakages = (slug: string) =>
-  load((api) => unwrap(ws(api).site.glass.breakages.$get({ param: { slug }, query: { limit: "50" } })));
-
-/** The newest glass condition checks (corrected ones left out). */
-export const getGlassChecks = (slug: string) =>
+export const getPestVisits = (slug: string, facilityIds?: string) =>
   load((api) =>
     unwrap(
-      ws(api).site.glass.checks.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false" } }),
+      ws(api).site.pest.visits.$get({
+        param: { slug },
+        query: { limit: "50", includeCorrected: "false", ...(facilityIds ? { facilityIds } : {}) },
+      }),
     ),
   );
 
-export const getMaintenanceAssets = (slug: string) =>
-  load((api) => unwrap(ws(api).maintenance.assets.$get({ param: { slug }, query: { status: "all" } })));
+/** Pest sightings over time per device, area or pest (visits a correction replaced are left out). */
+export const getPestTrends = (
+  slug: string,
+  groupBy: "device" | "area" | "pest" = "device",
+  facilityIds?: string,
+) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.pest.trends.$get({
+        param: { slug },
+        query: { groupBy, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
-export const getMaintenanceTasks = (slug: string) =>
-  load((api) => unwrap(ws(api).maintenance.tasks.$get({ param: { slug }, query: { status: "all" } })));
+/** Equipment of the HACCP calibration register a maintained asset can be linked to. */
+export const getCalibrationInstruments = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).maintenance["calibration-instruments"].$get({
+        param: { slug },
+        query: facilityIds ? { facilityIds } : {},
+      }),
+    ),
+  );
+
+/** Open breakdowns and work requests first, then the newest closed ones. */
+export const getWorkOrders = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).maintenance["work-orders"].$get({
+        param: { slug },
+        query: { status: "all", limit: "100", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+export const getGlassItems = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.glass.items.$get({
+        param: { slug },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+export const getGlassBreakages = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.glass.breakages.$get({
+        param: { slug },
+        query: { limit: "50", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+/** The newest glass condition checks (corrected ones left out). */
+export const getGlassChecks = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.glass.checks.$get({
+        param: { slug },
+        query: { limit: "50", includeCorrected: "false", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+export const getMaintenanceAssets = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).maintenance.assets.$get({
+        param: { slug },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+export const getMaintenanceTasks = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).maintenance.tasks.$get({
+        param: { slug },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
 /**
  * The newest records plus every one still in a person's queue (older ones too, up to 200), so each
@@ -1255,81 +1430,135 @@ const withQueue = <T extends { id: string }>(recent: T[], queue: T[]) => {
   return [...recent, ...queue.filter((r) => !seen.has(r.id))];
 };
 
-export const getMaintenanceRecords = (slug: string) =>
+export const getMaintenanceRecords = (slug: string, facilityIds?: string) =>
   load(async (api) => {
     const records = ws(api).maintenance.records;
+    const fac = facilityIds ? { facilityIds } : {};
     const [recent, queue] = await Promise.all([
-      unwrap(records.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false" } })),
+      unwrap(records.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false", ...fac } })),
       unwrap(
         records.$get({
           param: { slug },
-          query: { limit: "200", includeCorrected: "false", awaitingClearance: "true" },
+          query: { limit: "200", includeCorrected: "false", awaitingClearance: "true", ...fac },
         }),
       ),
     ]);
     return { ...recent, records: withQueue(recent.records, queue.records) };
   });
 
-export const getStorageUnits = (slug: string) =>
-  load((api) => unwrap(ws(api).site.storage.units.$get({ param: { slug }, query: { status: "all" } })));
+export const getStorageUnits = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.storage.units.$get({
+        param: { slug },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 
-export const getStorageReadings = (slug: string) =>
+export const getStorageReadings = (slug: string, facilityIds?: string) =>
   load(async (api) => {
     const readings = ws(api).site.storage.readings;
+    const fac = facilityIds ? { facilityIds } : {};
     const [recent, queue] = await Promise.all([
-      unwrap(readings.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false" } })),
+      unwrap(readings.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false", ...fac } })),
       unwrap(
         readings.$get({
           param: { slug },
-          query: { limit: "200", includeCorrected: "false", review: "pending" },
+          query: { limit: "200", includeCorrected: "false", review: "pending", ...fac },
         }),
       ),
     ]);
     return { ...recent, readings: withQueue(recent.readings, queue.readings) };
   });
 
-export const getSiteActions = (slug: string, status: "open" | "closed" | "all" = "open") =>
-  load((api) => unwrap(ws(api).site.actions.$get({ param: { slug }, query: { status, limit: "100" } })));
-
-export const getChecklistTemplates = (slug: string) =>
+export const getSiteActions = (
+  slug: string,
+  status: "open" | "closed" | "all" = "open",
+  facilityIds?: string,
+) =>
   load((api) =>
-    unwrap(ws(api).site.checklists.templates.$get({ param: { slug }, query: { status: "all" } })),
+    unwrap(
+      ws(api).site.actions.$get({
+        param: { slug },
+        query: { status, limit: "100", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
   );
 
-export const getChecklistChecks = (slug: string) =>
+export const getChecklistTemplates = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).site.checklists.templates.$get({
+        param: { slug },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+export const getChecklistChecks = (slug: string, facilityIds?: string) =>
   load(async (api) => {
     const checks = ws(api).site.checklists.checks;
+    const fac = facilityIds ? { facilityIds } : {};
     const [recent, queue] = await Promise.all([
-      unwrap(checks.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false" } })),
+      unwrap(checks.$get({ param: { slug }, query: { limit: "50", includeCorrected: "false", ...fac } })),
       unwrap(
         checks.$get({
           param: { slug },
-          query: { limit: "200", includeCorrected: "false", signOff: "pending" },
+          query: { limit: "200", includeCorrected: "false", signOff: "pending", ...fac },
         }),
       ),
     ]);
     return { ...recent, checks: withQueue(recent.checks, queue.checks) };
   });
 
-export const getGeneralChecklistTemplates = (slug: string) =>
-  load((api) => unwrap(ws(api).checklists.templates.$get({ param: { slug }, query: { status: "all" } })));
-
-export const getGeneralChecklistChecks = (slug: string, offset: number) =>
+export const getGeneralChecklistTemplates = (slug: string, facilityIds?: string) =>
   load((api) =>
     unwrap(
-      ws(api).checklists.checks.$get({
+      ws(api).checklists.templates.$get({
         param: { slug },
-        query: { limit: "50", offset: String(offset), includeCorrected: "false" },
+        query: { status: "all", ...(facilityIds ? { facilityIds } : {}) },
       }),
     ),
   );
 
-export const getChecklistActions = (slug: string, offset: number, status: "open" | "all") =>
+export const getGeneralChecklistChecks = (slug: string, offset: number, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).checklists.checks.$get({
+        param: { slug },
+        query: {
+          limit: "50",
+          offset: String(offset),
+          includeCorrected: "false",
+          ...(facilityIds ? { facilityIds } : {}),
+        },
+      }),
+    ),
+  );
+
+export const getChecklistActions = (
+  slug: string,
+  offset: number,
+  status: "open" | "all",
+  facilityIds?: string,
+) =>
   load((api) =>
     unwrap(
       ws(api).checklists.actions.$get({
         param: { slug },
-        query: { limit: "25", offset: String(offset), status },
+        query: { limit: "25", offset: String(offset), status, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
+
+/** Checklists due per facility (a group checklist is due at each, in its own time zone). */
+export const getChecklistsDue = (slug: string, include: "due" | "all" = "all", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).checklists.due.$get({
+        param: { slug },
+        query: { include, ...(facilityIds ? { facilityIds } : {}) },
       }),
     ),
   );
@@ -1864,7 +2093,12 @@ export type SalesFulfilments = Awaited<ReturnType<typeof getSalesFulfilments>>;
 
 export const getHseRecords = (
   slug: string,
-  query: { kind?: import("@knotworking/core").HseKind; status?: "active" | "archived"; offset?: string } = {},
+  query: {
+    kind?: import("@knotworking/core").HseKind;
+    status?: "active" | "archived";
+    facilityIds?: string;
+    offset?: string;
+  } = {},
 ) => load((api) => unwrap(ws(api).hse.registers.$get({ param: { slug }, query })));
 export const getHseRecord = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).hse.registers[":id"].$get({ param: { slug, id } })));
@@ -1878,16 +2112,30 @@ export const getHseEntries = (slug: string, id: string, offset = "0") =>
   load((api) =>
     unwrap(ws(api).hse.registers[":id"].entries.$get({ param: { slug, id }, query: { offset } })),
   );
-export const getHsePermits = (slug: string, offset = "0") =>
-  load((api) => unwrap(ws(api).hse.permits.$get({ param: { slug }, query: { offset } })));
+export const getHsePermits = (slug: string, offset = "0", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).hse.permits.$get({
+        param: { slug },
+        query: { offset, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 export const getHsePermit = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).hse.permits[":id"].$get({ param: { slug, id } })));
 export const getHsePermitHistory = (slug: string, id: string, offset = "0") =>
   load((api) =>
     unwrap(ws(api).hse.permits[":id"].history.$get({ param: { slug, id }, query: { limit: "10", offset } })),
   );
-export const getHseIncidents = (slug: string, offset = "0") =>
-  load((api) => unwrap(ws(api).hse.incidents.$get({ param: { slug }, query: { offset } })));
+export const getHseIncidents = (slug: string, offset = "0", facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).hse.incidents.$get({
+        param: { slug },
+        query: { offset, ...(facilityIds ? { facilityIds } : {}) },
+      }),
+    ),
+  );
 export const getHseIncident = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).hse.incidents[":id"].$get({ param: { slug, id } })));
 export const getHseIncidentHistory = (slug: string, id: string, offset = "0") =>
@@ -1897,8 +2145,15 @@ export const getHseIncidentHistory = (slug: string, id: string, offset = "0") =>
     ),
   );
 /** Restricted incidents: open ones, pending reporting decisions, overdue actions, days since lost time. */
-export const getHseIncidentOverview = (slug: string) =>
-  load((api) => unwrap(ws(api).hse.incidents.overview.$get({ param: { slug } })));
+export const getHseIncidentOverview = (slug: string, facilityIds?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).hse.incidents.overview.$get({
+        param: { slug },
+        query: facilityIds ? { facilityIds } : {},
+      }),
+    ),
+  );
 export type HseIncidentOverview = Awaited<ReturnType<typeof getHseIncidentOverview>>;
 export type HseRecord = Awaited<ReturnType<typeof getHseRecord>>;
 export type HsePermit = Awaited<ReturnType<typeof getHsePermit>>;
@@ -2087,16 +2342,28 @@ export const getRoadmapGoals = (slug: string) =>
 export const getRoadmapHours = (slug: string) =>
   load((api) => unwrap(ws(api).roadmap.hours.$get({ param: { slug } })));
 
-export const getKitchenDay = (slug: string, day?: string) =>
-  load((api) => unwrap(ws(api)["food-diary"].$get({ param: { slug }, query: { day } })));
+/** One outlet's kitchen diary for a day (`facilityId`: default the caller's facility). */
+export const getKitchenDay = (slug: string, day?: string, facilityId?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api)["food-diary"].$get({ param: { slug }, query: { day, ...(facilityId ? { facilityId } : {}) } }),
+    ),
+  );
 export const getKitchenReview = (slug: string, day: string, id: string) =>
   load((api) => unwrap(ws(api)["food-diary"][":day"].reviews[":id"].$get({ param: { slug, day, id } })));
-export const getKitchenChecks = (slug: string, day: string, offset: number) =>
+export const getKitchenChecks = (slug: string, day: string, offset: number, facilityId?: string) =>
   load((api) =>
     unwrap(
       ws(api).checklists.checks.$get({
         param: { slug },
-        query: { from: day, to: day, includeCorrected: "false", limit: "50", offset: String(offset) },
+        query: {
+          from: day,
+          to: day,
+          includeCorrected: "false",
+          limit: "50",
+          offset: String(offset),
+          ...(facilityId ? { facilityIds: facilityId } : {}),
+        },
       }),
     ),
   );

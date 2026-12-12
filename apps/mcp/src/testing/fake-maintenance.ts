@@ -38,6 +38,7 @@ export function mountFakeMaintenance(app: Hono, ws: string, register: { assets: 
   const links = new Map<string, string | null>();
   const assetView = (a: Record<string, any>) => ({
     id: a.id,
+    facilityId: a.facilityId ?? null,
     kind: a.kind,
     code: a.code,
     name: a.name,
@@ -49,16 +50,30 @@ export function mountFakeMaintenance(app: Hono, ws: string, register: { assets: 
     calibrationInstrument: null,
   });
 
-  const taskView = (t: Record<string, any>) => ({
-    ...t,
-    frequencyText: describeFrequency(t.frequency),
-    asset: assets.find((a) => a.id === t.assetId) ?? null,
-    lastRecord: null,
-    due: { state: "due", dueOn: null },
-  });
+  const taskView = (t: Record<string, any>) => {
+    const asset = assets.find((a) => a.id === t.assetId) ?? null;
+    return {
+      ...t,
+      facilityId: asset?.facilityId ?? null,
+      frequencyText: describeFrequency(t.frequency),
+      asset,
+      lastRecord: null,
+      due: { state: "due", dueOn: null },
+    };
+  };
+
+  const facilityMatches = (assetId: string, q: Record<string, string>) => {
+    if (!q.facilityIds) return true;
+    const facIds = new Set(q.facilityIds.split(",").filter(Boolean));
+    const fac = assets.find((a) => a.id === assetId)?.facilityId ?? null;
+    return fac === null || facIds.has(fac);
+  };
 
   for (const base of [`${ws}/maintenance`, `${ws}/site/maintenance`]) {
-    app.get(`${base}/assets`, (c) => c.json({ assets: assets.map(assetView) }));
+    app.get(`${base}/assets`, (c) => {
+      const q = c.req.query();
+      return c.json({ assets: assets.filter((a) => facilityMatches(a.id, q)).map(assetView) });
+    });
     app.patch(`${base}/assets/:id`, async (c) => {
       const { data, response } = await parse(c, siteAssetUpdateSchema);
       if (response) return response;
@@ -67,7 +82,10 @@ export function mountFakeMaintenance(app: Hono, ws: string, register: { assets: 
       links.set(row.id, data!.calibrationInstrumentId);
       return c.json(assetView(row));
     });
-    app.get(`${base}/tasks`, (c) => c.json({ tasks: tasks.map(taskView) }));
+    app.get(`${base}/tasks`, (c) => {
+      const q = c.req.query();
+      return c.json({ tasks: tasks.filter((t) => facilityMatches(t.assetId, q)).map(taskView) });
+    });
     app.post(`${base}/tasks`, async (c) => {
       const { data, response } = await parse(c, maintenanceTaskCreateSchema);
       if (response) return response;
@@ -94,22 +112,29 @@ export function mountFakeMaintenance(app: Hono, ws: string, register: { assets: 
     app.get(`${base}/records`, (c) => c.json({ records: [], total: 0, limit: 50, offset: 0 }));
 
     // Work orders.
-    const workOrderView = (w: Record<string, any>) => ({
-      ...w,
-      asset: assets.find((a) => a.id === w.assetId) ?? null,
-      area: areaOf(assets.find((a) => a.id === w.assetId)?.parentAreaId),
-      requestedByName: "Agent",
-      assignedToName: null,
-      totalCost: workOrderTotalCost(w as never),
-    });
+    const workOrderView = (w: Record<string, any>) => {
+      const asset = assets.find((a) => a.id === w.assetId) ?? null;
+      return {
+        ...w,
+        facilityId: asset?.facilityId ?? null,
+        asset,
+        area: areaOf(asset?.parentAreaId),
+        requestedByName: "Agent",
+        assignedToName: null,
+        totalCost: workOrderTotalCost(w as never),
+      };
+    };
     app.get(`${base}/work-orders`, (c) => {
-      const status = c.req.query("status") ?? "open";
-      const rows = workOrders.filter((w) =>
-        status === "all"
-          ? true
-          : status === "open"
-            ? ["requested", "in_progress"].includes(w.status)
-            : w.status === status,
+      const q = c.req.query();
+      const status = q.status ?? "open";
+      const rows = workOrders.filter(
+        (w) =>
+          facilityMatches(w.assetId, q) &&
+          (status === "all"
+            ? true
+            : status === "open"
+              ? ["requested", "in_progress"].includes(w.status)
+              : w.status === status),
       );
       const p = page(rows, c.req.query());
       return c.json({

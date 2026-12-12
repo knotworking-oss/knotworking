@@ -1,4 +1,9 @@
-import { assetCreateSchema, assetListQuerySchema, assetUpdateSchema } from "@knotworking/core";
+import {
+  assetCreateSchema,
+  assetListQuerySchema,
+  assetUpdateSchema,
+  hasModuleLevel,
+} from "@knotworking/core";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
@@ -14,13 +19,16 @@ const idParam = z.object({ id: z.uuid() });
  */
 export const assetRoutes = new Hono<WorkspaceEnv>()
   .get("/assets", validate("query", assetListQuerySchema), async (c) =>
-    c.json(await listAssets(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listAssets(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post("/assets", validate("json", assetCreateSchema), async (c) =>
-    c.json(await createAsset(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await createAsset(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+      201,
+    ),
   )
   .get("/assets/:id", validate("param", idParam), async (c) =>
-    c.json(await getAsset(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await getAsset(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .patch("/assets/:id", validate("param", idParam), validate("json", assetUpdateSchema), async (c) =>
     c.json(
@@ -30,6 +38,8 @@ export const assetRoutes = new Hono<WorkspaceEnv>()
         c.var.user.id,
         c.req.valid("param").id,
         c.req.valid("json"),
+        c.var.facilities,
+        { canManage: hasModuleLevel(c.var.workspace.modules.assets, "manage") },
       ),
     ),
   )
@@ -45,6 +55,7 @@ export const assetRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           "archived",
+          c.var.facilities,
         ),
       ),
   )
@@ -54,6 +65,13 @@ export const assetRoutes = new Hono<WorkspaceEnv>()
     validate("param", idParam),
     async (c) =>
       c.json(
-        await setAssetStatus(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id, "active"),
+        await setAssetStatus(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("param").id,
+          "active",
+          c.var.facilities,
+        ),
       ),
   );

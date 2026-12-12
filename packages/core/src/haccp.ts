@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { roundQuantity } from "./items";
 import { addDaysToIsoDate, addMonthsToIsoDate } from "./sops";
+import { facilityIdsQuery } from "./stock";
 import { dateInZone } from "./time-zone";
 
 /**
@@ -843,7 +844,42 @@ const planFields = {
   reviewIntervalMonths: z.number().int().min(1).max(60),
   /** How often the hazard analysis is reviewed; `null`: as often as the plan itself. */
   hazardReviewIntervalMonths: z.number().int().min(1).max(60).nullable(),
+  /**
+   * The facility the plan belongs to, or `null` for a group plan (docs/plans/multi-site.md). Default
+   * on create: a group plan when the workspace has one facility, else the caller's facility.
+   */
+  facilityId: z.uuid().nullable(),
+  /**
+   * A group plan's covered facilities, listed explicitly: monitoring records name one of them and
+   * validation, verification and review are signed off per covered facility. A facility plan covers
+   * only its own facility (any other value is refused).
+   */
+  coveredFacilityIds: z
+    .array(z.uuid())
+    .max(500)
+    .refine((ids) => new Set(ids).size === ids.length, "A facility is listed twice"),
 };
+
+const coverageAgrees = (v: { facilityId?: string | null; coveredFacilityIds?: string[] }) =>
+  !v.facilityId ||
+  !v.coveredFacilityIds ||
+  (v.coveredFacilityIds.length === 1 && v.coveredFacilityIds[0] === v.facilityId);
+const coverageMessage = {
+  path: ["coveredFacilityIds"],
+  message: "A facility plan covers only its own facility",
+};
+
+/** Kinds of a plan's per-facility sign-off. */
+export const haccpFacilitySignoffKinds = ["validation", "verification", "review"] as const;
+export type HaccpFacilitySignoffKind = (typeof haccpFacilitySignoffKinds)[number];
+
+/** Validation, verification or review of a plan at one covered facility (`manage`, a person). */
+export const haccpFacilitySignoffSchema = z.object({
+  facilityId: z.uuid(),
+  kind: z.enum(haccpFacilitySignoffKinds),
+  note: optionalText(2000).optional(),
+});
+export type HaccpFacilitySignoffInput = z.infer<typeof haccpFacilitySignoffSchema>;
 
 export const haccpPlanCreateSchema = z
   .object({
@@ -854,6 +890,8 @@ export const haccpPlanCreateSchema = z
     description: planFields.description.optional(),
     reviewIntervalMonths: planFields.reviewIntervalMonths.optional(),
     hazardReviewIntervalMonths: planFields.hazardReviewIntervalMonths.optional(),
+    facilityId: planFields.facilityId.optional(),
+    coveredFacilityIds: planFields.coveredFacilityIds.optional(),
     /** Content of version 1, saved as a draft. */
     draft: haccpPlanDraftSchema.optional(),
     /**
@@ -865,7 +903,8 @@ export const haccpPlanCreateSchema = z
   .refine((v) => !(v.draft && v.templateId), {
     path: ["templateId"],
     message: "Give a draft or a template to start from, not both",
-  });
+  })
+  .refine(coverageAgrees, coverageMessage);
 export type HaccpPlanCreateInput = z.infer<typeof haccpPlanCreateSchema>;
 
 /**
@@ -877,7 +916,8 @@ export const haccpPlanUpdateSchema = z
   .object(planFields)
   .partial()
   .strict()
-  .refine((patch) => Object.keys(patch).length > 0, "Nothing to update");
+  .refine((patch) => Object.keys(patch).length > 0, "Nothing to update")
+  .refine(coverageAgrees, coverageMessage);
 export type HaccpPlanUpdateInput = z.infer<typeof haccpPlanUpdateSchema>;
 
 /** Archive or restore a plan: `manage` and a signed-in person, like approval. */
@@ -1026,6 +1066,8 @@ export const haccpPlanListQuerySchema = z.object({
   q: z.string().trim().max(200).optional(),
   /** Default: active plans only. */
   status: z.enum([...haccpPlanStatuses, "all"]).default("active"),
+  /** Plans of these facilities, and group plans covering any of them (the switcher). */
+  facilityIds: facilityIdsQuery,
   ...paging,
 });
 export type HaccpPlanListQuery = z.infer<typeof haccpPlanListQuerySchema>;
@@ -1061,6 +1103,11 @@ export const ccpLogCreateSchema = z
     batchId: z.uuid().nullable().optional(),
     /** When the check was made. Default: now. Not in the future. */
     checkedAt: isoDateTime.optional(),
+    /**
+     * Where the check was made. A facility plan's checks are at its facility; a group plan's at one
+     * of its covered facilities (default: the caller's only writable one).
+     */
+    facilityId: z.uuid().optional(),
     note: optionalText(1000).optional(),
     correctiveAction: z.object(correctiveActionFields).partial().optional(),
   })
@@ -1089,6 +1136,7 @@ export const ccpLogListQuerySchema = z
     review: z.enum(ccpLogReviewStatuses).optional(),
     /** Include readings that a later correction replaced (default: shown, marked). */
     includeCorrected: booleanQuery.default(true),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine((v) => !v.ccpCode || !!v.planId, { path: ["ccpCode"], message: "ccpCode needs planId" })
@@ -1126,6 +1174,7 @@ export const deviationListQuerySchema = z.object({
   status: z.enum(["open", "closed", "all"]).default("open"),
   batchId: z.uuid().optional(),
   planId: z.uuid().optional(),
+  facilityIds: facilityIdsQuery,
   ...paging,
 });
 export type DeviationListQuery = z.infer<typeof deviationListQuerySchema>;
@@ -1142,6 +1191,8 @@ export const correctiveActionCreateSchema = z.object({
   calibrationId: z.uuid().nullable().optional(),
   batchId: z.uuid().nullable().optional(),
   lotId: z.uuid().nullable().optional(),
+  /** Where it happened: taken from the log, calibration or batch when linked; else chosen. */
+  facilityId: z.uuid().optional(),
   actionTaken: correctiveActionFields.actionTaken.optional(),
   rootCause: correctiveActionFields.rootCause.optional(),
   preventiveAction: correctiveActionFields.preventiveAction.optional(),
@@ -1168,6 +1219,7 @@ export const correctiveActionListQuerySchema = z.object({
   status: z.enum([...correctiveActionStatuses, "all"]).default("all"),
   batchId: z.uuid().optional(),
   logId: z.uuid().optional(),
+  facilityIds: facilityIdsQuery,
   ...paging,
 });
 export type CorrectiveActionListQuery = z.infer<typeof correctiveActionListQuerySchema>;
@@ -1194,6 +1246,7 @@ export type HaccpAssetScheduleInput = z.infer<typeof haccpAssetScheduleSchema>;
 export const haccpAssetListQuerySchema = z.object({
   kind: z.enum(haccpAssetKinds).optional(),
   status: z.enum([...haccpAssetStatuses, "all"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export type HaccpAssetListQuery = z.infer<typeof haccpAssetListQuerySchema>;
 
@@ -1205,6 +1258,8 @@ export const cleaningRecordCreateSchema = z.object({
   cleanedAt: isoDateTime.optional(),
   /** A member of the workspace. */
   doneBy: z.uuid().optional(),
+  /** Only for a group asset (no facility): where it was cleaned. Otherwise the asset's facility. */
+  facilityId: z.uuid().optional(),
   note: optionalText(1000).optional(),
 });
 export type CleaningRecordCreateInput = z.infer<typeof cleaningRecordCreateSchema>;
@@ -1229,6 +1284,8 @@ export const calibrationRecordCreateSchema = z.object({
   /** e.g. "Ice water and boiling water", "Certified reference thermometer". */
   method: optionalText(500).optional(),
   nextDueOn: isoDate.optional(),
+  /** Only for a group asset (no facility): where it was calibrated. Otherwise the asset's facility. */
+  facilityId: z.uuid().optional(),
   note: optionalText(1000).optional(),
 });
 export type CalibrationRecordCreateInput = z.infer<typeof calibrationRecordCreateSchema>;
@@ -1238,6 +1295,7 @@ export const haccpRecordListQuerySchema = z
     assetId: z.uuid().optional(),
     from: isoDate.optional(),
     to: isoDate.optional(),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ["to"], message: "`to` is before `from`" });
@@ -1247,6 +1305,8 @@ export const haccpDueQuerySchema = z.object({
   /** `due` (default): overdue and due. `all`: every scheduled check, with its state. */
   include: z.enum(["due", "all"]).default("due"),
   kind: z.enum(["ccp", "cleaning", "calibration"]).optional(),
+  /** Due at these facilities (the switcher). Each facility's "today" is in its own time zone. */
+  facilityIds: facilityIdsQuery,
 });
 export type HaccpDueQuery = z.infer<typeof haccpDueQuerySchema>;
 
@@ -1293,7 +1353,12 @@ export type CalibrationCorrectInput = z.infer<typeof calibrationCorrectSchema>;
  */
 export const haccpDaySignoffSchema = z.object({
   planId: z.uuid(),
-  /** Not in the future. */
+  /**
+   * The facility whose day is signed off (one sign-off per plan, facility and day). Default: the
+   * plan's facility, or a group plan's only covered facility the caller can write at.
+   */
+  facilityId: z.uuid().optional(),
+  /** Not in the future (in the facility's time zone). */
   day: isoDate,
   note: optionalText(1000).optional(),
 });
@@ -1307,6 +1372,8 @@ export const haccpBulkSignoffSchema = z
   .object({
     planIds: z.array(z.uuid()).min(1).max(100).optional(),
     wholeSite: z.boolean().optional(),
+    /** The facility whose day is signed off (see `haccpDaySignoffSchema`). */
+    facilityId: z.uuid().optional(),
     /** Not in the future. */
     day: isoDate,
     note: optionalText(1000).optional(),
@@ -1322,6 +1389,7 @@ export const haccpSignoffListQuerySchema = z
     planId: z.uuid().optional(),
     from: isoDate.optional(),
     to: isoDate.optional(),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine((v) => !v.from || !v.to || v.from <= v.to, { path: ["to"], message: "`to` is before `from`" });

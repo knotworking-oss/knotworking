@@ -1,3 +1,5 @@
+import { selectedFacilityIds } from "@/lib/selected-facilities";
+import { SyncFacilityUrl } from "@/components/facilities";
 import { defenceControlKindLabels, formatUkDate } from "@knotworking/core";
 import { Card, CardContent, CardHeader, CardTitle } from "@knotworking/ui/components/card";
 import type { Metadata } from "next";
@@ -31,12 +33,20 @@ const Empty = ({ children }: { children: React.ReactNode }) => (
 );
 
 /** Food defence → overview: what is overdue, failed or due for review. */
-export default async function DefenceOverviewPage({ params }: { params: Promise<{ workspace: string }> }) {
-  const { workspace: slug } = await params;
-  const o = await getDefenceOverview(slug);
+export default async function DefenceOverviewPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ workspace: string }>;
+  searchParams: Promise<{ facility?: string }>;
+}) {
+  const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const facilityIds = await selectedFacilityIds(slug, search.facility);
+  const o = await getDefenceOverview(slug, facilityIds);
   const base = `/${slug}/defence`;
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Food defence</h1>
       </PageHeader>

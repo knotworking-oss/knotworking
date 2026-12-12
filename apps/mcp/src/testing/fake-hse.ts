@@ -17,7 +17,13 @@ export function mountFakeHse(app: Hono, ws: string) {
   const err = (code: string) => ({ error: { code, message: code } });
   app.get(`${ws}/hse/registers`, (c) => {
     const q = hseListSchema.parse(c.req.query());
-    const rows = records.filter((r) => (!q.kind || r.kind === q.kind) && r.status === q.status);
+    const facIds = q.facilityIds ? new Set(q.facilityIds) : null;
+    const rows = records.filter(
+      (r) =>
+        (!facIds || r.facilityId === null || facIds.has(r.facilityId)) &&
+        (!q.kind || r.kind === q.kind) &&
+        r.status === q.status,
+    );
     return c.json({
       records: rows.slice(q.offset, q.offset + q.limit),
       total: rows.length,
@@ -30,6 +36,7 @@ export function mountFakeHse(app: Hono, ws: string) {
     if (!p.success) return c.json(err("invalid_input"), 400);
     const r = {
       id: newId(),
+      facilityId: p.data.facilityId ?? null,
       revision: 1,
       status: "active",
       title: p.data.title,
@@ -50,6 +57,7 @@ export function mountFakeHse(app: Hono, ws: string) {
     const p = hseSaveSchema.safeParse(await c.req.json());
     if (!p.success) return c.json(err("invalid_input"), 400);
     if (r.revision !== p.data.expectedRevision) return c.json(err("hse_conflict"), 409);
+    if (p.data.facilityId !== undefined) r.facilityId = p.data.facilityId;
     r.draft.content = p.data.content;
     r.revision++;
     return c.json(r);

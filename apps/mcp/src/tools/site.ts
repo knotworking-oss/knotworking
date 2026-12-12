@@ -18,6 +18,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import { pickReference, type ToolContext } from "./shared";
 
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
@@ -74,7 +75,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
   async function resolveArea(api: Api, slug: string, ref: string) {
     const wanted = ref.trim();
     if (UUID.test(wanted)) return wanted;
-    const { areas } = await api.call(ws(api).site.areas.$get({ param: { slug } }));
+    const { areas } = await api.call(ws(api).site.areas.$get({ param: { slug }, query: {} }));
     const match = areas.filter(
       (a) => a.name.toLowerCase() === wanted.toLowerCase() || a.code?.toLowerCase() === wanted.toLowerCase(),
     );
@@ -125,20 +126,27 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         workspace: workspaceParam,
         include: z.enum(["due", "all"]).optional(),
         programme: z.enum(siteProgrammes).optional(),
+        facility: facilityParam,
       },
     },
-    async ({ workspace, include, programme }, api) => {
+    async ({ workspace, include, programme, facility }, api) => {
       const slug = await slugOf(api, workspace);
+      const place = facility ? await resolveFacility(api, slug, facility, "filter") : null;
       const due = await api.call(
         ws(api).site.due.$get({
           param: { slug },
-          query: { ...(include ? { include } : {}), ...(programme ? { programme } : {}) },
+          query: {
+            ...(include ? { include } : {}),
+            ...(programme ? { programme } : {}),
+            ...(place ? { facilityIds: place.id } : {}),
+          },
         }),
       );
       return {
         today: due.today,
         counts: due.counts,
         items: due.items.map((i) => ({
+          facilityId: i.facilityId ?? null,
           programme: i.programme,
           what: i.title,
           where: i.where,
@@ -165,20 +173,25 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         kind: z.enum(registerKinds),
         include_archived: z.boolean().optional(),
         area: z.string().min(1).max(200).optional().describe("Area name, code or id (glass_items)."),
       },
     },
-    async ({ workspace, kind, include_archived, area }, api) => {
+    async ({ workspace, kind, include_archived, area, facility }, api) => {
       const slug = await slugOf(api, workspace);
       const status = include_archived ? ("all" as const) : ("active" as const);
       const param = { slug };
+      const found = facility ? await resolveFacility(api, slug, facility, "filter") : null;
+      const place = found ? { facilityIds: found.id } : {};
       switch (kind) {
         case "areas":
-          return (await api.call(ws(api).site.areas.$get({ param }))).areas;
+          return (await api.call(ws(api).site.areas.$get({ param, query: place }))).areas;
         case "pest_devices": {
-          const { devices } = await api.call(ws(api).site.pest.devices.$get({ param, query: { status } }));
+          const { devices } = await api.call(
+            ws(api).site.pest.devices.$get({ param, query: { ...place, status } }),
+          );
           return devices.map((d) => ({
             id: d.id,
             code: d.code,
@@ -194,7 +207,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
           const { items } = await api.call(
             ws(api).site.glass.items.$get({
               param,
-              query: { status: include_archived ? "all" : "active", ...(areaId ? { areaId } : {}) },
+              query: { ...place, status: include_archived ? "all" : "active", ...(areaId ? { areaId } : {}) },
             }),
           );
           return items.map((i) => ({
@@ -212,7 +225,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         }
         case "maintenance_assets": {
           const { assets } = await api.call(
-            ws(api).site.maintenance.assets.$get({ param, query: { status } }),
+            ws(api).site.maintenance.assets.$get({ param, query: { ...place, status } }),
           );
           return assets.map((a) => ({
             id: a.id,
@@ -235,7 +248,9 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
           }));
         }
         case "maintenance_tasks": {
-          const { tasks } = await api.call(ws(api).site.maintenance.tasks.$get({ param, query: { status } }));
+          const { tasks } = await api.call(
+            ws(api).site.maintenance.tasks.$get({ param, query: { ...place, status } }),
+          );
           return tasks.map((t) => ({
             id: t.id,
             asset: t.asset?.name ?? null,
@@ -248,7 +263,9 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
           }));
         }
         case "storage_units": {
-          const { units } = await api.call(ws(api).site.storage.units.$get({ param, query: { status } }));
+          const { units } = await api.call(
+            ws(api).site.storage.units.$get({ param, query: { ...place, status } }),
+          );
           return units.map((u) => ({
             id: u.id,
             code: u.code,
@@ -266,7 +283,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         }
         case "checklists": {
           const { templates } = await api.call(
-            ws(api).site.checklists.templates.$get({ param, query: { status } }),
+            ws(api).site.checklists.templates.$get({ param, query: { ...place, status } }),
           );
           return templates.map((t) => ({
             id: t.id,
@@ -325,11 +342,16 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
           .describe("glass_breakages, corrective_actions or work_orders."),
         limit: z.number().int().min(1).max(100).optional(),
         offset: z.number().int().min(0).optional(),
+        facility: facilityParam.describe(
+          "A facility code or id from list_facilities: only its records (pest, glass, storage, checklist checks and corrective actions). Omit for every facility you can see.",
+        ),
       },
     },
     async (a, api) => {
       const slug = await slugOf(api, a.workspace);
       const param = { slug };
+      const found = a.facility ? await resolveFacility(api, slug, a.facility, "filter") : null;
+      const place = found ? { facilityIds: found.id } : {};
       const paging = { limit: String(a.limit ?? 50), offset: String(a.offset ?? 0) };
       const dates = { ...(a.from ? { from: a.from } : {}), ...(a.to ? { to: a.to } : {}) };
       const pageOf = (p: { total: number; offset: number }, returned: number) => ({
@@ -343,7 +365,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
           const page = await api.call(
             ws(api).site.pest.visits.$get({
               param,
-              query: { ...dates, ...paging, ...(a.problems ? { activity: "true" as const } : {}) },
+              query: { ...dates, ...paging, ...place, ...(a.problems ? { activity: "true" as const } : {}) },
             }),
           );
           return {
@@ -376,7 +398,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
           const page = await api.call(
             ws(api).site.glass.checks.$get({
               param,
-              query: { ...dates, ...paging, ...(a.problems ? { problems: "true" as const } : {}) },
+              query: { ...dates, ...paging, ...place, ...(a.problems ? { problems: "true" as const } : {}) },
             }),
           );
           return {
@@ -396,7 +418,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         case "glass_breakages": {
           const status = a.status === "open" || a.status === "released" ? a.status : "all";
           const page = await api.call(
-            ws(api).site.glass.breakages.$get({ param, query: { status, ...paging } }),
+            ws(api).site.glass.breakages.$get({ param, query: { status, ...paging, ...place } }),
           );
           return {
             breakages: page.breakages.map((b) => ({
@@ -454,6 +476,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
               query: {
                 ...dates,
                 ...paging,
+                ...place,
                 ...(unitId ? { unitId } : {}),
                 ...(a.out_of_limits !== undefined
                   ? { outOfLimits: String(a.out_of_limits) as "true" | "false" }
@@ -492,6 +515,7 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
               query: {
                 ...dates,
                 ...paging,
+                ...place,
                 // A corrected check can't be signed off, so the queue leaves it out.
                 ...(a.sign_off ? { signOff: a.sign_off } : {}),
                 ...(a.sign_off === "pending" ? { includeCorrected: "false" } : {}),
@@ -560,7 +584,9 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         }
         case "corrective_actions": {
           const status = a.status === "open" || a.status === "closed" ? a.status : "all";
-          const page = await api.call(ws(api).site.actions.$get({ param, query: { status, ...paging } }));
+          const page = await api.call(
+            ws(api).site.actions.$get({ param, query: { status, ...paging, ...place } }),
+          );
           return {
             actions: page.actions.map((c) => ({
               id: c.id,
@@ -995,6 +1021,9 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         action_taken: z.string().max(4000).nullable().optional(),
         root_cause: z.string().max(4000).nullable().optional(),
         preventive_action: z.string().max(4000).nullable().optional(),
+        facility: facilityParam.describe(
+          "Where it happened (new ones): taken from the reading when given; otherwise omit it for your default facility.",
+        ),
       },
     },
     async (a, api) => {
@@ -1025,11 +1054,17 @@ export function registerSiteTools({ define, slugOf, workspaceParam }: ToolContex
         );
       }
       if (!a.title) throw new ToolError("invalid_input", "Give a `title` to raise a corrective action.");
+      const place = a.facility ? await resolveFacility(api, slug, a.facility, "write") : null;
       return view(
         await api.call(
           ws(api).site.actions.$post({
             param: { slug },
-            json: { title: a.title, ...(a.reading ? { readingId: a.reading } : {}), ...fields },
+            json: {
+              title: a.title,
+              ...(a.reading ? { readingId: a.reading } : {}),
+              ...(place ? { facilityId: place.id } : {}),
+              ...fields,
+            },
           }),
         ),
       );

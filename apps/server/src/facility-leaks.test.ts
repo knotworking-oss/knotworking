@@ -1,4 +1,8 @@
 import {
+  DEFAULT_TIME_ZONE,
+  todayInZone,
+  addDays,
+  newId,
   facilityScopedEntities,
   facilityScopeOf,
   isScopedClass,
@@ -8,7 +12,6 @@ import {
 import { notifications } from "@knotworking/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { attachmentTargetRegistry } from "./services/attachment-targets";
 import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
 
 /**
@@ -855,6 +858,527 @@ Object.assign(FIXTURES, {
   },
 } satisfies Partial<Record<SyncEntityType, LeakFixture>>);
 
+const operationsSurfaces = {
+  bootstrap: "n/a: fetched on demand",
+  search: "n/a: these records are not indexed for search",
+  exports: "n/a: no separate export for this record",
+  bi: "n/a: no dataset for this record",
+  mcp: "n/a: tools use the same narrowed API routes exercised here",
+  get: "n/a: read via the list",
+  write: "n/a: append-only or written via the parent record",
+} as const;
+const pointAt = (h: Harness, facilityId: string) =>
+  once(
+    "point:" + facilityId,
+    async () =>
+      (
+        await created(
+          h.req("owner", "POST", "/testing/points", {
+            facilityId,
+            code: "P-" + facilityId.slice(-12),
+            name: "Line",
+            kind: "environmental",
+          }),
+        )
+      ).id,
+  );
+const controlAt = (h: Harness, facilityId: string) =>
+  once(
+    "control:" + facilityId,
+    async () =>
+      (
+        await created(
+          h.req("owner", "POST", "/defence/controls", {
+            facilityId,
+            name: "Gate",
+            kind: "perimeter",
+            frequencyDays: 7,
+          }),
+        )
+      ).id,
+  );
+const assessmentAt = (h: Harness, facilityId: string) =>
+  once(
+    "assessment:" + facilityId,
+    async () =>
+      (
+        await created(
+          h.req("owner", "POST", "/defence/assessments", { facilityId, title: "Site assessment" }),
+        )
+      ).id,
+  );
+Object.assign(FIXTURES, {
+  testing_sampling_point: {
+    ...operationsSurfaces,
+    create: pointAt,
+    list: "/testing/points",
+    write: (id) => ({ method: "PATCH", path: `/testing/points/${id}`, json: { name: "Changed" } }),
+  },
+  testing_sample: {
+    ...operationsSurfaces,
+    create: async (h, f) =>
+      (
+        await created(
+          h.req("owner", "POST", "/testing/samples", {
+            subject: "point",
+            samplingPointId: await pointAt(h, f),
+            sampledOn: DAY,
+            analytes: [{ category: "microbiological", name: "Site " + f, limitText: "Not detected" }],
+          }),
+        )
+      ).id,
+    list: "/testing/samples",
+    get: (id) => `/testing/samples/${id}`,
+    write: (id) => ({ method: "POST", path: `/testing/samples/${id}/cancel`, json: { reason: "Duplicate" } }),
+  },
+  defence_assessment: {
+    ...operationsSurfaces,
+    create: assessmentAt,
+    list: "/defence/assessments",
+    get: (id) => `/defence/assessments/${id}`,
+    write: (id) => ({ method: "PATCH", path: `/defence/assessments/${id}`, json: { title: "Changed" } }),
+  },
+  defence_assessment_version: {
+    ...operationsSurfaces,
+    create: async (h, f) =>
+      (await created(h.req("owner", "GET", "/defence/assessments/" + (await assessmentAt(h, f))))).draft.id,
+    list: "n/a: read through the assessment detail",
+  },
+  defence_control: {
+    ...operationsSurfaces,
+    create: controlAt,
+    list: "/defence/controls",
+    write: (id) => ({ method: "PATCH", path: `/defence/controls/${id}`, json: { name: "Changed" } }),
+  },
+  defence_check: {
+    ...operationsSurfaces,
+    create: async (h, f) =>
+      (
+        await created(
+          h.req("owner", "POST", `/defence/controls/${await controlAt(h, f)}/checks`, {
+            checkedOn: DAY,
+            outcome: "pass",
+          }),
+        )
+      ).id,
+    list: "/defence/checks",
+  },
+  defence_exercise: {
+    ...operationsSurfaces,
+    create: async (h, f) =>
+      (
+        await created(
+          h.req("owner", "POST", "/defence/exercises", {
+            assessmentId: await assessmentAt(h, f),
+            title: "Drill",
+            scenario: "Routine drill",
+            outcome: "effective",
+            heldOn: DAY,
+          }),
+        )
+      ).id,
+    list: "/defence/exercises",
+  },
+} satisfies Partial<Record<SyncEntityType, LeakFixture>>);
+
+// Each family uses the real write endpoints once per facility. Keep the child ids from
+// the response so the sync checks cover them individually, even without a detail route.
+type SiteRecords = Partial<Record<SyncEntityType, string>>;
+const siteRecords = new Map<string, Promise<SiteRecords>>();
+type SiteSeed = (h: Harness, facilityId: string) => Promise<SiteRecords>;
+function operation(
+  entity: SyncEntityType,
+  seed: SiteSeed,
+  list: string,
+  detail = false,
+  write?: LeakFixture["write"],
+): LeakFixture {
+  return {
+    ...operationsSurfaces,
+    list,
+    get: detail ? (id) => list + "/" + id : operationsSurfaces.get,
+    write: write ?? operationsSurfaces.write,
+    async create(h, f) {
+      const key = seed.name + ":" + f;
+      if (!siteRecords.has(key)) siteRecords.set(key, seed(h, f));
+      const id = (await siteRecords.get(key)!)[entity];
+      expect(id, entity).toBeTruthy();
+      return id!;
+    },
+  };
+}
+const postAt = (h: Harness) => (path: string, json: unknown) => created(h.req("owner", "POST", path, json));
+const areaAt = (h: Harness, facilityId: string) =>
+  once(
+    "area:" + facilityId,
+    async () => (await postAt(h)("/assets", { name: "Prep room", kind: "area", facilityId })).id,
+  );
+const equipmentAt = (h: Harness, f: string) =>
+  once(
+    "equipment:" + f,
+    async () =>
+      (await postAt(h)("/assets", { name: "Mixer", kind: "equipment", parentAreaId: await areaAt(h, f) })).id,
+  );
+async function assetsAt(h: Harness, f: string) {
+  return { asset: await areaAt(h, f) };
+}
+async function maintenanceAt(h: Harness, f: string) {
+  const post = postAt(h),
+    assetId = await equipmentAt(h, f);
+  await created(h.req("owner", "PATCH", "/maintenance/assets/" + assetId, { calibrationInstrumentId: null }));
+  const task = await post("/maintenance/tasks", {
+    assetId,
+    title: "Inspect seals",
+    frequency: { every: 1, unit: "month" },
+  });
+  const record = await post("/maintenance/records", { taskId: task.id });
+  const order = await post("/maintenance/work-orders", {
+    assetId,
+    title: "Replace seals",
+    priority: "urgent",
+    stopsProduction: true,
+  });
+  return {
+    site_asset: assetId,
+    site_maintenance_task: task.id,
+    site_maintenance_record: record.id,
+    site_work_order: order.id,
+  };
+}
+async function checklistsAt(h: Harness, facilityId: string) {
+  const post = postAt(h);
+  const out: SiteRecords = {};
+  for (const site of [false, true]) {
+    const base = site ? "/site/checklists" : "/checklists";
+    const t = await post(base + "/templates", {
+      facilityId,
+      name: "Open shop",
+      ...(site ? { kind: "prestart" } : {}),
+      items: [{ prompt: "Check door" }],
+    });
+    const c = await post(base + "/checks", {
+      facilityId,
+      templateId: t.id,
+      results: [{ itemId: t.items[0].id, result: site ? "pass" : "fail", note: "Inspect latch" }],
+    });
+    if (site)
+      Object.assign(out, {
+        site_checklist_template: t.id,
+        site_checklist_item: t.items[0].id,
+        site_checklist_check: c.id,
+        site_checklist_check_item: c.results[0].id,
+      });
+    else
+      Object.assign(out, {
+        checklist_template: t.id,
+        checklist_item: t.items[0].id,
+        checklist_check: c.id,
+        checklist_check_item: c.results[0].id,
+        checklist_action: await newest(h, "checklist_action"),
+      });
+  }
+  return out;
+}
+async function programmesAt(h: Harness, facilityId: string) {
+  const post = postAt(h),
+    areaId = await areaAt(h, facilityId),
+    code = facilityId.slice(-10);
+  const device = await post("/site/pest/devices", {
+    facilityId,
+    areaId,
+    code,
+    kind: "rodent_bait_station",
+    location: "Entrance",
+  });
+  const visit = await post("/site/pest/visits", {
+    facilityId,
+    contractor: "Pest team",
+    visitedOn: DAY,
+    findings: [{ deviceId: device.id, activity: "none" }],
+  });
+  const item = await post("/site/glass/items", {
+    areaId,
+    kind: "glass",
+    description: "Window",
+    quantity: 1,
+    checkFrequency: { every: 1, unit: "week" },
+  });
+  const round = await post("/site/glass/checks", { checks: [{ itemId: item.id, condition: "intact" }] });
+  const breakage = await post("/site/glass/breakages", {
+    areaId,
+    itemId: item.id,
+    description: "Cracked window",
+    quarantined: "Prep room",
+  });
+  const unit = await post("/site/storage/units", {
+    facilityId,
+    areaId,
+    code,
+    name: "Chiller",
+    kind: "chiller",
+    limitMin: 0,
+    limitMax: 5,
+    readingFrequency: { every: 1, unit: "day" },
+  });
+  const reading = await post("/site/storage/readings", {
+    unitId: unit.id,
+    value: 8.5,
+    note: "Door open",
+    correctiveAction: { actionTaken: "Product moved" },
+  });
+  return {
+    site_pest_device: device.id,
+    site_pest_visit: visit.id,
+    site_pest_finding: visit.findings[0].id,
+    site_glass_item: item.id,
+    site_glass_check: round.checks[0].id,
+    site_glass_breakage: breakage.id,
+    site_storage_unit: unit.id,
+    site_storage_reading: reading.id,
+    site_corrective_action: reading.correctiveActions[0].id,
+  };
+}
+const actionFacilities = new Map<string, string>();
+async function safetyAt(h: Harness, facilityId: string) {
+  const post = postAt(h);
+  const plan = await post("/haccp/plans", {
+    facilityId,
+    code: "FS-" + facilityId.slice(-10),
+    name: "Soups",
+    draft: {
+      steps: [
+        {
+          ref: "cook",
+          name: "Cooking",
+          hazards: [
+            {
+              hazardType: "biological",
+              description: "Pathogens",
+              likelihood: 4,
+              severity: 4,
+              controlMeasure: "Heat",
+              q1: true,
+              q2: true,
+              q3: null,
+              q4: null,
+            },
+          ],
+        },
+      ],
+      ccps: [
+        {
+          stepRef: "cook",
+          code: "CCP1",
+          processStep: "Cooking",
+          hazardType: "biological",
+          hazard: "Survival of pathogens",
+          limitType: "range",
+          limitMin: 75,
+          limitUnit: "°C",
+          monitoringMethod: "Probe",
+          frequency: { every: 1, unit: "day" },
+          responsibleRole: "Cook",
+          correctiveAction: "Keep cooking",
+          verification: "Daily review",
+        },
+      ],
+    },
+  });
+  const v = plan.draftVersion;
+  await created(h.req("everyone", "POST", "/haccp/plans/" + plan.id + "/draft/approve", {}));
+  const log = await post("/haccp/logs", { facilityId, ccpId: v.ccps[0].id, value: 80 });
+  const signed = await post("/haccp/plans/" + plan.id + "/facility-signoffs", {
+    facilityId,
+    kind: "validation",
+  });
+  const day = await post("/haccp/signoffs", { facilityId, planId: plan.id, day: DAY });
+  const action = await post("/haccp/corrective-actions", { facilityId, title: "Review cleaning" });
+  const assetId = (await post("/assets", { name: "Probe", kind: "equipment", facilityId })).id;
+  await created(
+    h.req("owner", "PATCH", "/haccp/assets/" + assetId, {
+      calibrationFrequency: { every: 1, unit: "month" },
+      calibrationTolerance: 0.5,
+      measurementUnit: "°C",
+      cleaningFrequency: { every: 1, unit: "day" },
+    }),
+  );
+  const cleaning = await post("/haccp/cleaning", { facilityId, assetId });
+  const calibration = await post("/haccp/calibration", {
+    facilityId,
+    assetId,
+    referenceReading: 100,
+    actualReading: 100.4,
+    method: "Boiling water",
+  });
+  actionFacilities.set(action.id, facilityId);
+  return {
+    haccp_plan: plan.id,
+    haccp_plan_version: v.id,
+    haccp_process_step: v.steps[0].id,
+    haccp_ccp: v.ccps[0].id,
+    haccp_ccp_log: log.id,
+    haccp_day_signoff: day.id,
+    haccp_plan_facility_signoff: signed.facilities[0].validation.id,
+    haccp_corrective_action: action.id,
+    haccp_asset: assetId,
+    haccp_cleaning_record: cleaning.id,
+    haccp_calibration_record: calibration.id,
+  };
+}
+async function hseAt(h: Harness, facilityId: string) {
+  const post = postAt(h);
+  const today = todayInZone(DEFAULT_TIME_ZONE);
+  const actor = (await created(h.req("owner", "GET", "/bootstrap"))).users.find(
+    (u: { email: string }) => u.email === "ada@knotworking.dev",
+  ).id;
+  const approved = async (kind: string, extra: object = {}) => {
+    const row = await post("/hse/registers", {
+      facilityId,
+      commandId: newId(),
+      title: kind + " " + newId(),
+      kind,
+      content: {
+        scope: "Mixing operations",
+        basis: "Site procedure",
+        controls: "Guarding and training",
+        response: "Stop work",
+        ownerUserId: actor,
+        reviewDueOn: addDays(today, 60),
+        firstCheckDueOn: today,
+        frequencyDays: 7,
+        evidenceReference: "Approved procedure",
+        hazards: [
+          {
+            hazard: "Moving machinery",
+            peopleAtRisk: "Operators",
+            likelihood: 3,
+            severity: 4,
+            controls: "Isolate",
+            residualLikelihood: 1,
+            residualSeverity: 4,
+            rationale: "Verified isolation",
+          },
+        ],
+        ...extra,
+      },
+    });
+    await post("/hse/registers/" + row.id + "/approve", {
+      commandId: newId(),
+      expectedRevision: row.revision,
+      reason: "Reviewed",
+    });
+    return created(h.req("owner", "GET", "/hse/registers/" + row.id));
+  };
+  const inspection = await approved("inspection");
+  const entry = await post("/hse/registers/" + inspection.id + "/entries", {
+    commandId: newId(),
+    expectedRevision: inspection.revision,
+    performedOn: today,
+    outcome: "pass",
+    findings: "Guard checked",
+    evidenceReference: "Inspection",
+  });
+  const supplier = await post("/suppliers", {
+    name: "Engineering",
+    code: "E-" + facilityId.slice(-10),
+    category: "service",
+    serviceType: "Engineering",
+  });
+  await post("/suppliers/" + supplier.id + "/approval", { status: "approved", note: "Insurance checked" });
+  const contractor = await approved("contractor", {
+    supplierId: supplier.id,
+    competenceExpiresOn: addDays(today, 30),
+  });
+  const risk = await approved("risk_assessment");
+  const permit = await post("/hse/permits", {
+    commandId: newId(),
+    title: "Mixer work",
+    body: {
+      contractorRecordId: contractor.id,
+      assessmentIds: [risk.id],
+      assetId: await equipmentAt(h, facilityId),
+      startsOn: today,
+      endsOn: addDays(today, 1),
+      workScope: "Replace guard",
+      precautions: "Isolate and verify",
+      isolationRequired: true,
+      isolationPoints: "Mixer",
+      inductionChecked: true,
+      ppeChecked: true,
+      emergencyReady: true,
+    },
+  });
+  return { hse_record: inspection.id, hse_entry: entry.id, hse_permit: permit.id };
+}
+
+Object.assign(FIXTURES, {
+  asset: operation("asset", assetsAt, "/assets", true, (id) => ({
+    method: "PATCH",
+    path: "/assets/" + id,
+    json: { name: "Changed" },
+  })),
+  site_asset: operation("site_asset", maintenanceAt, "/maintenance/assets"),
+  site_maintenance_task: operation("site_maintenance_task", maintenanceAt, "/maintenance/tasks"),
+  site_maintenance_record: operation("site_maintenance_record", maintenanceAt, "/maintenance/records", true),
+  site_work_order: operation("site_work_order", maintenanceAt, "/maintenance/work-orders", true),
+  checklist_template: operation("checklist_template", checklistsAt, "/checklists/templates", true),
+  checklist_item: operation("checklist_item", checklistsAt, "/checklists/templates"),
+  checklist_check: operation("checklist_check", checklistsAt, "/checklists/checks", true),
+  checklist_check_item: operation("checklist_check_item", checklistsAt, "/checklists/checks"),
+  checklist_action: operation("checklist_action", checklistsAt, "/checklists/actions"),
+  site_checklist_template: operation(
+    "site_checklist_template",
+    checklistsAt,
+    "/site/checklists/templates",
+    true,
+  ),
+  site_checklist_item: operation("site_checklist_item", checklistsAt, "/site/checklists/templates"),
+  site_checklist_check: operation("site_checklist_check", checklistsAt, "/site/checklists/checks", true),
+  site_checklist_check_item: operation("site_checklist_check_item", checklistsAt, "/site/checklists/checks"),
+  site_pest_device: operation("site_pest_device", programmesAt, "/site/pest/devices"),
+  site_pest_visit: operation("site_pest_visit", programmesAt, "/site/pest/visits", true),
+  site_pest_finding: operation("site_pest_finding", programmesAt, "/site/pest/visits"),
+  site_glass_item: operation("site_glass_item", programmesAt, "/site/glass/items"),
+  site_glass_check: operation("site_glass_check", programmesAt, "/site/glass/checks", true),
+  site_glass_breakage: operation("site_glass_breakage", programmesAt, "/site/glass/breakages", true),
+  site_storage_unit: operation("site_storage_unit", programmesAt, "/site/storage/units"),
+  site_storage_reading: operation("site_storage_reading", programmesAt, "/site/storage/readings", true),
+  site_corrective_action: operation("site_corrective_action", programmesAt, "/site/actions", true),
+  haccp_plan: operation("haccp_plan", safetyAt, "/haccp/plans", true),
+  haccp_plan_version: operation("haccp_plan_version", safetyAt, "n/a: read through the parent detail"),
+  haccp_process_step: operation("haccp_process_step", safetyAt, "n/a: read through the parent detail"),
+  haccp_ccp: operation("haccp_ccp", safetyAt, "n/a: read through the parent detail"),
+  haccp_ccp_log: operation("haccp_ccp_log", safetyAt, "/haccp/logs", true),
+  haccp_plan_facility_signoff: operation(
+    "haccp_plan_facility_signoff",
+    safetyAt,
+    "n/a: read through the parent detail",
+  ),
+  haccp_day_signoff: operation("haccp_day_signoff", safetyAt, "/haccp/signoffs"),
+  haccp_corrective_action: {
+    ...operation("haccp_corrective_action", safetyAt, "/haccp/corrective-actions", true),
+    async bi(h, ids) {
+      const spec = {
+        dataset: "haccp_corrective_actions",
+        measures: ["action_count"],
+        groupBy: [{ dim: "facility" }],
+      };
+      for (const viewer of ["everyone", "restricted", "token"] as const) {
+        const result = JSON.stringify(
+          await created(h.req(viewer, "GET", "/bi/query?spec=" + encodeURIComponent(JSON.stringify(spec)))),
+        );
+        expect(result, viewer).toContain(actionFacilities.get(ids.a)!);
+        expect(result.includes(actionFacilities.get(ids.b)!), viewer).toBe(viewer === "everyone");
+      }
+    },
+  },
+  haccp_asset: operation("haccp_asset", safetyAt, "/haccp/assets"),
+  haccp_cleaning_record: operation("haccp_cleaning_record", safetyAt, "/haccp/cleaning"),
+  haccp_calibration_record: operation("haccp_calibration_record", safetyAt, "/haccp/calibration"),
+  hse_record: operation("hse_record", hseAt, "/hse/registers", true),
+  hse_entry: operation("hse_entry", hseAt, "n/a: read through the parent detail"),
+  hse_permit: operation("hse_permit", hseAt, "/hse/permits", true),
+} satisfies Partial<Record<SyncEntityType, LeakFixture>>);
 /**
  * Platform entities with a test of their own instead of a fixture: attachments take their facility
  * from the record they hang on (the attachments surface), and `facility_scope` changes are about a
@@ -930,6 +1454,16 @@ describe("facility leak suite", () => {
         "purchasing",
         "routings",
         "despatch",
+        "testing",
+        "defence",
+        "assets",
+        "maintenance",
+        "checklists",
+        "haccp",
+        "site",
+        "people",
+        "training",
+        "hse",
       ])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "manage" }));
     }
@@ -963,8 +1497,10 @@ describe("facility leak suite", () => {
     expect(missingFixtures(entitiesNeedingFixtures())).toEqual([]);
     // It bites: a module declaring a scoped entity without a fixture fails here.
     expect(
-      missingFixtures(entitiesNeedingFixtures([{ module: "haccp", entity: "haccp_plan", cls: "optional" }])),
-    ).toEqual(["haccp_plan"]);
+      missingFixtures(
+        entitiesNeedingFixtures([{ module: "testing", entity: "testing_plan", cls: "optional" }]),
+      ),
+    ).toEqual(["testing_plan"]);
   });
 
   it("runs against every registered facility fixture", () => {
@@ -1028,6 +1564,66 @@ describe("facility leak suite", () => {
       }
     });
   }
+
+  it("filters group plan coverage and its draft from the same replica page", async () => {
+    const create = async (code: string, coveredFacilityIds: string[]) =>
+      created(
+        h.req("owner", "POST", "/haccp/plans", { name: code, code, coveredFacilityIds, draft: { ccps: [] } }),
+      );
+    const shared = await create("BOTH", [a, b]);
+    const other = await create("ONLYB", [b]);
+    for (const viewer of ["restricted", "token"] as const) {
+      const detail = await okJson(h.req(viewer, "GET", "/haccp/plans/" + shared.id));
+      expect(detail.coveredFacilityIds).toEqual([a]);
+      expect((await h.req(viewer, "GET", "/haccp/plans/" + other.id)).status).toBe(404);
+      const sync = await fullSync(viewer);
+      expect(sync).toContain(shared.draftVersion.id);
+      expect(sync).not.toContain(other.id);
+      expect(sync).not.toContain(other.draftVersion.id);
+      const plan = (JSON.parse(sync) as { entityId: string; data: { coveredFacilityIds: string[] } }[]).find(
+        (c) => c.entityId === shared.id,
+      );
+      expect(plan?.data.coveredFacilityIds).toEqual([a]);
+    }
+  });
+
+  it("lets two outlet managers sign the same plan and day independently", async () => {
+    const { users } = await okJson(h.req("owner", "GET", "/bootstrap"));
+    const manager = users.find((u: { email: string }) => u.email === "priya@knotworking.dev").id;
+    const { id: planId } = await created(
+      h.req("owner", "POST", "/haccp/plans", {
+        name: "Shared plan",
+        code: "SHARED-DAY",
+        coveredFacilityIds: [a, b],
+      }),
+    );
+    const sign = (viewer: Viewer, facilityId: string) =>
+      h.req(viewer, "POST", "/haccp/signoffs", { planId, facilityId, day: DAY });
+    const list = async (viewer: Viewer | "owner") =>
+      (await okJson(h.req(viewer, "GET", "/haccp/signoffs?planId=" + planId))).signoffs
+        .map((r: { facilityId: string }) => r.facilityId)
+        .sort();
+    const manage = (scope: "selected" | "all") =>
+      okJson(
+        h.req("owner", "PUT", `/members/${manager}/facility-access`, {
+          scope,
+          facilities: scope === "selected" ? [{ facilityId: b }] : [],
+        }),
+      );
+    await manage("selected");
+    try {
+      expect((await sign("restricted", b)).status).toBe(404);
+      await created(sign("restricted", a));
+      await created(sign("everyone", b));
+      expect(await list("restricted")).toEqual([a]);
+      expect(await list("everyone")).toEqual([b]);
+      expect((await sign("restricted", a)).status).toBe(409);
+      expect(await list("owner")).toEqual([a, b].sort());
+    } finally {
+      await manage("all");
+    }
+    expect(await list("everyone")).toEqual([a, b].sort());
+  });
 
   it("refuses B's person-only production writes to the A-only member", async () => {
     const at = (entity: SyncEntityType, site: "a" | "b") => records.get(entity)![site];
@@ -1186,33 +1782,22 @@ describe("facility leak suite", () => {
     await ctx.handle.db.delete(notifications).where(eq(notifications.userId, restrictedId));
   });
 
-  it("keeps files on a record at B away from A-only viewers, and stamps their sync changes", async () => {
-    // No attachment target is facility-scoped yet, so give one a resolver for this check: items
-    // whose code ends in "@B" are at B.
-    const target = attachmentTargetRegistry.item;
-    const facilityOfItem = new Map<string, string>();
-    target.facility = async (_db, _ws, id) => {
-      const f = facilityOfItem.get(id);
-      return f ? { facilityId: f } : null;
-    };
-    try {
-      const itemAt = async (facilityId: string, code: string) => {
-        const item = await okJson(
-          h.req("owner", "POST", "/items", { code, name: code, type: "ingredient", unit: "kg" }),
-          201,
-        );
-        facilityOfItem.set(item.id, facilityId);
-        return item.id as string;
-      };
-      const [itemA, itemB] = [await itemAt(a, "LEAK-A"), await itemAt(b, "LEAK-B")];
-      const { users } = await okJson(h.req("owner", "GET", "/bootstrap"));
-      const everyoneId = users.find((u: { email: string }) => u.email === "priya@knotworking.dev").id;
-      for (const userId of [restrictedId, everyoneId]) {
-        await okJson(h.req("owner", "PUT", `/members/${userId}/module-access/items`, { level: "write" }));
-      }
+  for (const entityType of [
+    "testing_sample",
+    "defence_exercise",
+    "hse_record",
+    "hse_entry",
+    "hse_permit",
+    "haccp_calibration_record",
+    "haccp_cleaning_record",
+    "haccp_corrective_action",
+    "site_glass_breakage",
+  ] as const) {
+    it(`keeps files on ${entityType} at B away from A-only viewers and stamps their sync changes`, async () => {
+      const { a: itemA, b: itemB } = records.get(entityType)!;
       const upload = async (entityId: string) => {
         const form = new FormData();
-        form.set("entityType", "item");
+        form.set("entityType", entityType);
         form.set("entityId", entityId);
         form.set("file", new File(["certificate"], "cert.txt", { type: "text/plain" }));
         const res = await ctx.app.request(`${ws}/attachments`, {
@@ -1226,7 +1811,7 @@ describe("facility leak suite", () => {
       };
       const [fileA, fileB] = [await upload(itemA), await upload(itemB)];
       const list = (entityId: string, viewer: Viewer) =>
-        h.req(viewer, "GET", `/attachments?entityType=item&entityId=${entityId}`);
+        h.req(viewer, "GET", `/attachments?entityType=${entityType}&entityId=${entityId}`);
       for (const viewer of ["restricted", "token"] as const) {
         expect((await list(itemA, viewer)).status, viewer).toBe(200);
         expect((await list(itemB, viewer)).status, viewer).toBe(404);
@@ -1237,8 +1822,6 @@ describe("facility leak suite", () => {
         expect(sync, viewer).not.toContain(fileB);
       }
       expect((await list(itemB, "everyone")).status).toBe(200);
-    } finally {
-      delete target.facility;
-    }
-  });
+    });
+  }
 });

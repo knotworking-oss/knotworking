@@ -64,6 +64,7 @@ import {
   type HaccpAssetListQuery,
   type HaccpAssetScheduleInput,
   type HaccpDueQuery,
+  type HaccpFacilitySignoffInput,
   type HaccpPlanApproveInput,
   type HaccpPlanCreateInput,
   type HaccpPlanDraftInput,
@@ -75,6 +76,9 @@ import {
   type HaccpSource,
   type PlanVersionState,
   type ScheduleFrequencyUnit,
+  ALL_FACILITIES,
+  canSeeFacility,
+  type FacilityAccess,
 } from "@knotworking/core";
 import {
   assets as assetRegister,
@@ -85,6 +89,7 @@ import {
   haccpCleaningRecords,
   haccpDaySignoffs,
   haccpHazardLibrary,
+  haccpPlanFacilitySignoffs,
   haccpPlanTemplates,
   haccpProcessSteps,
   haccpCorrectiveActions,
@@ -104,7 +109,22 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { workspaceTimeZone, workspaceToday } from "./time-zone";
+import {
+  facilityZone,
+  facilityZones,
+  visibleActiveFacilities,
+  writableFacilities,
+  type FacilityZone,
+} from "./facility-time";
+import {
+  assertGroupWrite,
+  assertOptionalWrite,
+  facilityNames,
+  newRecordFacility,
+} from "./food-safety-facilities";
+import { assertActiveFacility, chooseNewFacility } from "./production-facilities";
 import {
   audience,
   deliverNotifications,
@@ -157,6 +177,7 @@ const assetColumns = {
   name: assetRegister.name,
   location: assetRegister.location,
   status: assetRegister.status,
+  facilityId: assetRegister.facilityId,
   createdAt: assetRegister.createdAt,
   updatedAt: assetRegister.updatedAt,
   deletedAt: assetRegister.deletedAt,
@@ -178,6 +199,8 @@ type AssetRow = {
   name: string;
   location: string | null;
   status: string;
+  /** The asset's facility; `null` for a group asset (not an area). */
+  facilityId: string | null;
   createdAt: Date;
   updatedAt: Date;
   deletedAt: Date | null;
@@ -201,21 +224,50 @@ const FUTURE_SKEW_MS = 5 * 60_000;
 
 // ─── Serialisation ───────────────────────────────────────────────────────────
 
+type Defaulted = { facilityDefaulted?: boolean };
 const strip = <T extends { workspaceId: string }>(row: T) => {
-  const { workspaceId: _ws, ...rest } = row;
-  return rest;
+  const { workspaceId: _ws, facilityDefaulted: _fd, ...rest } = row as T & Defaulted;
+  return rest as Omit<T, "workspaceId" | "facilityDefaulted">;
 };
 const stripSoft = <T extends { workspaceId: string; deletedAt: Date | null }>(row: T) => {
-  const { workspaceId: _ws, deletedAt: _deleted, ...rest } = row;
-  return rest;
+  const { workspaceId: _ws, deletedAt: _deleted, facilityDefaulted: _fd, ...rest } = row as T & Defaulted;
+  return rest as Omit<T, "workspaceId" | "deletedAt" | "facilityDefaulted">;
 };
+/**
+ * A sync upsert, stamped with the facility it belongs to: `facilityId` when given (a plan's version,
+ * step or CCP takes the plan's), else the row's own (records are at a facility).
+ */
 const change = (
   entity: ChangeInput["entity"],
-  row: { id: string; workspaceId: string; deletedAt?: Date | null },
+  row: { id: string; workspaceId: string; deletedAt?: Date | null; facilityId?: string | null },
+  facilityId?: string | null,
 ): ChangeInput => {
-  const { workspaceId: _ws, deletedAt: _deleted, ...data } = row;
-  return { entity, entityId: row.id, action: "upsert", data };
+  const {
+    workspaceId: _ws,
+    deletedAt: _deleted,
+    facilityDefaulted: _fd,
+    ...data
+  } = row as typeof row & Defaulted;
+  const stamp = facilityId !== undefined ? facilityId : row.facilityId;
+  return {
+    entity,
+    entityId: row.id,
+    action: "upsert",
+    data,
+    ...(stamp !== undefined ? { facilityId: stamp } : {}),
+  };
 };
+/** A sync delete, stamped like `change`. */
+const removal = (
+  entity: ChangeInput["entity"],
+  entityId: string,
+  facilityId: string | null,
+): ChangeInput => ({
+  entity,
+  entityId,
+  action: "delete",
+  facilityId,
+});
 
 const frequencyOf = (every: number | null, unit: string | null) =>
   every !== null && unit !== null ? { every, unit: unit as ScheduleFrequencyUnit } : null;
@@ -258,13 +310,117 @@ const nameOf = (names: Map<string, string>, id: string | null) => (id ? (names.g
 
 // ─── Plans: lookups ──────────────────────────────────────────────────────────
 
-async function findPlan(db: Executor, workspaceId: string, id: string) {
+// ─── Plans: facilities ───────────────────────────────────────────────────────
+// A plan belongs to one facility, or is a group plan (`facilityId` null) covering an explicit list
+// of facilities (`coveredFacilityIds`), e.g. one plan shared by two outlets. Monitoring records,
+// day sign-offs and validation, verification and review are per covered facility. A restricted
+// member sees the plans of their facilities and the group plans covering one of them; changing a
+// group plan itself needs access to every facility.
+
+/** The facilities a plan covers: its own, or a group plan's list. */
+const planCoverage = (plan: Pick<PlanRow, "facilityId" | "coveredFacilityIds">) =>
+  plan.facilityId ? [plan.facilityId] : plan.coveredFacilityIds;
+
+const canSeePlan = (access: FacilityAccess, plan: Pick<PlanRow, "facilityId" | "coveredFacilityIds">) =>
+  access.all || planCoverage(plan).some((id) => canSeeFacility(access, id));
+
+/** `404` unless the plan is visible; `write` also needs write at its facility (all, for a group plan). */
+function assertPlanAccess(access: FacilityAccess, plan: PlanRow, needed: "read" | "write") {
+  if (!canSeePlan(access, plan)) throw notFound("HACCP plan");
+  if (needed === "write") assertOptionalWrite(access, plan.facilityId, "HACCP plan");
+}
+
+const uuidList = (ids: Iterable<string>) => sql`${`{${[...ids].join(",")}}`}::uuid[]`;
+
+/** Plans visible with `access`: at one of its facilities, or group plans covering one of them. */
+function planPredicate(access: FacilityAccess): SQL | undefined {
+  if (access.all) return undefined;
+  if (access.ids.size === 0) return sql`false`;
+  const ids = uuidList(access.ids);
+  return sql`(${haccpPlans.facilityId} = any(${ids}) or (${haccpPlans.facilityId} is null and ${haccpPlans.coveredFacilityIds} && ${ids}))`;
+}
+
+/** A group plan's coverage: facilities of the workspace, active when newly added. */
+async function assertCoverage(
+  tx: Executor,
+  workspaceId: string,
+  ids: readonly string[],
+  before: readonly string[] = [],
+) {
+  const known = new Map((await facilityZones(tx, workspaceId)).map((f) => [f.id, f]));
+  for (const id of ids) {
+    const facility = known.get(id);
+    if (!facility) throw notFound("Facility");
+    if (facility.status !== "active" && !before.includes(id)) {
+      throw new ApiError(409, "facility_archived", "An archived facility can't be added to a plan");
+    }
+  }
+}
+
+/**
+ * The facility a plan's record (a CCP check, a day sign-off) is at: the anchor's (a batch, a facility
+ * plan) when there is one, else the one asked for, else the caller's only writable covered facility
+ * (or their default one). It must be covered by the plan (`409 facility_not_covered`), active and
+ * writable.
+ */
+async function planRecordFacility(
+  tx: Executor,
+  workspaceId: string,
+  actorId: string,
+  access: FacilityAccess,
+  plan: PlanRow,
+  anchor: string | null | undefined,
+  requested: string | null | undefined,
+  what: string,
+) {
+  const covered = planCoverage(plan);
+  const notCovered = () =>
+    new ApiError(409, "facility_not_covered", `HACCP plan ${plan.code} doesn't cover that facility`);
+  const target = anchor ?? plan.facilityId ?? requested;
+  if (target) {
+    assertFacilityAccess(access, target, "write", "Facility");
+    if (!covered.includes(target)) throw notCovered();
+    return newRecordFacility(tx, workspaceId, actorId, access, target, requested, what);
+  }
+  const writable = writableFacilities(access, covered);
+  if (writable.length === 1)
+    return newRecordFacility(tx, workspaceId, actorId, access, writable[0], null, what);
+  const chosen = await chooseNewFacility(tx, workspaceId, actorId, access, null, what).catch(() => null);
+  if (chosen && covered.includes(chosen)) return chosen;
+  throw badRequest(`Choose which of the facilities ${plan.code} covers the ${what} is for`);
+}
+
+async function findPlan(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(haccpPlans)
     .where(and(eq(haccpPlans.id, id), eq(haccpPlans.workspaceId, workspaceId), isNull(haccpPlans.deletedAt)));
   if (!row) throw notFound("HACCP plan");
+  assertPlanAccess(access, row, needed);
   return row;
+}
+
+/** Deletes then upserts a plan and its versions, steps and CCPs, when its facility changes. */
+async function movedPlanChanges(tx: Executor, plan: PlanRow, from: string | null): Promise<ChangeInput[]> {
+  const versions = await versionsOf(tx, [plan.id]);
+  const ids = versions.map((v) => v.id);
+  const [steps, ccps] = await Promise.all([stepsOf(tx, ids), ccpsOf(tx, ids)]);
+  return [
+    ...ccps.map((c) => removal("haccp_ccp", c.id, from)),
+    ...steps.map((c) => removal("haccp_process_step", c.id, from)),
+    ...versions.map((v) => removal("haccp_plan_version", v.id, from)),
+    removal("haccp_plan", plan.id, from),
+    change("haccp_plan", plan),
+    ...versions.map((v) => change("haccp_plan_version", v, plan.facilityId)),
+    ...steps.map((c) => change("haccp_process_step", c, plan.facilityId)),
+    ...ccps.map((c) => change("haccp_ccp", c, plan.facilityId)),
+  ];
 }
 
 const liveVersions = (planId: string) =>
@@ -386,8 +542,17 @@ async function fullVersion(db: Executor, workspaceId: string, version: VersionRo
 
 // ─── Plans: reading ──────────────────────────────────────────────────────────
 
-export async function listPlans(db: Database, workspaceId: string, query: HaccpPlanListQuery) {
-  const where: (SQL | undefined)[] = [eq(haccpPlans.workspaceId, workspaceId), isNull(haccpPlans.deletedAt)];
+export async function listPlans(
+  db: Database,
+  workspaceId: string,
+  query: HaccpPlanListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(haccpPlans.workspaceId, workspaceId),
+    isNull(haccpPlans.deletedAt),
+    planPredicate(narrowFacilityAccess(access, query.facilityIds)),
+  ];
   if (query.status !== "all") where.push(eq(haccpPlans.status, query.status));
   if (query.q) {
     where.push(
@@ -456,6 +621,7 @@ export async function listPlans(db: Database, workspaceId: string, query: HaccpP
       const draft = versions.find((v) => v.planId === row.id && v.status === "draft");
       return {
         ...stripSoft(row),
+        coveredFacilityIds: row.coveredFacilityIds.filter((id) => canSeeFacility(access, id)),
         /** The version in force today. */
         currentVersion: inForce ? { ...summary(inForce), inForceUntil } : null,
         /** An approved version with a future effective date: it takes over on `effectiveOn`. */
@@ -472,9 +638,14 @@ export async function listPlans(db: Database, workspaceId: string, query: HaccpP
   };
 }
 
-export async function getPlan(db: Executor, workspaceId: string, id: string) {
+export async function getPlan(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const today = await workspaceToday(db, workspaceId);
-  const plan = await findPlan(db, workspaceId, id);
+  const plan = await findPlan(db, workspaceId, id, access);
   const versions = await versionsOf(db, [id]);
   const names = await userNames(db, [...versions.map((v) => v.approvedBy), plan.hazardReviewedBy]);
   const schedule = planVersionSchedule(versions, today);
@@ -482,6 +653,7 @@ export async function getPlan(db: Executor, workspaceId: string, id: string) {
   const draft = versions.find((v) => v.status === "draft");
   return {
     ...stripSoft(plan),
+    coveredFacilityIds: plan.coveredFacilityIds.filter((id) => canSeeFacility(access, id)),
     /** The hazard analysis has its own review, apart from the plan's review date (on its versions). */
     hazardReviewIntervalEffective: hazardReviewIntervalOf(plan),
     hazardReviewState: hazardReviewState(plan.hazardReviewDueOn, today),
@@ -508,11 +680,120 @@ export async function getPlan(db: Executor, workspaceId: string, id: string) {
     upcomingVersion: next ? await fullVersion(db, workspaceId, next, timingOf(schedule, next.id)) : null,
     reviewState: inForce?.reviewDueOn ? dateDueState(inForce.reviewDueOn, today, 30) : null,
     draftVersion: draft ? await fullVersion(db, workspaceId, draft, timingOf(schedule, draft.id)) : null,
+    /** The covered facilities the caller can see, each with its latest validation, verification and review. */
+    facilities: await coveredFacilitySignoffs(db, workspaceId, plan, access),
   };
 }
 
-export async function getPlanVersion(db: Executor, workspaceId: string, id: string, versionId: string) {
-  await findPlan(db, workspaceId, id);
+/** Per covered (visible) facility: the latest sign-off of each kind (`haccp_plan_facility_signoffs`). */
+async function coveredFacilitySignoffs(
+  db: Executor,
+  workspaceId: string,
+  plan: PlanRow,
+  access: FacilityAccess,
+) {
+  const covered = planCoverage(plan).filter((id) => canSeeFacility(access, id));
+  if (covered.length === 0) return [];
+  const [names, rows] = await Promise.all([
+    facilityNames(db, workspaceId, covered),
+    db
+      .selectDistinctOn([haccpPlanFacilitySignoffs.facilityId, haccpPlanFacilitySignoffs.kind])
+      .from(haccpPlanFacilitySignoffs)
+      .where(
+        and(
+          eq(haccpPlanFacilitySignoffs.workspaceId, workspaceId),
+          eq(haccpPlanFacilitySignoffs.planId, plan.id),
+          inArray(haccpPlanFacilitySignoffs.facilityId, covered),
+        ),
+      )
+      .orderBy(
+        haccpPlanFacilitySignoffs.facilityId,
+        haccpPlanFacilitySignoffs.kind,
+        desc(haccpPlanFacilitySignoffs.signedAt),
+      ),
+  ]);
+  const signers = await userNames(
+    db,
+    rows.map((r) => r.signedBy),
+  );
+  const latest = (facilityId: string, kind: string) => {
+    const row = rows.find((r) => r.facilityId === facilityId && r.kind === kind);
+    return row
+      ? {
+          id: row.id,
+          planVersionId: row.planVersionId,
+          signedAt: row.signedAt,
+          signedBy: row.signedBy,
+          signedByName: nameOf(signers, row.signedBy),
+          note: row.note,
+        }
+      : null;
+  };
+  return covered.map((id) => ({
+    id,
+    code: names.get(id)?.code ?? null,
+    name: names.get(id)?.name ?? null,
+    validation: latest(id, "validation"),
+    verification: latest(id, "verification"),
+    review: latest(id, "review"),
+  }));
+}
+
+/**
+ * Signs off a plan's validation, verification or review at one covered facility (a group plan's
+ * are per facility). Append-only: the latest of each kind is the current one. `manage` and a
+ * signed-in person (the route); the caller needs write access at that facility.
+ */
+export async function signOffPlanAtFacility(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  input: HaccpFacilitySignoffInput,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  await db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
+    const plan = await findPlan(tx, workspaceId, id, access);
+    assertFacilityAccess(access, input.facilityId, "write", "Facility");
+    if (!planCoverage(plan).includes(input.facilityId)) {
+      throw new ApiError(409, "facility_not_covered", `HACCP plan ${plan.code} doesn't cover that facility`);
+    }
+    await assertActiveFacility(tx, workspaceId, input.facilityId);
+    const today = todayInZone(await facilityZone(tx, workspaceId, input.facilityId));
+    const inForce = versionInForce(await versionsOf(tx, [plan.id]), today);
+    if (!inForce) {
+      throw new ApiError(
+        409,
+        "no_version_in_force",
+        `${plan.code} has no approved version in force to sign off`,
+      );
+    }
+    const [signed] = await tx
+      .insert(haccpPlanFacilitySignoffs)
+      .values({
+        workspaceId,
+        planId: plan.id,
+        planVersionId: inForce.id,
+        facilityId: input.facilityId,
+        kind: input.kind,
+        signedBy: actorId,
+        note: input.note ?? null,
+      })
+      .returning();
+    await recordChanges(tx, workspaceId, actorId, [change("haccp_plan_facility_signoff", signed!)]);
+  });
+  return getPlan(db, workspaceId, id, access);
+}
+
+export async function getPlanVersion(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  versionId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  await findPlan(db, workspaceId, id, access);
   const versions = await versionsOf(db, [id]);
   const version = versions.find((v) => v.id === versionId);
   if (!version) throw notFound("Plan version");
@@ -668,18 +949,12 @@ async function saveDraftIn(
       .delete(haccpCcps)
       .where(eq(haccpCcps.versionId, draft.id))
       .returning({ id: haccpCcps.id });
-    changes.push(...old.map((c): ChangeInput => ({ entity: "haccp_ccp", entityId: c.id, action: "delete" })));
+    changes.push(...old.map((c) => removal("haccp_ccp", c.id, plan.facilityId)));
     const oldSteps = await tx
       .delete(haccpProcessSteps)
       .where(eq(haccpProcessSteps.versionId, draft.id))
       .returning({ id: haccpProcessSteps.id });
-    changes.push(
-      ...oldSteps.map((c): ChangeInput => ({
-        entity: "haccp_process_step",
-        entityId: c.id,
-        action: "delete",
-      })),
-    );
+    changes.push(...oldSteps.map((c) => removal("haccp_process_step", c.id, plan.facilityId)));
   } else {
     const [latest] = await tx
       .select({ n: sql<number>`coalesce(max(${haccpPlanVersions.versionNumber}), 0)::int` })
@@ -698,7 +973,7 @@ async function saveDraftIn(
       .returning();
     version = inserted!;
   }
-  changes.unshift(change("haccp_plan_version", version));
+  changes.unshift(change("haccp_plan_version", version, plan.facilityId));
   const stepIds = new Map<string, string>();
   if (input.steps.length) {
     const insertedSteps = await tx
@@ -706,7 +981,7 @@ async function saveDraftIn(
       .values(input.steps.map((step, i) => stepValues(workspaceId, version.id, step, i)))
       .returning();
     insertedSteps.forEach((row, i) => stepIds.set(input.steps[i]!.ref, row.id));
-    changes.push(...insertedSteps.map((row) => change("haccp_process_step", row)));
+    changes.push(...insertedSteps.map((row) => change("haccp_process_step", row, plan.facilityId)));
   }
   if (input.ccps.length) {
     const inserted = await tx
@@ -717,7 +992,7 @@ async function saveDraftIn(
         ),
       )
       .returning();
-    changes.push(...inserted.map((row) => change("haccp_ccp", row)));
+    changes.push(...inserted.map((row) => change("haccp_ccp", row, plan.facilityId)));
   }
   return { version, changes };
 }
@@ -727,25 +1002,48 @@ export async function createPlan(
   workspaceId: string,
   actorId: string,
   input: HaccpPlanCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const { draft, id, templateId, ...fields } = input;
+  const { draft, id, templateId, facilityId: requested, coveredFacilityIds, ...fields } = input;
   const planId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     await assertPlanCodeFree(tx, workspaceId, fields.code);
+    // Default: a group plan for all-facilities members (covering every active facility), else a
+    // plan of the caller's facility.
+    const group = requested === null || (requested === undefined && access.all);
+    let facilityId: string | null = null;
+    let covered: string[];
+    if (group) {
+      assertGroupWrite(access, "HACCP plan");
+      covered =
+        coveredFacilityIds ??
+        (await facilityZones(tx, workspaceId)).filter((f) => f.status === "active").map((f) => f.id);
+      await assertCoverage(tx, workspaceId, covered);
+    } else {
+      facilityId = await newRecordFacility(tx, workspaceId, actorId, access, null, requested, "HACCP plan");
+      covered = [facilityId];
+    }
     // Started from a template: its hazard analysis and CCPs are copied into the first draft.
     const start: HaccpPlanDraftInput | undefined = templateId
       ? templateDraft(await findTemplate(tx, workspaceId, templateId))
       : draft;
     const [row] = await tx
       .insert(haccpPlans)
-      .values({ ...fields, ...(id ? { id } : {}), workspaceId, createdBy: actorId })
+      .values({
+        ...fields,
+        ...(id ? { id } : {}),
+        workspaceId,
+        facilityId,
+        coveredFacilityIds: covered,
+        createdBy: actorId,
+      })
       .returning();
     const changes: ChangeInput[] = [change("haccp_plan", row!)];
     if (start) changes.push(...(await saveDraftIn(tx, workspaceId, actorId, row!, start)).changes);
     await recordChanges(tx, workspaceId, actorId, changes);
     return row!.id;
   });
-  return getPlan(db, workspaceId, planId);
+  return getPlan(db, workspaceId, planId, access);
 }
 
 /** The plan's header: code, name, description, review interval. Not its status (`setPlanStatus`). */
@@ -755,15 +1053,40 @@ export async function updatePlan(
   actorId: string,
   id: string,
   patch: HaccpPlanUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findPlan(tx, workspaceId, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
     if (patch.code !== undefined) await assertPlanCodeFree(tx, workspaceId, patch.code, id);
-    const [row] = await tx.update(haccpPlans).set(patch).where(eq(haccpPlans.id, id)).returning();
-    await recordChanges(tx, workspaceId, actorId, [change("haccp_plan", row!)]);
+    const { facilityId: requested, coveredFacilityIds, ...fields } = patch;
+    const set: Partial<typeof haccpPlans.$inferInsert> = { ...fields };
+    const facilityId = requested === undefined ? plan.facilityId : requested;
+    if (facilityId) {
+      // A facility plan: moving it needs write at the new facility too.
+      if (facilityId !== plan.facilityId) {
+        await newRecordFacility(tx, workspaceId, actorId, access, null, facilityId, "HACCP plan");
+      }
+      set.facilityId = facilityId;
+      set.coveredFacilityIds = [facilityId];
+    } else if (requested !== undefined || coveredFacilityIds !== undefined) {
+      assertGroupWrite(access, "HACCP plan");
+      const covered = coveredFacilityIds ?? planCoverage(plan);
+      await assertCoverage(tx, workspaceId, covered, planCoverage(plan));
+      set.facilityId = null;
+      set.coveredFacilityIds = covered;
+    }
+    const [row] = await tx.update(haccpPlans).set(set).where(eq(haccpPlans.id, id)).returning();
+    await recordChanges(
+      tx,
+      workspaceId,
+      actorId,
+      row!.facilityId !== plan.facilityId
+        ? await movedPlanChanges(tx, row!, plan.facilityId)
+        : [change("haccp_plan", row!)],
+    );
   });
-  return getPlan(db, workspaceId, id);
+  return getPlan(db, workspaceId, id, access);
 }
 
 /**
@@ -776,10 +1099,11 @@ export async function setPlanStatus(
   actorId: string,
   id: string,
   input: HaccpPlanStatusInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const plan = await findPlan(tx, workspaceId, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
     if (plan.status === input.status) return;
     const [row] = await tx
       .update(haccpPlans)
@@ -788,7 +1112,7 @@ export async function setPlanStatus(
       .returning();
     await recordChanges(tx, workspaceId, actorId, [change("haccp_plan", row!)]);
   });
-  return getPlan(db, workspaceId, id);
+  return getPlan(db, workspaceId, id, access);
 }
 
 export async function savePlanDraft(
@@ -797,18 +1121,20 @@ export async function savePlanDraft(
   actorId: string,
   id: string,
   input: HaccpPlanDraftInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const versionId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const plan = await findPlan(tx, workspaceId, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
     const { version, changes } = await saveDraftIn(tx, workspaceId, actorId, plan, input);
     await recordChanges(tx, workspaceId, actorId, changes);
     return version.id;
   });
-  return getPlanVersion(db, workspaceId, id, versionId);
+  return getPlanVersion(db, workspaceId, id, versionId, access);
 }
 
-async function removeDraft(tx: Transaction, planId: string): Promise<ChangeInput[]> {
+async function removeDraft(tx: Transaction, plan: PlanRow): Promise<ChangeInput[]> {
+  const planId = plan.id;
   const draft = await versionWith(tx, planId, "draft");
   if (!draft) return [];
   const ccps = await tx
@@ -821,17 +1147,23 @@ async function removeDraft(tx: Transaction, planId: string): Promise<ChangeInput
     .returning({ id: haccpProcessSteps.id });
   await tx.delete(haccpPlanVersions).where(eq(haccpPlanVersions.id, draft.id));
   return [
-    ...ccps.map((c): ChangeInput => ({ entity: "haccp_ccp", entityId: c.id, action: "delete" })),
-    ...steps.map((c): ChangeInput => ({ entity: "haccp_process_step", entityId: c.id, action: "delete" })),
-    { entity: "haccp_plan_version", entityId: draft.id, action: "delete" },
+    ...ccps.map((c) => removal("haccp_ccp", c.id, plan.facilityId)),
+    ...steps.map((c) => removal("haccp_process_step", c.id, plan.facilityId)),
+    removal("haccp_plan_version", draft.id, plan.facilityId),
   ];
 }
 
-export async function discardPlanDraft(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function discardPlanDraft(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findPlan(tx, workspaceId, id);
-    const changes = await removeDraft(tx, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
+    const changes = await removeDraft(tx, plan);
     if (changes.length === 0) throw new ApiError(409, "no_draft", "This plan has no draft to discard");
     await recordChanges(tx, workspaceId, actorId, changes);
   });
@@ -849,10 +1181,11 @@ export async function approvePlanDraft(
   actorId: string,
   id: string,
   input: HaccpPlanApproveInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const versionId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const plan = await findPlan(tx, workspaceId, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
     if (plan.status === "archived") {
       throw new ApiError(409, "plan_archived", "This plan is archived; make it active before approving");
     }
@@ -892,8 +1225,8 @@ export async function approvePlanDraft(
       .where(eq(haccpPlanVersions.id, draft.id))
       .returning();
     const changes = [
-      ...superseded.map((v) => change("haccp_plan_version", v)),
-      change("haccp_plan_version", approved!),
+      ...superseded.map((v) => change("haccp_plan_version", v, plan.facilityId)),
+      change("haccp_plan_version", approved!, plan.facilityId),
     ];
     // Approving a version with a hazard analysis is a review of it: the hazard review date restarts.
     if ((await stepsOf(tx, [draft.id])).length > 0) {
@@ -916,14 +1249,20 @@ export async function approvePlanDraft(
     await recordChanges(tx, workspaceId, actorId, changes);
     return approved!.id;
   });
-  return getPlanVersion(db, workspaceId, id, versionId);
+  return getPlanVersion(db, workspaceId, id, versionId, access);
 }
 
 /** Soft delete; a plan that has ever been approved can only be archived (document control). */
-export async function deletePlan(db: Database, workspaceId: string, actorId: string, id: string) {
+export async function deletePlan(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findPlan(tx, workspaceId, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
     const [released] = await tx
       .select({ id: haccpPlanVersions.id })
       .from(haccpPlanVersions)
@@ -935,12 +1274,9 @@ export async function deletePlan(db: Database, workspaceId: string, actorId: str
         "This plan has an approved version and can't be deleted; archive it instead",
       );
     }
-    const changes = await removeDraft(tx, id);
+    const changes = await removeDraft(tx, plan);
     await tx.update(haccpPlans).set({ deletedAt: new Date() }).where(eq(haccpPlans.id, id));
-    await recordChanges(tx, workspaceId, actorId, [
-      ...changes,
-      { entity: "haccp_plan", entityId: id, action: "delete" },
-    ]);
+    await recordChanges(tx, workspaceId, actorId, [...changes, removal("haccp_plan", id, plan.facilityId)]);
   });
 }
 
@@ -1008,6 +1344,7 @@ function deviationAction(
     title: `${ccp.code} ${ccp.processStep}: ${reading} (limit ${describeLimit(ccp)})`.slice(0, 200),
     logId: log.id,
     batchId: log.batchId,
+    facilityId: log.facilityId,
     actionTaken: details?.actionTaken ?? null,
     rootCause: details?.rootCause ?? null,
     preventiveAction: details?.preventiveAction ?? null,
@@ -1029,20 +1366,38 @@ export async function recordLog(
   workspaceId: string,
   actorId: string,
   input: CcpLogCreateInput,
-  options: { source: HaccpSource },
+  options: { source: HaccpSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   let notified: NotificationRow[] = [];
   const logId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const { ccp, version, plan } = await findCcp(tx, workspaceId, input.ccpId);
+    if (!canSeePlan(access, plan)) throw notFound("CCP");
     if (plan.status === "archived") {
       throw new ApiError(409, "plan_archived", `HACCP plan ${plan.code} is archived`);
     }
+    let batch: BatchRow | null = null;
+    if (input.batchId) {
+      batch = await findBatch(tx, workspaceId, input.batchId);
+      assertFacilityAccess(access, batch.facilityId, "read", "Batch");
+    }
+    // At the batch's facility, a facility plan's, or the covered one chosen.
+    const facilityId = await planRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      plan,
+      batch?.facilityId,
+      input.facilityId,
+      "CCP check",
+    );
     const now = new Date();
     const checkedAt = checkedAtOf(input.checkedAt, now);
-    // The version in force on the day of the check, by effective date: one approved for a later
-    // date isn't monitored against yet, and the one it will replace still is.
-    const checkedOn = dateInZone(checkedAt, await workspaceTimeZone(tx, workspaceId));
+    // The version in force on the day of the check (in the facility's time zone), by effective
+    // date: one approved for a later date isn't monitored against yet, and the one it will replace still is.
+    const checkedOn = dateInZone(checkedAt, await facilityZone(tx, workspaceId, facilityId));
     const inForce = versionInForce(await versionsOf(tx, [plan.id]), checkedOn);
     if (inForce?.id !== version.id) {
       throw new ApiError(
@@ -1054,9 +1409,7 @@ export async function recordLog(
       );
     }
     const evaluation = evaluateFor(ccp, input);
-    let batch: BatchRow | null = null;
-    if (input.batchId) {
-      batch = await findBatch(tx, workspaceId, input.batchId);
+    if (batch) {
       if (batch.status !== "in_progress" && batch.status !== "completed") {
         throw new ApiError(
           409,
@@ -1073,6 +1426,7 @@ export async function recordLog(
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         planId: plan.id,
         planVersionId: version.id,
         ccpId: ccp.id,
@@ -1099,6 +1453,7 @@ export async function recordLog(
       notified = await notifyReadingOutOfLimit(tx, workspaceId, actorId, "haccp", {
         id: log!.id,
         title: action!.title,
+        facilityId,
       });
     }
     await recordChanges(tx, workspaceId, actorId, changes);
@@ -1109,13 +1464,14 @@ export async function recordLog(
         ...(await notifyReadingsAwaitingReview(tx, workspaceId, actorId, {
           id: log!.id,
           ccpCode: log!.ccpCode,
+          facilityId,
         })),
       ];
     }
     return log!.id;
   });
   void deliverNotifications(db, notified);
-  return getLog(db, workspaceId, logId);
+  return getLog(db, workspaceId, logId, access);
 }
 
 /**
@@ -1137,8 +1493,9 @@ export async function correctLog(
   actorId: string,
   id: string,
   input: CcpLogCorrectInput,
-  options: { canManage: boolean },
+  options: { canManage: boolean; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   let notified: NotificationRow[] = [];
   const logId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -1147,6 +1504,7 @@ export async function correctLog(
       .from(haccpCcpLogs)
       .where(and(eq(haccpCcpLogs.id, id), eq(haccpCcpLogs.workspaceId, workspaceId)));
     if (!original) throw notFound("CCP log");
+    assertFacilityAccess(access, original.facilityId, "write", "CCP log");
     const [already] = await tx
       .select({ id: haccpCcpLogs.id })
       .from(haccpCcpLogs)
@@ -1165,6 +1523,7 @@ export async function correctLog(
       .insert(haccpCcpLogs)
       .values({
         workspaceId,
+        facilityId: original.facilityId,
         planId: original.planId,
         planVersionId: original.planVersionId,
         ccpId: original.ccpId,
@@ -1213,6 +1572,7 @@ export async function correctLog(
         notified = await notifyReadingOutOfLimit(tx, workspaceId, actorId, "haccp", {
           id: log!.id,
           title: action!.title,
+          facilityId: log!.facilityId,
         });
       }
     }
@@ -1220,14 +1580,14 @@ export async function correctLog(
     return log!.id;
   });
   void deliverNotifications(db, notified);
-  return getLog(db, workspaceId, logId);
+  return getLog(db, workspaceId, logId, access);
 }
 
 /** Logs with their CCP, plan, batch, who recorded them, what corrected them and their corrective actions. */
 async function describeLogs(db: Executor, rows: LogRow[]) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
-  const [ccps, plans, batches, corrections, actions, names] = await Promise.all([
+  const [ccps, plans, batches, corrections, actions, names, places] = await Promise.all([
     db
       .select()
       .from(haccpCcps)
@@ -1262,6 +1622,11 @@ async function describeLogs(db: Executor, rows: LogRow[]) {
       db,
       rows.flatMap((r) => [r.recordedBy, r.reviewedBy]),
     ),
+    facilityNames(
+      db,
+      rows[0]!.workspaceId,
+      rows.map((r) => r.facilityId),
+    ),
   ]);
   const ccpById = new Map(ccps.map((c) => [c.id, c]));
   const planById = new Map(plans.map((p) => [p.id, p]));
@@ -1273,6 +1638,8 @@ async function describeLogs(db: Executor, rows: LogRow[]) {
       ...strip(row),
       recordedByName: nameOf(names, row.recordedBy),
       reviewedByName: nameOf(names, row.reviewedBy),
+      /** Where the check was made. */
+      facility: places.get(row.facilityId) ?? null,
       readingText: describeReading(ccp, row),
       ccp: {
         id: ccp.id,
@@ -1298,25 +1665,49 @@ async function describeLogs(db: Executor, rows: LogRow[]) {
   });
 }
 
-export async function getLog(db: Executor, workspaceId: string, id: string) {
+export async function getLog(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select()
     .from(haccpCcpLogs)
     .where(and(eq(haccpCcpLogs.id, id), eq(haccpCcpLogs.workspaceId, workspaceId)));
   if (!row) throw notFound("CCP log");
+  assertFacilityAccess(access, row.facilityId, "read", "CCP log");
   return (await describeLogs(db, [row]))[0]!;
 }
 
 const notCorrected = sql`not exists (select 1 from ${haccpCcpLogs} c where c.corrects_log_id = ${haccpCcpLogs.id})`;
 
 /** CCP logs, newest check first. */
-export async function listLogs(db: Database, workspaceId: string, query: CcpLogListQuery) {
-  const where: (SQL | undefined)[] = [eq(haccpCcpLogs.workspaceId, workspaceId)];
+/**
+ * The zone `from`/`to` dates of a list are read in: the facility's when one is selected, else the
+ * workspace's.
+ */
+async function listZone(db: Executor, workspaceId: string, facilityIds: readonly string[] | undefined) {
+  return facilityIds?.length === 1
+    ? facilityZone(db, workspaceId, facilityIds[0]!)
+    : workspaceTimeZone(db, workspaceId);
+}
+
+export async function listLogs(
+  db: Database,
+  workspaceId: string,
+  query: CcpLogListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(haccpCcpLogs.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), haccpCcpLogs.facilityId),
+  ];
   if (query.planId) where.push(eq(haccpCcpLogs.planId, query.planId));
   if (query.ccpCode) where.push(sql`lower(${haccpCcpLogs.ccpCode}) = lower(${query.ccpCode})`);
   if (query.batchId) where.push(eq(haccpCcpLogs.batchId, query.batchId));
-  // `from` and `to` are inclusive local dates in the workspace's time zone.
-  const zone = query.from || query.to ? await workspaceTimeZone(db, workspaceId) : null;
+  // `from` and `to` are inclusive local dates (`listZone`).
+  const zone = query.from || query.to ? await listZone(db, workspaceId, query.facilityIds) : null;
   if (query.from) where.push(gte(haccpCcpLogs.checkedAt, startOfDayInZone(query.from, zone!)));
   if (query.to) where.push(lt(haccpCcpLogs.checkedAt, endOfDayInZone(query.to, zone!)));
   if (query.outOfLimits !== undefined) where.push(eq(haccpCcpLogs.withinLimits, !query.outOfLimits));
@@ -1345,11 +1736,23 @@ export async function listLogs(db: Database, workspaceId: string, query: CcpLogL
 }
 
 /** Readings waiting for a person's review: pending and not replaced by a correction. */
-const awaitingReviewWhere = (workspaceId: string) =>
-  and(eq(haccpCcpLogs.workspaceId, workspaceId), eq(haccpCcpLogs.reviewStatus, "pending"), notCorrected);
+const awaitingReviewWhere = (workspaceId: string, access: FacilityAccess) =>
+  and(
+    eq(haccpCcpLogs.workspaceId, workspaceId),
+    eq(haccpCcpLogs.reviewStatus, "pending"),
+    notCorrected,
+    facilityPredicate(access, haccpCcpLogs.facilityId),
+  );
 
-async function countAwaitingReview(db: Executor, workspaceId: string) {
-  const [row] = await db.select({ n: count() }).from(haccpCcpLogs).where(awaitingReviewWhere(workspaceId));
+async function countAwaitingReview(
+  db: Executor,
+  workspaceId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const [row] = await db
+    .select({ n: count() })
+    .from(haccpCcpLogs)
+    .where(awaitingReviewWhere(workspaceId, access));
   return row?.n ?? 0;
 }
 
@@ -1365,6 +1768,7 @@ export async function reviewLogs(
   workspaceId: string,
   actorId: string,
   input: CcpLogBulkReviewInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const ids = [...new Set(input.ids)];
   await db.transaction(async (tx) => {
@@ -1374,6 +1778,7 @@ export async function reviewLogs(
       .from(haccpCcpLogs)
       .where(and(eq(haccpCcpLogs.workspaceId, workspaceId), inArray(haccpCcpLogs.id, ids)));
     if (rows.length !== ids.length) throw notFound("CCP log");
+    for (const row of rows) assertFacilityAccess(access, row.facilityId, "write", "CCP log");
     const reviewed = rows.filter((r) => r.reviewStatus !== "pending");
     if (reviewed.length) {
       const first = reviewed[0]!;
@@ -1431,9 +1836,10 @@ export async function reviewLog(
   actorId: string,
   id: string,
   input: CcpLogReviewInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  await reviewLogs(db, workspaceId, actorId, { ...input, ids: [id] });
-  return getLog(db, workspaceId, id);
+  await reviewLogs(db, workspaceId, actorId, { ...input, ids: [id] }, access);
+  return getLog(db, workspaceId, id, access);
 }
 
 // ─── Deviations and corrective actions ───────────────────────────────────────
@@ -1445,10 +1851,16 @@ const openActionExists = sql`exists (select 1 from ${haccpCorrectiveActions} ca
  * Out-of-limit readings, newest first, each with its corrective actions. `open`: a corrective
  * action is still open; `closed`: none is.
  */
-export async function listDeviations(db: Database, workspaceId: string, query: DeviationListQuery) {
+export async function listDeviations(
+  db: Database,
+  workspaceId: string,
+  query: DeviationListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(haccpCcpLogs.workspaceId, workspaceId),
     eq(haccpCcpLogs.withinLimits, false),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), haccpCcpLogs.facilityId),
   ];
   if (query.batchId) where.push(eq(haccpCcpLogs.batchId, query.batchId));
   if (query.planId) where.push(eq(haccpCcpLogs.planId, query.planId));
@@ -1476,7 +1888,13 @@ export async function listDeviations(db: Database, workspaceId: string, query: D
   };
 }
 
-async function findAction(db: Executor, workspaceId: string, id: string) {
+async function findAction(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(haccpCorrectiveActions)
@@ -1488,6 +1906,7 @@ async function findAction(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Corrective action");
+  assertFacilityAccess(access, row.facilityId, needed, "Corrective action");
   return row;
 }
 
@@ -1497,7 +1916,7 @@ async function describeActions(db: Executor, rows: ActionRow[]) {
   const calibrationIds = [...new Set(rows.map((r) => r.calibrationId).filter((v): v is string => !!v))];
   const batchIds = [...new Set(rows.map((r) => r.batchId).filter((v): v is string => !!v))];
   const lotIds = [...new Set(rows.map((r) => r.lotId).filter((v): v is string => !!v))];
-  const [logRows, calibrations, batches, lots, names] = await Promise.all([
+  const [logRows, calibrations, batches, lots, names, places] = await Promise.all([
     logIds.length ? db.select().from(haccpCcpLogs).where(inArray(haccpCcpLogs.id, logIds)) : [],
     calibrationIds.length
       ? db
@@ -1536,6 +1955,11 @@ async function describeActions(db: Executor, rows: ActionRow[]) {
       db,
       rows.flatMap((r) => [r.raisedBy, r.closedBy, r.updatedBy]),
     ),
+    facilityNames(
+      db,
+      rows[0]!.workspaceId,
+      rows.map((r) => r.facilityId),
+    ),
   ]);
   const logs = new Map((await describeLogs(db, logRows)).map((l) => [l.id, l]));
   const calibrationById = new Map(calibrations.map((c) => [c.record.id, c]));
@@ -1549,6 +1973,7 @@ async function describeActions(db: Executor, rows: ActionRow[]) {
       raisedByName: nameOf(names, row.raisedBy),
       closedByName: nameOf(names, row.closedBy),
       updatedByName: nameOf(names, row.updatedBy),
+      facility: places.get(row.facilityId) ?? null,
       log: log
         ? {
             id: log.id,
@@ -1597,18 +2022,25 @@ const missingForClose = (row: Pick<ActionRow, "actionTaken" | "rootCause" | "pre
     .filter(([, value]) => !value)
     .map(([field]) => field);
 
-export async function getCorrectiveAction(db: Executor, workspaceId: string, id: string) {
-  return (await describeActions(db, [await findAction(db, workspaceId, id)]))[0]!;
+export async function getCorrectiveAction(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  return (await describeActions(db, [await findAction(db, workspaceId, id, access)]))[0]!;
 }
 
 export async function listCorrectiveActions(
   db: Database,
   workspaceId: string,
   query: CorrectiveActionListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const where: (SQL | undefined)[] = [
     eq(haccpCorrectiveActions.workspaceId, workspaceId),
     isNull(haccpCorrectiveActions.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), haccpCorrectiveActions.facilityId),
   ];
   if (query.status !== "all") where.push(eq(haccpCorrectiveActions.status, query.status));
   if (query.batchId) where.push(eq(haccpCorrectiveActions.batchId, query.batchId));
@@ -1635,12 +2067,19 @@ export async function listCorrectiveActions(
   };
 }
 
+/** Linked batch and lot exist; a batch must be at the action's facility when that is known. */
 async function assertLinks(
   tx: Executor,
   workspaceId: string,
   links: { batchId?: string | null | undefined; lotId?: string | null | undefined },
+  facilityId?: string,
 ) {
-  if (links.batchId) await findBatch(tx, workspaceId, links.batchId);
+  if (links.batchId) {
+    const batch = await findBatch(tx, workspaceId, links.batchId);
+    if (facilityId && batch.facilityId && batch.facilityId !== facilityId) {
+      throw new ApiError(409, "facility_mismatch", `Batch ${batch.batchCode} is at another facility`);
+    }
+  }
   if (links.lotId) {
     const [lot] = await tx
       .select({ id: stockLots.id })
@@ -1665,25 +2104,30 @@ export async function createCorrectiveAction(
   workspaceId: string,
   actorId: string,
   input: CorrectiveActionCreateInput,
-  options: { source: HaccpSource },
+  options: { source: HaccpSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   let notified: NotificationRow[] = [];
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     let batchId = input.batchId ?? null;
+    // Where it happened: the reading's, the calibration's or the batch's facility, else chosen.
+    let anchor: string | null = null;
     if (input.logId) {
       const [log] = await tx
         .select()
         .from(haccpCcpLogs)
         .where(and(eq(haccpCcpLogs.id, input.logId), eq(haccpCcpLogs.workspaceId, workspaceId)));
       if (!log) throw notFound("CCP log");
+      assertFacilityAccess(access, log.facilityId, "read", "CCP log");
+      anchor = log.facilityId;
       if (log.withinLimits)
         throw badRequest("That reading was within its limits; there is no deviation to act on");
       batchId ??= log.batchId;
     }
     if (input.calibrationId) {
       const [record] = await tx
-        .select({ id: haccpCalibrationRecords.id })
+        .select({ id: haccpCalibrationRecords.id, facilityId: haccpCalibrationRecords.facilityId })
         .from(haccpCalibrationRecords)
         .where(
           and(
@@ -1692,13 +2136,37 @@ export async function createCorrectiveAction(
           ),
         );
       if (!record) throw notFound("Calibration record");
+      assertFacilityAccess(access, record.facilityId, "read", "Calibration record");
+      if (anchor && anchor !== record.facilityId) {
+        throw new ApiError(
+          409,
+          "facility_mismatch",
+          "The reading and the calibration are at different facilities",
+        );
+      }
+      anchor ??= record.facilityId;
     }
-    await assertLinks(tx, workspaceId, { batchId, lotId: input.lotId });
+    if (batchId && !anchor) {
+      const batch = await findBatch(tx, workspaceId, batchId);
+      assertFacilityAccess(access, batch.facilityId, "read", "Batch");
+      anchor = batch.facilityId;
+    }
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      anchor,
+      input.facilityId,
+      "corrective action",
+    );
+    await assertLinks(tx, workspaceId, { batchId, lotId: input.lotId }, facilityId);
     const [row] = await tx
       .insert(haccpCorrectiveActions)
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         title: input.title,
         logId: input.logId ?? null,
         calibrationId: input.calibrationId ?? null,
@@ -1715,12 +2183,16 @@ export async function createCorrectiveAction(
     await recordChanges(tx, workspaceId, actorId, [change("haccp_corrective_action", row!)]);
     // One that answers a reading was announced with the reading (`recordLog`).
     if (!input.logId) {
-      notified = await notifyDeviationRecorded(tx, workspaceId, actorId, { id: row!.id, title: row!.title });
+      notified = await notifyDeviationRecorded(tx, workspaceId, actorId, {
+        id: row!.id,
+        title: row!.title,
+        facilityId,
+      });
     }
     return row!.id;
   });
   void deliverNotifications(db, notified);
-  return getCorrectiveAction(db, workspaceId, id);
+  return getCorrectiveAction(db, workspaceId, id, access);
 }
 
 function assertOpen(row: ActionRow) {
@@ -1735,11 +2207,13 @@ export async function updateCorrectiveAction(
   actorId: string,
   id: string,
   patch: CorrectiveActionUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    assertOpen(await findAction(tx, workspaceId, id));
-    await assertLinks(tx, workspaceId, patch);
+    const action = await findAction(tx, workspaceId, id, access, "write");
+    assertOpen(action);
+    await assertLinks(tx, workspaceId, patch, action.facilityId);
     const [row] = await tx
       .update(haccpCorrectiveActions)
       .set({ ...patch, updatedBy: actorId })
@@ -1747,7 +2221,7 @@ export async function updateCorrectiveAction(
       .returning();
     await recordChanges(tx, workspaceId, actorId, [change("haccp_corrective_action", row!)]);
   });
-  return getCorrectiveAction(db, workspaceId, id);
+  return getCorrectiveAction(db, workspaceId, id, access);
 }
 
 /**
@@ -1760,10 +2234,11 @@ export async function closeCorrectiveAction(
   actorId: string,
   id: string,
   input: CorrectiveActionCloseInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const action = await findAction(tx, workspaceId, id);
+    const action = await findAction(tx, workspaceId, id, access, "write");
     assertOpen(action);
     const missing = missingForClose(action);
     if (missing.length) {
@@ -1781,14 +2256,19 @@ export async function closeCorrectiveAction(
       .returning();
     await recordChanges(tx, workspaceId, actorId, [change("haccp_corrective_action", row!)]);
   });
-  return getCorrectiveAction(db, workspaceId, id);
+  return getCorrectiveAction(db, workspaceId, id, access);
 }
 
 // ─── Areas and equipment ─────────────────────────────────────────────────────
 // The areas and equipment are assets of the register (Assets module): they are added, renamed and
 // archived there. HACCP keeps each one's cleaning and calibration schedule.
 
-async function findAsset(db: Executor, workspaceId: string, id: string) {
+async function findAsset(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select(assetColumns)
     .from(assetRegister)
@@ -1802,6 +2282,7 @@ async function findAsset(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Area or equipment");
+  assertFacilityAccess(access, row.facilityId, "read", "Area or equipment");
   return row as AssetRow;
 }
 
@@ -1814,11 +2295,17 @@ const frequencyColumns = (
     : { [`${prefix}Every`]: frequency?.every ?? null, [`${prefix}Unit`]: frequency?.unit ?? null };
 
 /** Areas and equipment of the asset register, with their cleaning and calibration schedules. */
-export async function listAssets(db: Database, workspaceId: string, query: HaccpAssetListQuery) {
+export async function listAssets(
+  db: Database,
+  workspaceId: string,
+  query: HaccpAssetListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(assetRegister.workspaceId, workspaceId),
     isNull(assetRegister.deletedAt),
     haccpKinds,
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), assetRegister.facilityId, "optional"),
   ];
   if (query.kind) where.push(eq(assetRegister.kind, query.kind));
   if (query.status !== "all") where.push(eq(assetRegister.status, query.status));
@@ -1841,10 +2328,12 @@ export async function updateAssetSchedule(
   actorId: string,
   id: string,
   patch: HaccpAssetScheduleInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const asset = await findAsset(tx, workspaceId, id);
+    const asset = await findAsset(tx, workspaceId, id, access);
+    assertOptionalWrite(access, asset.facilityId, "area or equipment");
     const calibrated =
       patch.calibrationFrequency !== undefined ? patch.calibrationFrequency : asset.calibrationEvery;
     if (asset.kind === "area" && calibrated) throw badRequest("Only equipment is calibrated");
@@ -1859,7 +2348,9 @@ export async function updateAssetSchedule(
       .values({ id, workspaceId, ...set })
       .onConflictDoUpdate({ target: haccpAssets.id, set: { ...set, updatedAt: new Date() } })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("haccp_asset", { ...row!, deletedAt: null })]);
+    await recordChanges(tx, workspaceId, actorId, [
+      change("haccp_asset", { ...row!, deletedAt: null }, asset.facilityId),
+    ]);
     return serializeAsset(await findAsset(tx, workspaceId, id));
   });
 }
@@ -1919,7 +2410,12 @@ async function describeCleaning(db: Executor, rows: { record: CleaningRow; asset
   }));
 }
 
-async function getCleaning(db: Executor, workspaceId: string, id: string) {
+async function getCleaning(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await db
     .select({ record: haccpCleaningRecords, asset: assetColumns })
     .from(haccpCleaningRecords)
@@ -1927,14 +2423,23 @@ async function getCleaning(db: Executor, workspaceId: string, id: string) {
     .leftJoin(haccpAssets, withSchedule)
     .where(and(eq(haccpCleaningRecords.id, id), eq(haccpCleaningRecords.workspaceId, workspaceId)));
   if (!rows[0]) throw notFound("Cleaning record");
+  assertFacilityAccess(access, rows[0].record.facilityId, "read", "Cleaning record");
   return (await describeCleaning(db, rows))[0]!;
 }
 
-export async function listCleaning(db: Database, workspaceId: string, query: HaccpRecordListQuery) {
-  const where: (SQL | undefined)[] = [eq(haccpCleaningRecords.workspaceId, workspaceId)];
+export async function listCleaning(
+  db: Database,
+  workspaceId: string,
+  query: HaccpRecordListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(haccpCleaningRecords.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), haccpCleaningRecords.facilityId),
+  ];
   if (query.assetId) where.push(eq(haccpCleaningRecords.assetId, query.assetId));
-  // `from` and `to` are inclusive local dates in the workspace's time zone.
-  const zone = query.from || query.to ? await workspaceTimeZone(db, workspaceId) : null;
+  // `from` and `to` are inclusive local dates (`listZone`).
+  const zone = query.from || query.to ? await listZone(db, workspaceId, query.facilityIds) : null;
   if (query.from) where.push(gte(haccpCleaningRecords.cleanedAt, startOfDayInZone(query.from, zone!)));
   if (query.to) where.push(lt(haccpCleaningRecords.cleanedAt, endOfDayInZone(query.to, zone!)));
   const [rows, [total]] = await Promise.all([
@@ -1966,11 +2471,21 @@ export async function recordCleaning(
   workspaceId: string,
   actorId: string,
   input: CleaningRecordCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const asset = await findAsset(tx, workspaceId, input.assetId);
+    const asset = await findAsset(tx, workspaceId, input.assetId, access);
     assertActiveAsset(asset);
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      asset.facilityId,
+      input.facilityId,
+      "cleaning record",
+    );
     const doneBy = input.doneBy ?? actorId;
     if (doneBy !== actorId) await assertMember(tx, workspaceId, doneBy);
     const [row] = await tx
@@ -1978,6 +2493,7 @@ export async function recordCleaning(
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         assetId: asset.id,
         cleanedAt: checkedAtOf(input.cleanedAt, new Date()),
         doneBy,
@@ -1988,7 +2504,7 @@ export async function recordCleaning(
     await recordChanges(tx, workspaceId, actorId, [change("haccp_cleaning_record", row!)]);
     return row!.id;
   });
-  return getCleaning(db, workspaceId, id);
+  return getCleaning(db, workspaceId, id, access);
 }
 
 /** Verifies a cleaning: once, by someone other than whoever did it. */
@@ -1998,6 +2514,7 @@ export async function verifyCleaning(
   actorId: string,
   id: string,
   input: CleaningVerifyInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -2006,6 +2523,7 @@ export async function verifyCleaning(
       .from(haccpCleaningRecords)
       .where(and(eq(haccpCleaningRecords.id, id), eq(haccpCleaningRecords.workspaceId, workspaceId)));
     if (!record) throw notFound("Cleaning record");
+    assertFacilityAccess(access, record.facilityId, "write", "Cleaning record");
     if (record.verifiedAt)
       throw new ApiError(409, "already_verified", "This cleaning has already been verified");
     const [replaced] = await tx
@@ -2025,7 +2543,7 @@ export async function verifyCleaning(
       .returning();
     await recordChanges(tx, workspaceId, actorId, [change("haccp_cleaning_record", row!)]);
   });
-  return getCleaning(db, workspaceId, id);
+  return getCleaning(db, workspaceId, id, access);
 }
 
 /**
@@ -2039,6 +2557,7 @@ export async function correctCleaning(
   actorId: string,
   id: string,
   input: CleaningCorrectInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
@@ -2047,14 +2566,19 @@ export async function correctCleaning(
       .from(haccpCleaningRecords)
       .where(and(eq(haccpCleaningRecords.id, id), eq(haccpCleaningRecords.workspaceId, workspaceId)));
     if (!original) throw notFound("Cleaning record");
+    assertFacilityAccess(access, original.facilityId, "write", "Cleaning record");
     const [already] = await tx
       .select({ id: haccpCleaningRecords.id })
       .from(haccpCleaningRecords)
       .where(eq(haccpCleaningRecords.correctsRecordId, id));
     if (already)
       throw new ApiError(409, "already_corrected", "This cleaning record has already been corrected");
-    const asset = await findAsset(tx, workspaceId, input.assetId ?? original.assetId);
+    const asset = await findAsset(tx, workspaceId, input.assetId ?? original.assetId, access);
     if (asset.id !== original.assetId) assertActiveAsset(asset);
+    // A correction stays where the cleaning was done (another asset must be there too).
+    if (asset.facilityId && asset.facilityId !== original.facilityId) {
+      throw new ApiError(409, "facility_mismatch", `${asset.name} is at another facility than this cleaning`);
+    }
     const doneBy = input.doneBy ?? original.doneBy;
     if (doneBy && doneBy !== actorId && doneBy !== original.doneBy)
       await assertMember(tx, workspaceId, doneBy);
@@ -2062,6 +2586,7 @@ export async function correctCleaning(
       .insert(haccpCleaningRecords)
       .values({
         workspaceId,
+        facilityId: original.facilityId,
         assetId: asset.id,
         cleanedAt: input.cleanedAt ? checkedAtOf(input.cleanedAt, new Date()) : original.cleanedAt,
         doneBy,
@@ -2074,7 +2599,7 @@ export async function correctCleaning(
     await recordChanges(tx, workspaceId, actorId, [change("haccp_cleaning_record", row!)]);
     return row!.id;
   });
-  return getCleaning(db, workspaceId, newId);
+  return getCleaning(db, workspaceId, newId, access);
 }
 
 // ─── Calibration records ─────────────────────────────────────────────────────
@@ -2118,7 +2643,12 @@ async function describeCalibration(db: Executor, rows: { record: CalibrationRow;
   }));
 }
 
-async function getCalibration(db: Executor, workspaceId: string, id: string) {
+async function getCalibration(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await db
     .select({ record: haccpCalibrationRecords, asset: assetColumns })
     .from(haccpCalibrationRecords)
@@ -2126,14 +2656,23 @@ async function getCalibration(db: Executor, workspaceId: string, id: string) {
     .leftJoin(haccpAssets, withSchedule)
     .where(and(eq(haccpCalibrationRecords.id, id), eq(haccpCalibrationRecords.workspaceId, workspaceId)));
   if (!rows[0]) throw notFound("Calibration record");
+  assertFacilityAccess(access, rows[0].record.facilityId, "read", "Calibration record");
   return (await describeCalibration(db, rows))[0]!;
 }
 
-export async function listCalibration(db: Database, workspaceId: string, query: HaccpRecordListQuery) {
-  const where: (SQL | undefined)[] = [eq(haccpCalibrationRecords.workspaceId, workspaceId)];
+export async function listCalibration(
+  db: Database,
+  workspaceId: string,
+  query: HaccpRecordListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(haccpCalibrationRecords.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), haccpCalibrationRecords.facilityId),
+  ];
   if (query.assetId) where.push(eq(haccpCalibrationRecords.assetId, query.assetId));
-  // `from` and `to` are inclusive local dates in the workspace's time zone.
-  const zone = query.from || query.to ? await workspaceTimeZone(db, workspaceId) : null;
+  // `from` and `to` are inclusive local dates (`listZone`).
+  const zone = query.from || query.to ? await listZone(db, workspaceId, query.facilityIds) : null;
   if (query.from) where.push(gte(haccpCalibrationRecords.calibratedAt, startOfDayInZone(query.from, zone!)));
   if (query.to) where.push(lt(haccpCalibrationRecords.calibratedAt, endOfDayInZone(query.to, zone!)));
   const [rows, [total]] = await Promise.all([
@@ -2169,13 +2708,23 @@ export async function recordCalibration(
   workspaceId: string,
   actorId: string,
   input: CalibrationRecordCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const asset = await findAsset(tx, workspaceId, input.assetId);
+    const asset = await findAsset(tx, workspaceId, input.assetId, access);
     assertActiveAsset(asset);
     if (asset.kind !== "equipment")
       throw badRequest(`${asset.name} is an area; only equipment is calibrated`);
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      asset.facilityId,
+      input.facilityId,
+      "calibration record",
+    );
     const computed = calibrationPasses({
       referenceReading: input.referenceReading,
       actualReading: input.actualReading,
@@ -2193,13 +2742,17 @@ export async function recordCalibration(
     const nextDueOn =
       input.nextDueOn ??
       (frequency
-        ? addFrequencyToDate(dateInZone(calibratedAt, await workspaceTimeZone(tx, workspaceId)), frequency)
+        ? addFrequencyToDate(
+            dateInZone(calibratedAt, await facilityZone(tx, workspaceId, facilityId)),
+            frequency,
+          )
         : null);
     const [row] = await tx
       .insert(haccpCalibrationRecords)
       .values({
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
+        facilityId,
         assetId: asset.id,
         calibratedAt,
         referenceReading: input.referenceReading,
@@ -2222,6 +2775,7 @@ export async function recordCalibration(
         .insert(haccpCorrectiveActions)
         .values({
           workspaceId,
+          facilityId,
           title:
             `Calibration failed: ${asset.code ?? asset.name} read ${input.actualReading}${unit} against ${input.referenceReading}${unit}${tolerance}`.slice(
               0,
@@ -2238,7 +2792,7 @@ export async function recordCalibration(
     await recordChanges(tx, workspaceId, actorId, changes);
     return row!.id;
   });
-  return getCalibration(db, workspaceId, id);
+  return getCalibration(db, workspaceId, id, access);
 }
 
 /**
@@ -2254,8 +2808,9 @@ export async function correctCalibration(
   actorId: string,
   id: string,
   input: CalibrationCorrectInput,
-  options: { canManage: boolean },
+  options: { canManage: boolean; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const [original] = await tx
@@ -2263,6 +2818,7 @@ export async function correctCalibration(
       .from(haccpCalibrationRecords)
       .where(and(eq(haccpCalibrationRecords.id, id), eq(haccpCalibrationRecords.workspaceId, workspaceId)));
     if (!original) throw notFound("Calibration record");
+    assertFacilityAccess(access, original.facilityId, "write", "Calibration record");
     const [already] = await tx
       .select({ id: haccpCalibrationRecords.id })
       .from(haccpCalibrationRecords)
@@ -2294,12 +2850,16 @@ export async function correctCalibration(
     const nextDueOn =
       input.nextDueOn ??
       (input.calibratedAt && frequency
-        ? addFrequencyToDate(dateInZone(calibratedAt, await workspaceTimeZone(tx, workspaceId)), frequency)
+        ? addFrequencyToDate(
+            dateInZone(calibratedAt, await facilityZone(tx, workspaceId, original.facilityId)),
+            frequency,
+          )
         : original.nextDueOn);
     const [row] = await tx
       .insert(haccpCalibrationRecords)
       .values({
         workspaceId,
+        facilityId: original.facilityId,
         assetId: original.assetId,
         calibratedAt,
         referenceReading,
@@ -2343,6 +2903,7 @@ export async function correctCalibration(
           .insert(haccpCorrectiveActions)
           .values({
             workspaceId,
+            facilityId: original.facilityId,
             title:
               `Calibration failed: ${asset.code ?? asset.name} read ${actualReading}${unit} against ${referenceReading}${unit}`.slice(
                 0,
@@ -2360,12 +2921,15 @@ export async function correctCalibration(
     await recordChanges(tx, workspaceId, actorId, changes);
     return row!.id;
   });
-  return getCalibration(db, workspaceId, newId);
+  return getCalibration(db, workspaceId, newId, access);
 }
 
 // ─── What's due ──────────────────────────────────────────────────────────────
 
-type DueBatch = Pick<BatchRow, "id" | "batchCode" | "recipeId" | "outputItemId" | "plannedOn" | "startedAt">;
+type DueBatch = Pick<
+  BatchRow,
+  "id" | "batchCode" | "recipeId" | "outputItemId" | "plannedOn" | "startedAt" | "facilityId"
+>;
 
 /** Active plans with the version in force on `on` (an ISO date) and its CCPs. */
 async function currentPlans(db: Executor, workspaceId: string, on: string) {
@@ -2407,6 +2971,7 @@ async function batchesInProgress(db: Executor, workspaceId: string): Promise<Due
       outputItemId: productionBatches.outputItemId,
       plannedOn: productionBatches.plannedOn,
       startedAt: productionBatches.startedAt,
+      facilityId: productionBatches.facilityId,
     })
     .from(productionBatches)
     .where(
@@ -2420,8 +2985,14 @@ async function batchesInProgress(db: Executor, workspaceId: string): Promise<Due
 }
 
 interface DueCheckBase extends DueResult {
-  /** Stable key: `ccp:<ccpId>[:<batchId>]`, `cleaning:<assetId>`, `calibration:<assetId>`. */
+  /**
+   * Stable key: `ccp:<ccpId>[:<batchId>]`, `cleaning:<assetId>`, `calibration:<assetId>`; a group
+   * plan's CCP not on a batch adds `@<facilityId>` (it is due at each covered facility).
+   */
   key: string;
+  /** Where it is due: the facility's own time zone decides its day. `null`: a group asset. */
+  facilityId: string | null;
+  facility: { id: string; code: string; name: string } | null;
   label: string;
   frequencyText: string;
   lastAt: string | null;
@@ -2445,12 +3016,14 @@ type DueCheck = CcpDueCheck | AssetDueCheck;
 const countsAsDoneSql = ne(haccpCcpLogs.reviewStatus, "rejected");
 
 /**
- * Everything on a schedule and where it stands, most urgent first: the CCPs of current plans
- * (per batch for each batch in progress that a plan covers, otherwise by their frequency), the
- * cleaning of areas and equipment, and calibrations (by the next due date the last one set).
- * Computed on read. `include: "due"` keeps overdue and due checks only. A CCP reading counts as
- * done while pending or approved (so nothing is entered twice); a rejected one doesn't.
- * `counts.awaitingReview` is how many readings wait for a person's review.
+ * Everything on a schedule and where it stands, most urgent first, per facility (each in its own
+ * time zone): the CCPs of current plans at each facility they cover (per batch for each batch in
+ * progress there that a plan covers, otherwise by their frequency), the cleaning of areas and
+ * equipment, and calibrations (by the next due date the last one set). Computed on read.
+ * `include: "due"` keeps overdue and due checks only. A CCP reading counts as done while pending or
+ * approved (so nothing is entered twice); a rejected one doesn't. `counts.awaitingReview` is how
+ * many readings wait for a person's review. Only facilities the caller can see (narrowed to
+ * `query.facilityIds`) are listed.
  */
 export async function getDue(
   db: Database,
@@ -2463,21 +3036,39 @@ export async function getDue(
      * CCP is never due, as when nothing is in progress.
      */
     batches?: boolean;
+    access?: FacilityAccess;
   } = {},
 ) {
-  const timeZone = await workspaceTimeZone(db, workspaceId);
-  const today = todayInZone(timeZone, now);
+  const access = options.access ?? ALL_FACILITIES;
+  const scope = narrowFacilityAccess(access, query.facilityIds);
+  const [workspaceZone, places] = await Promise.all([
+    workspaceTimeZone(db, workspaceId),
+    visibleActiveFacilities(db, workspaceId, access, query.facilityIds),
+  ]);
+  const placeOf = new Map(places.map((f) => [f.id, f]));
+  const where = (f: FacilityZone | undefined) => (f ? { id: f.id, code: f.code, name: f.name } : null);
+  const todayAt = (f: FacilityZone) => todayInZone(f.timeZone, now);
+  // One facility shown: its day; otherwise the workspace's.
+  const today = places.length === 1 ? todayAt(places[0]!) : todayInZone(workspaceZone, now);
   const wants = (kind: DueCheck["kind"]) => !query.kind || query.kind === kind;
   const checks: DueCheck[] = [];
 
-  const [plans, batches] = await Promise.all([
-    currentPlans(db, workspaceId, today),
+  // Plans in force on each facility's day (usually one day for all of them).
+  const days = [...new Set(places.map(todayAt))];
+  const [plansByDay, allBatches] = await Promise.all([
+    Promise.all(days.map(async (day) => [day, await currentPlans(db, workspaceId, day)] as const)).then(
+      (entries) => new Map(entries),
+    ),
     options.batches === false ? Promise.resolve([] as DueBatch[]) : batchesInProgress(db, workspaceId),
   ]);
-  if (wants("ccp") && plans.length) {
+  const batches = allBatches.filter((b) => placeOf.has(b.facilityId));
+  const planIds = [...new Set([...plansByDay.values()].flatMap((plans) => plans.map((p) => p.plan.id)))];
+  if (wants("ccp") && planIds.length && places.length) {
+    const facilityIds = places.map((f) => f.id);
     const lastRows = await db
       .select({
         planId: haccpCcpLogs.planId,
+        facilityId: haccpCcpLogs.facilityId,
         code: sql<string>`lower(${haccpCcpLogs.ccpCode})`,
         lastAt: sql<string>`max(${haccpCcpLogs.checkedAt})`,
       })
@@ -2486,14 +3077,12 @@ export async function getDue(
         and(
           eq(haccpCcpLogs.workspaceId, workspaceId),
           countsAsDoneSql,
-          inArray(
-            haccpCcpLogs.planId,
-            plans.map((p) => p.plan.id),
-          ),
+          inArray(haccpCcpLogs.planId, planIds),
+          inArray(haccpCcpLogs.facilityId, facilityIds),
         ),
       )
-      .groupBy(haccpCcpLogs.planId, sql`lower(${haccpCcpLogs.ccpCode})`);
-    const lastOf = new Map(lastRows.map((r) => [`${r.planId}:${r.code}`, r.lastAt]));
+      .groupBy(haccpCcpLogs.planId, haccpCcpLogs.facilityId, sql`lower(${haccpCcpLogs.ccpCode})`);
+    const lastOf = new Map(lastRows.map((r) => [`${r.planId}:${r.facilityId}:${r.code}`, r.lastAt]));
     const batchIds = batches.map((b) => b.id);
     const perBatch = batchIds.length
       ? await db
@@ -2515,66 +3104,83 @@ export async function getDue(
       : [];
     const batchLast = new Map(perBatch.map((r) => [`${r.planId}:${r.code}:${r.batchId}`, r.lastAt]));
 
-    for (const { plan, version, ccps } of plans) {
-      const covered = batches.filter((b) => scopeCoversBatch(scopeOf(version), b));
-      for (const ccp of ccps) {
-        const base = {
-          kind: "ccp" as const,
-          plan: { id: plan.id, code: plan.code, name: plan.name, versionNumber: version.versionNumber },
-          ccp: serializeCcp(ccp),
-          frequencyText: describeFrequency({ every: ccp.frequencyEvery, unit: ccp.frequencyUnit }),
-        };
-        const code = ccp.code.toLowerCase();
-        if (ccp.frequencyUnit === "batch") {
-          for (const batch of covered) {
-            const lastAt = batchLast.get(`${plan.id}:${code}:${batch.id}`) ?? null;
-            checks.push({
-              ...base,
-              key: `ccp:${ccp.id}:${batch.id}`,
-              label: `${ccp.code} ${ccp.processStep} · ${batch.batchCode}`,
-              batch: { id: batch.id, batchCode: batch.batchCode },
-              lastAt: lastAt ? new Date(lastAt).toISOString() : null,
-              state: lastAt ? "ok" : "due",
-              dueOn: lastAt ? null : today,
-              dueAt: null,
-            });
+    for (const place of places) {
+      const day = todayAt(place);
+      const here = batches.filter((b) => b.facilityId === place.id);
+      for (const { plan, version, ccps } of plansByDay.get(day) ?? []) {
+        if (!planCoverage(plan).includes(place.id)) continue;
+        const covered = here.filter((b) => scopeCoversBatch(scopeOf(version), b));
+        for (const ccp of ccps) {
+          const base = {
+            kind: "ccp" as const,
+            facilityId: place.id,
+            facility: where(place),
+            plan: { id: plan.id, code: plan.code, name: plan.name, versionNumber: version.versionNumber },
+            ccp: serializeCcp(ccp),
+            frequencyText: describeFrequency({ every: ccp.frequencyEvery, unit: ccp.frequencyUnit }),
+          };
+          const code = ccp.code.toLowerCase();
+          if (ccp.frequencyUnit === "batch") {
+            for (const batch of covered) {
+              const lastAt = batchLast.get(`${plan.id}:${code}:${batch.id}`) ?? null;
+              checks.push({
+                ...base,
+                key: `ccp:${ccp.id}:${batch.id}`,
+                label: `${ccp.code} ${ccp.processStep} · ${batch.batchCode}`,
+                batch: { id: batch.id, batchCode: batch.batchCode },
+                lastAt: lastAt ? new Date(lastAt).toISOString() : null,
+                state: lastAt ? "ok" : "due",
+                dueOn: lastAt ? null : day,
+                dueAt: null,
+              });
+            }
+            continue;
           }
-          continue;
+          const lastAt = lastOf.get(`${plan.id}:${place.id}:${code}`) ?? null;
+          checks.push({
+            ...base,
+            key: planCoverage(plan).length === 1 ? `ccp:${ccp.id}` : `ccp:${ccp.id}@${place.id}`,
+            label: `${ccp.code} ${ccp.processStep}`,
+            batch: null,
+            lastAt: lastAt ? new Date(lastAt).toISOString() : null,
+            ...checkDueState({
+              frequency: { every: ccp.frequencyEvery, unit: ccp.frequencyUnit as ScheduleFrequencyUnit },
+              lastAt,
+              now,
+              timeZone: place.timeZone,
+              duringProduction: ccp.duringProduction,
+              producing: covered.length > 0,
+            }),
+          });
         }
-        const lastAt = lastOf.get(`${plan.id}:${code}`) ?? null;
-        checks.push({
-          ...base,
-          key: `ccp:${ccp.id}`,
-          label: `${ccp.code} ${ccp.processStep}`,
-          batch: null,
-          lastAt: lastAt ? new Date(lastAt).toISOString() : null,
-          ...checkDueState({
-            frequency: { every: ccp.frequencyEvery, unit: ccp.frequencyUnit as ScheduleFrequencyUnit },
-            lastAt,
-            now,
-            timeZone,
-            duringProduction: ccp.duringProduction,
-            producing: covered.length > 0,
-          }),
-        });
       }
     }
   }
 
   if (wants("cleaning") || wants("calibration")) {
-    const assets = (await db
-      .select(assetColumns)
-      .from(assetRegister)
-      .innerJoin(haccpAssets, withSchedule)
-      .where(
-        and(
-          eq(assetRegister.workspaceId, workspaceId),
-          isNull(assetRegister.deletedAt),
-          eq(assetRegister.status, "active"),
-          haccpKinds,
-        ),
-      )
-      .orderBy(asc(assetRegister.name))) as AssetRow[];
+    // Assets at the facilities shown, and group assets (no facility) when the caller sees all.
+    const assets = (
+      (await db
+        .select(assetColumns)
+        .from(assetRegister)
+        .innerJoin(haccpAssets, withSchedule)
+        .where(
+          and(
+            eq(assetRegister.workspaceId, workspaceId),
+            isNull(assetRegister.deletedAt),
+            eq(assetRegister.status, "active"),
+            haccpKinds,
+            facilityPredicate(scope, assetRegister.facilityId, "optional"),
+          ),
+        )
+        .orderBy(asc(assetRegister.name))) as AssetRow[]
+    ).filter((a) => (a.facilityId ? placeOf.has(a.facilityId) : !query.facilityIds?.length));
+    const zoneOf = (asset: AssetRow) =>
+      asset.facilityId ? (placeOf.get(asset.facilityId)?.timeZone ?? workspaceZone) : workspaceZone;
+    const placeFields = (asset: AssetRow) => ({
+      facilityId: asset.facilityId,
+      facility: where(asset.facilityId ? placeOf.get(asset.facilityId) : undefined),
+    });
     const ids = assets.map((a) => a.id);
     if (wants("cleaning") && ids.length) {
       const last = await db
@@ -2583,7 +3189,13 @@ export async function getDue(
           lastAt: sql<string>`max(${haccpCleaningRecords.cleanedAt})`,
         })
         .from(haccpCleaningRecords)
-        .where(and(inArray(haccpCleaningRecords.assetId, ids), notCorrectedCleaning))
+        .where(
+          and(
+            inArray(haccpCleaningRecords.assetId, ids),
+            facilityPredicate(scope, haccpCleaningRecords.facilityId),
+            notCorrectedCleaning,
+          ),
+        )
         .groupBy(haccpCleaningRecords.assetId);
       const lastOf = new Map(last.map((r) => [r.assetId, r.lastAt]));
       for (const asset of assets) {
@@ -2594,11 +3206,12 @@ export async function getDue(
           kind: "cleaning",
           key: `cleaning:${asset.id}`,
           label: `Clean ${asset.name}`,
+          ...placeFields(asset),
           asset: serializeAsset(asset),
           frequencyText: describeFrequency(frequency),
           lastAt: lastAt ? new Date(lastAt).toISOString() : null,
           lastPassed: null,
-          ...checkDueState({ frequency, lastAt, now, timeZone }),
+          ...checkDueState({ frequency, lastAt, now, timeZone: zoneOf(asset) }),
         });
       }
     }
@@ -2606,22 +3219,34 @@ export async function getDue(
       const latest = await db
         .selectDistinctOn([haccpCalibrationRecords.assetId])
         .from(haccpCalibrationRecords)
-        .where(and(inArray(haccpCalibrationRecords.assetId, ids), notCorrectedCalibration))
+        .where(
+          and(
+            inArray(haccpCalibrationRecords.assetId, ids),
+            facilityPredicate(scope, haccpCalibrationRecords.facilityId),
+            notCorrectedCalibration,
+          ),
+        )
         .orderBy(haccpCalibrationRecords.assetId, desc(haccpCalibrationRecords.calibratedAt));
       const latestOf = new Map(latest.map((r) => [r.assetId, r]));
       for (const asset of assets) {
         const frequency = frequencyOf(asset.calibrationEvery, asset.calibrationUnit);
         if (asset.kind !== "equipment" || !frequency) continue;
         const record = latestOf.get(asset.id);
+        const zone = zoneOf(asset);
         const dueOn = record
-          ? (record.nextDueOn ?? addFrequencyToDate(dateInZone(record.calibratedAt, timeZone), frequency))
+          ? (record.nextDueOn ?? addFrequencyToDate(dateInZone(record.calibratedAt, zone), frequency))
           : null;
         // A failed calibration leaves the instrument due until it passes.
-        const state: DueState = !record ? "due" : !record.passed ? "overdue" : dateDueState(dueOn!, today);
+        const state: DueState = !record
+          ? "due"
+          : !record.passed
+            ? "overdue"
+            : dateDueState(dueOn!, todayInZone(zone, now));
         checks.push({
           kind: "calibration",
           key: `calibration:${asset.id}`,
           label: `Calibrate ${asset.name}`,
+          ...placeFields(asset),
           asset: serializeAsset(asset),
           frequencyText: describeFrequency(frequency),
           lastAt: record ? record.calibratedAt.toISOString() : null,
@@ -2640,18 +3265,28 @@ export async function getDue(
     (a, b) =>
       compareDueStates(a.state, b.state) ||
       (a.dueAt ?? `${a.dueOn ?? ""}T`).localeCompare(b.dueAt ?? `${b.dueOn ?? ""}T`) ||
-      a.label.localeCompare(b.label),
+      a.label.localeCompare(b.label) ||
+      (a.facility?.code ?? "").localeCompare(b.facility?.code ?? ""),
   );
+  const allPlans = [...plansByDay.values()].flat();
   return {
     today,
     now: now.toISOString(),
+    /** The facilities shown, each with its own business date. */
+    facilities: places.map((f) => ({
+      id: f.id,
+      code: f.code,
+      name: f.name,
+      timeZone: f.timeZone,
+      today: todayAt(f),
+    })),
     checks: listed,
     counts: {
       overdue: checks.filter((c) => c.state === "overdue").length,
       due: checks.filter((c) => c.state === "due").length,
       soon: checks.filter((c) => c.state === "soon").length,
       /** CCP readings from API tokens waiting for a person's review (not corrected since). */
-      awaitingReview: await countAwaitingReview(db, workspaceId),
+      awaitingReview: await countAwaitingReview(db, workspaceId, scope),
     },
     batchesInProgress: batches.map((b) => ({
       id: b.id,
@@ -2659,22 +3294,39 @@ export async function getDue(
       recipeId: b.recipeId,
       outputItemId: b.outputItemId,
       plannedOn: b.plannedOn,
+      facilityId: b.facilityId,
       /** Plans (the versions in force) that cover this batch. */
-      planIds: plans.filter((p) => scopeCoversBatch(scopeOf(p.version), b)).map((p) => p.plan.id),
+      planIds: [
+        ...new Set(
+          allPlans
+            .filter(
+              (p) => planCoverage(p.plan).includes(b.facilityId) && scopeCoversBatch(scopeOf(p.version), b),
+            )
+            .map((p) => p.plan.id),
+        ),
+      ],
     })),
   };
 }
 
 // ─── The supervisor's sign-off of a day ──────────────────────────────────────
 
-/** CCP checks of a plan on a day that still count (not replaced by a correction). */
-async function dayCounts(db: Executor, workspaceId: string, planId: string, day: string) {
-  const zone = await workspaceTimeZone(db, workspaceId);
+/** CCP checks of a plan at a facility on a day (its zone) that still count (not replaced by a correction). */
+async function dayCounts(
+  db: Executor,
+  workspaceId: string,
+  planId: string,
+  facilityId: string,
+  day: string,
+  zone?: string,
+) {
+  const timeZone = zone ?? (await facilityZone(db, workspaceId, facilityId));
   const base = and(
     eq(haccpCcpLogs.workspaceId, workspaceId),
     eq(haccpCcpLogs.planId, planId),
-    gte(haccpCcpLogs.checkedAt, startOfDayInZone(day, zone)),
-    lt(haccpCcpLogs.checkedAt, endOfDayInZone(day, zone)),
+    eq(haccpCcpLogs.facilityId, facilityId),
+    gte(haccpCcpLogs.checkedAt, startOfDayInZone(day, timeZone)),
+    lt(haccpCcpLogs.checkedAt, endOfDayInZone(day, timeZone)),
     notCorrected,
   );
   const [[total], [deviations], [pending]] = await Promise.all([
@@ -2696,7 +3348,7 @@ async function describeSignoffs(
   workspaceId: string,
   rows: (typeof haccpDaySignoffs.$inferSelect)[],
 ) {
-  const [names, plans] = await Promise.all([
+  const [names, plans, places, zones] = await Promise.all([
     userNames(
       db,
       rows.map((r) => r.signedBy),
@@ -2712,20 +3364,39 @@ async function describeSignoffs(
             ),
           )
       : [],
+    facilityNames(
+      db,
+      workspaceId,
+      rows.map((r) => r.facilityId),
+    ),
+    rows.length ? facilityZones(db, workspaceId) : [],
   ]);
   const planOf = new Map(plans.map((p) => [p.id, p]));
-  const counts = await Promise.all(rows.map((r) => dayCounts(db, workspaceId, r.planId, r.day)));
+  const zoneOf = new Map(zones.map((z) => [z.id, z.timeZone]));
+  const counts = await Promise.all(
+    rows.map((r) => dayCounts(db, workspaceId, r.planId, r.facilityId, r.day, zoneOf.get(r.facilityId))),
+  );
   return rows.map((row, i) => ({
     ...strip(row),
     signedByName: nameOf(names, row.signedBy),
     plan: planOf.get(row.planId) ?? null,
+    /** The facility whose day was signed off. */
+    facility: places.get(row.facilityId) ?? null,
     /** Checks recorded for that day after the sign-off was made. */
     addedAfter: Math.max(0, counts[i]!.checks - row.checkCount),
   }));
 }
 
-export async function listSignoffs(db: Database, workspaceId: string, query: HaccpSignoffListQuery) {
-  const where: (SQL | undefined)[] = [eq(haccpDaySignoffs.workspaceId, workspaceId)];
+export async function listSignoffs(
+  db: Database,
+  workspaceId: string,
+  query: HaccpSignoffListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const where: (SQL | undefined)[] = [
+    eq(haccpDaySignoffs.workspaceId, workspaceId),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), haccpDaySignoffs.facilityId),
+  ];
   if (query.planId) where.push(eq(haccpDaySignoffs.planId, query.planId));
   if (query.from) where.push(gte(haccpDaySignoffs.day, query.from));
   if (query.to) where.push(sql`${haccpDaySignoffs.day} <= ${query.to}`);
@@ -2751,28 +3422,46 @@ export async function listSignoffs(db: Database, workspaceId: string, query: Hac
 }
 
 /**
- * Signs off a plan's monitoring records for a past or current day: one per plan per day, never
- * changed. Refused while that day still has readings awaiting review (`409 readings_pending`),
- * because the supervisor can't have seen what nobody has reviewed. `manage` and a signed-in
- * person (the route).
+ * Signs off a plan's monitoring records at one facility for a past or current day there: one per
+ * plan, facility and day, never changed. A plan shared by two outlets is signed off by each for
+ * its own day. Refused while that day still has readings awaiting review (`409 readings_pending`),
+ * because the supervisor can't have seen what nobody has reviewed. `manage` and a signed-in person
+ * (the route); write access at the facility.
  */
 export async function signOffDay(
   db: Database,
   workspaceId: string,
   actorId: string,
   input: HaccpDaySignoffInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const plan = await findPlan(tx, workspaceId, input.planId);
-    const today = await workspaceToday(tx, workspaceId);
-    if (input.day > today) throw badRequest("A day can't be signed off before it has happened");
+    const plan = await findPlan(tx, workspaceId, input.planId, access);
+    const facilityId = await planRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      plan,
+      null,
+      input.facilityId,
+      "sign-off",
+    );
+    const zone = await facilityZone(tx, workspaceId, facilityId);
+    if (input.day > todayInZone(zone)) throw badRequest("A day can't be signed off before it has happened");
     const [existing] = await tx
       .select({ id: haccpDaySignoffs.id })
       .from(haccpDaySignoffs)
-      .where(and(eq(haccpDaySignoffs.planId, plan.id), eq(haccpDaySignoffs.day, input.day)));
+      .where(
+        and(
+          eq(haccpDaySignoffs.planId, plan.id),
+          eq(haccpDaySignoffs.facilityId, facilityId),
+          eq(haccpDaySignoffs.day, input.day),
+        ),
+      );
     if (existing) throw new ApiError(409, "already_signed_off", `${input.day} is already signed off`);
-    const counts = await dayCounts(tx, workspaceId, plan.id, input.day);
+    const counts = await dayCounts(tx, workspaceId, plan.id, facilityId, input.day, zone);
     if (counts.pending > 0) {
       throw new ApiError(
         409,
@@ -2784,6 +3473,7 @@ export async function signOffDay(
       .insert(haccpDaySignoffs)
       .values({
         workspaceId,
+        facilityId,
         planId: plan.id,
         day: input.day,
         signedBy: actorId,
@@ -2800,29 +3490,42 @@ export async function signOffDay(
 }
 
 /**
- * One sign-off of a day over several plans, or the whole site. **All or nothing**: it is one
- * transaction, so if any plan can't be signed off (already signed, readings awaiting review) nothing
- * is written and the error lists the plans at fault. With `wholeSite` the plans are every active
- * plan with a version in force that day; plans already signed off for the day are left as they are
- * (and listed in `skipped`) so a site sign-off still works after one plan was signed on its own.
- * Named plans that are already signed off are refused (`409 already_signed_off`). `manage` and a
- * signed-in person (the route).
+ * One sign-off of a day at one facility over several plans, or the whole facility. **All or
+ * nothing**: it is one transaction, so if any plan can't be signed off (already signed, readings
+ * awaiting review, not covering the facility) nothing is written and the error lists the plans at
+ * fault. With `wholeSite` the plans are every active plan covering the facility with a version in
+ * force that day; plans already signed off there for the day are left as they are (and listed in
+ * `skipped`) so a whole-site sign-off still works after one plan was signed on its own. Named plans
+ * that are already signed off are refused (`409 already_signed_off`). The facility is the one
+ * given, else the caller's (`chooseNewFacility`). `manage` and a signed-in person (the route).
  */
 export async function signOffDays(
   db: Database,
   workspaceId: string,
   actorId: string,
   input: HaccpBulkSignoffInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const { ids, skipped } = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const today = await workspaceToday(tx, workspaceId);
-    if (input.day > today) throw badRequest("A day can't be signed off before it has happened");
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      null,
+      input.facilityId,
+      "sign-off",
+    );
+    const zone = await facilityZone(tx, workspaceId, facilityId);
+    if (input.day > todayInZone(zone)) throw badRequest("A day can't be signed off before it has happened");
     let plans: PlanRow[];
     if (input.wholeSite) {
-      plans = (await currentPlans(tx, workspaceId, input.day)).map((p) => p.plan);
+      plans = (await currentPlans(tx, workspaceId, input.day))
+        .map((p) => p.plan)
+        .filter((p) => planCoverage(p).includes(facilityId));
       if (plans.length === 0) {
-        throw new ApiError(409, "no_plans_in_force", `No plan was in force on ${input.day}`);
+        throw new ApiError(409, "no_plans_in_force", `No plan was in force there on ${input.day}`);
       }
     } else {
       const wanted = [...new Set(input.planIds ?? [])];
@@ -2837,7 +3540,18 @@ export async function signOffDays(
           ),
         )
         .orderBy(asc(haccpPlans.code));
-      if (plans.length !== wanted.length) throw notFound("HACCP plan");
+      if (plans.length !== wanted.length || plans.some((p) => !canSeePlan(access, p))) {
+        throw notFound("HACCP plan");
+      }
+      const elsewhere = plans.filter((p) => !planCoverage(p).includes(facilityId));
+      if (elsewhere.length) {
+        throw new ApiError(
+          409,
+          "facility_not_covered",
+          `${elsewhere.map((p) => p.code).join(", ")} ${elsewhere.length === 1 ? "doesn't" : "don't"} cover that facility; nothing was signed off`,
+          { planIds: elsewhere.map((p) => p.id) },
+        );
+      }
     }
     const already = await tx
       .select({ planId: haccpDaySignoffs.planId })
@@ -2845,6 +3559,7 @@ export async function signOffDays(
       .where(
         and(
           eq(haccpDaySignoffs.day, input.day),
+          eq(haccpDaySignoffs.facilityId, facilityId),
           inArray(
             haccpDaySignoffs.planId,
             plans.map((p) => p.id),
@@ -2866,7 +3581,9 @@ export async function signOffDays(
     if (todo.length === 0) {
       throw new ApiError(409, "already_signed_off", `Every plan is already signed off for ${input.day}`);
     }
-    const counts = await Promise.all(todo.map((p) => dayCounts(tx, workspaceId, p.id, input.day)));
+    const counts = await Promise.all(
+      todo.map((p) => dayCounts(tx, workspaceId, p.id, facilityId, input.day, zone)),
+    );
     const pending = todo.flatMap((p, i) =>
       counts[i]!.pending > 0 ? [{ plan: p, n: counts[i]!.pending }] : [],
     );
@@ -2886,6 +3603,7 @@ export async function signOffDays(
       .values(
         todo.map((p, i) => ({
           workspaceId,
+          facilityId,
           planId: p.id,
           day: input.day,
           signedBy: actorId,
@@ -2928,10 +3646,11 @@ export async function reviewHazardAnalysis(
   actorId: string,
   id: string,
   input: HaccpHazardReviewInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const plan = await findPlan(tx, workspaceId, id);
+    const plan = await findPlan(tx, workspaceId, id, access, "write");
     if (plan.status === "archived") {
       throw new ApiError(409, "plan_archived", "This plan is archived; make it active before reviewing it");
     }
@@ -2958,7 +3677,7 @@ export async function reviewHazardAnalysis(
       .returning();
     await recordChanges(tx, workspaceId, actorId, [change("haccp_plan", row!)]);
   });
-  return getPlan(db, workspaceId, id);
+  return getPlan(db, workspaceId, id, access);
 }
 
 /** Plans whose hazard analysis review is due, for the notification sweep (active plans only). */
@@ -2969,6 +3688,8 @@ export async function plansWithHazardReviewDue(db: Executor, workspaceId: string
       code: haccpPlans.code,
       name: haccpPlans.name,
       dueOn: haccpPlans.hazardReviewDueOn,
+      facilityId: haccpPlans.facilityId,
+      coveredFacilityIds: haccpPlans.coveredFacilityIds,
     })
     .from(haccpPlans)
     .where(
@@ -3174,8 +3895,8 @@ function templateDraft(template: TemplateRow): HaccpPlanDraftInput {
 }
 
 /** A plan's draft (else its version in force) as template content: steps and CCPs, not scope. */
-async function planContent(db: Executor, workspaceId: string, planId: string) {
-  const plan = await findPlan(db, workspaceId, planId);
+async function planContent(db: Executor, workspaceId: string, planId: string, access: FacilityAccess) {
+  const plan = await findPlan(db, workspaceId, planId, access);
   const version =
     (await versionWith(db, plan.id, "draft")) ??
     versionInForce(await versionsOf(db, [plan.id]), await workspaceToday(db, workspaceId));
@@ -3257,11 +3978,12 @@ export async function createPlanTemplate(
   workspaceId: string,
   actorId: string,
   input: HaccpPlanTemplateCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const content = input.fromPlanId
-      ? await planContent(tx, workspaceId, input.fromPlanId)
+      ? await planContent(tx, workspaceId, input.fromPlanId, access)
       : { steps: input.steps ?? [], ccps: input.ccps ?? [] };
     const [row] = await tx
       .insert(haccpPlanTemplates)
@@ -3331,7 +4053,12 @@ export async function deletePlanTemplate(db: Database, workspaceId: string, acto
  * production side to warn about when the batch is completed. Warns only; it never blocks. The
  * route returns it to people who can read haccp.
  */
-export async function getBatchDeviationWarning(db: Executor, workspaceId: string, batchId: string) {
+export async function getBatchDeviationWarning(
+  db: Executor,
+  workspaceId: string,
+  batchId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const rows = await db
     .select({ id: haccpCorrectiveActions.id, title: haccpCorrectiveActions.title })
     .from(haccpCorrectiveActions)
@@ -3341,21 +4068,28 @@ export async function getBatchDeviationWarning(db: Executor, workspaceId: string
         eq(haccpCorrectiveActions.batchId, batchId),
         eq(haccpCorrectiveActions.status, "open"),
         isNull(haccpCorrectiveActions.deletedAt),
+        facilityPredicate(access, haccpCorrectiveActions.facilityId),
       ),
     )
     .orderBy(haccpCorrectiveActions.createdAt);
   return { openDeviations: rows.length, actions: rows.slice(0, 5) };
 }
 
-export async function getBatchRecord(db: Database, workspaceId: string, batchId: string) {
+export async function getBatchRecord(
+  db: Database,
+  workspaceId: string,
+  batchId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const batch = await findBatch(db, workspaceId, batchId);
+  assertFacilityAccess(access, batch.facilityId, "read", "Batch");
   const [logRows, plans, openActions] = await Promise.all([
     db
       .select()
       .from(haccpCcpLogs)
       .where(and(eq(haccpCcpLogs.workspaceId, workspaceId), eq(haccpCcpLogs.batchId, batchId)))
       .orderBy(desc(haccpCcpLogs.checkedAt), desc(haccpCcpLogs.id)),
-    currentPlans(db, workspaceId, await workspaceToday(db, workspaceId)),
+    currentPlans(db, workspaceId, todayInZone(await facilityZone(db, workspaceId, batch.facilityId))),
     db
       .select({ n: count() })
       .from(haccpCorrectiveActions)
@@ -3371,7 +4105,9 @@ export async function getBatchRecord(db: Database, workspaceId: string, batchId:
   const logs = await describeLogs(db, logRows);
   const current = logs.filter((l) => !l.correctedByLogId);
   const ccps = plans
-    .filter((p) => scopeCoversBatch(scopeOf(p.version), batch))
+    .filter(
+      (p) => planCoverage(p.plan).includes(batch.facilityId) && scopeCoversBatch(scopeOf(p.version), batch),
+    )
     .flatMap(({ plan, ccps }) =>
       ccps.map((ccp) => {
         const mine = current.filter(

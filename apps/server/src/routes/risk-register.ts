@@ -66,6 +66,7 @@ export const riskRegisterRoutes = new Hono<WorkspaceEnv>()
         tasks: canRead(c, "tasks"),
         governance: canRead(c, "governance"),
         hse: canRead(c, "hse"),
+        facilities: c.var.facilities,
       }),
     ),
   )
@@ -163,7 +164,14 @@ export const riskRegisterRoutes = new Hono<WorkspaceEnv>()
       const input = c.req.valid("json");
       assertModule(c, refModule[input.kind], "read");
       return c.json(
-        await addRiskReference(c.var.db, c.var.workspace.id, c.req.valid("param").id, actor(c), input),
+        await addRiskReference(
+          c.var.db,
+          c.var.workspace.id,
+          c.req.valid("param").id,
+          actor(c),
+          input,
+          c.var.facilities,
+        ),
         201,
       );
     },

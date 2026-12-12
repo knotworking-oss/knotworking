@@ -1,3 +1,4 @@
+import { facilityParam, resolveFacility } from "./facilities";
 import { defenceControlKinds, defenceReviewTriggers, defenceThreatSources, newId } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
@@ -215,6 +216,7 @@ export function registerDefenceTools({ define, slugOf, workspaceParam }: ToolCon
       input: {
         workspace: workspaceParam,
         assessment: z.string().max(200).optional().describe("An existing assessment's id or title."),
+        facility: facilityParam,
         title: z.string().min(1).max(200).optional(),
         scope: z.string().max(2000).nullable().optional(),
         summary: z.string().max(4000).nullable().optional(),
@@ -257,6 +259,9 @@ export function registerDefenceTools({ define, slugOf, workspaceParam }: ToolCon
           ws(api).defence.assessments.$post({
             param: { slug },
             json: {
+              ...(a.facility
+                ? { facilityId: (await resolveFacility(api, slug, a.facility, "write"))!.id }
+                : {}),
               title: a.title,
               ...(a.scope !== undefined ? { scope: a.scope } : {}),
               draft: { threats: threats ?? [], ...draft },
@@ -344,6 +349,7 @@ export function registerDefenceTools({ define, slugOf, workspaceParam }: ToolCon
       input: {
         workspace: workspaceParam,
         name: z.string().min(1).max(200),
+        facility: facilityParam,
         kind: z.enum(defenceControlKinds),
         area: z.string().max(200).optional(),
         frequency_days: z.number().int().min(1).max(730),
@@ -357,6 +363,9 @@ export function registerDefenceTools({ define, slugOf, workspaceParam }: ToolCon
           param: { slug },
           json: {
             name: a.name,
+            ...(a.facility
+              ? { facilityId: (await resolveFacility(api, slug, a.facility, "write"))!.id }
+              : {}),
             kind: a.kind,
             frequencyDays: a.frequency_days,
             ...(a.area ? { area: a.area } : {}),

@@ -2,6 +2,8 @@ import { Button } from "@knotworking/ui/components/button";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ChecksBoard } from "@/components/checks-board";
+import { SyncFacilityUrl } from "@/components/facilities";
+import { selectedFacilityIds } from "@/lib/selected-facilities";
 import { getChecklistActions, getGeneralChecklistChecks, getGeneralChecklistTemplates } from "@/lib/api";
 import { ChecklistFollowUps } from "./follow-ups";
 
@@ -17,14 +19,16 @@ export default async function ChecklistsPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ history?: string; followups?: string; status?: string }>;
+  searchParams: Promise<{ history?: string; followups?: string; status?: string; facility?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
   const status = search.status === "all" ? "all" : "open";
+  // The switcher's facilities: group checklists show with their due state at each of them.
+  const facilityIds = await selectedFacilityIds(slug, search.facility);
   const [templates, history, followUps] = await Promise.all([
-    getGeneralChecklistTemplates(slug),
-    getGeneralChecklistChecks(slug, offsetOf(search.history, 50)),
-    getChecklistActions(slug, offsetOf(search.followups, 25), status),
+    getGeneralChecklistTemplates(slug, facilityIds),
+    getGeneralChecklistChecks(slug, offsetOf(search.history, 50), facilityIds),
+    getChecklistActions(slug, offsetOf(search.followups, 25), status, facilityIds),
   ]);
 
   function pageHref(group: "history" | "followups", page: number, nextStatus = status) {
@@ -34,11 +38,13 @@ export default async function ChecklistsPage({
     if (historyPage) query.set("history", String(historyPage));
     if (followUpPage) query.set("followups", String(followUpPage));
     if (nextStatus === "all") query.set("status", "all");
+    if (search.facility) query.set("facility", search.facility);
     return `/${slug}/checklists?${query}${group === "followups" ? "#follow-ups" : "#completed-checks"}`;
   }
 
   return (
     <div className="flex-1 overflow-y-auto">
+      <SyncFacilityUrl facility={search.facility} />
       <ChecksBoard
         slug={slug}
         templates={templates.templates}

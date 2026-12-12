@@ -23,6 +23,7 @@ import { Alert, AlertDescription, AlertTitle } from "@knotworking/ui/components/
 import { ClipboardCheck, ClipboardList, Clock, Undo2 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { ApiSourceBadge, DueStateBadge, ReadingBadge, ReviewStatusBadge } from "@/components/haccp-badges";
 import {
   CcpCheckDialog,
@@ -37,7 +38,13 @@ import { useWorkspace } from "@/lib/workspace-store";
 import { useFormatDateTime } from "@/lib/workspace-time";
 
 type Plan = { id: string; code: string; name: string; ccps: HaccpCcp[] };
-type Recording = { planId: string; planCode: string; ccp: CheckableCcp; batchId?: string | null };
+type Recording = {
+  planId: string;
+  planCode: string;
+  ccp: CheckableCcp;
+  batchId?: string | null;
+  facilityId?: string | null;
+};
 
 function dueText(check: HaccpDueCheck, time: (iso: string) => string) {
   if (check.dueAt) return time(check.dueAt);
@@ -61,8 +68,10 @@ export function ChecksBoard({
   plans: Plan[];
 }) {
   const time = useFormatDateTime();
-  const { can } = useWorkspace();
+  const { can, facilities } = useWorkspace();
   const canWrite = can("haccp", "write");
+  // With several facilities each line says where (a shared plan's checks are due at each outlet).
+  const showFacility = facilities.length > 1;
   const canManage = can("haccp", "manage");
   const [recording, setRecording] = useState<Recording | null>(null);
   const [correcting, setCorrecting] = useState<HaccpLog | null>(null);
@@ -83,6 +92,7 @@ export function ChecksBoard({
               planCode: check.plan.code,
               ccp: check.ccp,
               batchId: check.batch?.id ?? null,
+              facilityId: check.facilityId,
             })
           }
         >
@@ -101,7 +111,10 @@ export function ChecksBoard({
     checks.map((check) => (
       <TableRow key={check.key}>
         <TableCell className="pl-4">
-          <div className="font-medium">{check.label}</div>
+          <div className="flex flex-wrap items-center gap-2 font-medium">
+            {check.label}
+            {showFacility && <FacilityChip facilityId={check.facilityId} facilities={facilities} />}
+          </div>
           <div className="text-xs text-muted-foreground">
             {check.kind === "ccp"
               ? `${check.plan.code} · ${check.ccp.limitText}`
@@ -141,7 +154,15 @@ export function ChecksBoard({
   // The check sheet: every CCP check that is overdue or due, a line per batch for per-batch CCPs.
   const sheetRows: CheckSheetRow[] = actionable.flatMap((check) =>
     check.kind === "ccp"
-      ? [{ key: check.key, planCode: check.plan.code, ccp: check.ccp, batch: check.batch ?? null }]
+      ? [
+          {
+            key: check.key,
+            planCode: check.plan.code,
+            ccp: check.ccp,
+            batch: check.batch ?? null,
+            facilityId: check.facilityId,
+          },
+        ]
       : [],
   );
   const ccpById = new Map(plans.flatMap((p) => p.ccps.map((c) => [c.id, { plan: p, ccp: c }] as const)));
@@ -274,6 +295,13 @@ export function ChecksBoard({
                       <TableCell>
                         <span className="font-medium">{log.ccpCode}</span>{" "}
                         <span className="text-muted-foreground">{log.ccp.processStep}</span>
+                        {showFacility && (
+                          <FacilityChip
+                            className="ml-1"
+                            facilityId={log.facilityId}
+                            facilities={facilities}
+                          />
+                        )}
                       </TableCell>
                       <TableCell className={corrected ? "line-through" : "tabular-nums"}>
                         {log.readingText}
@@ -331,6 +359,7 @@ export function ChecksBoard({
           ccp={recording.ccp}
           batches={batchesFor(recording.planId)}
           batchId={recording.batchId}
+          facilityId={recording.facilityId}
           onClose={() => setRecording(null)}
         />
       )}

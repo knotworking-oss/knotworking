@@ -1,20 +1,35 @@
 import Link from "next/link";
-import { hasModuleLevel } from "@knotworking/core";
+import { hasModuleLevel, parseFacilityParam } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
-import { getHsePermits, getBootstrap } from "@/lib/api";
+import { getHsePermits, getBootstrap, getFacilities } from "@/lib/api";
 export default async function Page({
   params,
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ offset?: string }>;
+  searchParams: Promise<{ offset?: string; facility?: string }>;
 }) {
   const [{ workspace: slug }, q] = await Promise.all([params, searchParams]);
   const offset = /^\d{1,8}$/.test(q.offset ?? "") ? Number(q.offset) : 0;
-  const [page, boot] = await Promise.all([getHsePermits(slug, String(offset)), getBootstrap(slug)]);
+  const register = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      q.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const multiFacility = register.facilities.length > 1;
+  const [page, boot] = await Promise.all([
+    getHsePermits(slug, String(offset), facilityIds),
+    getBootstrap(slug),
+  ]);
+  const href = (o: number) =>
+    `?${new URLSearchParams({ ...(q.facility ? { facility: q.facility } : {}), offset: String(o) })}`;
   return (
     <>
+      <SyncFacilityUrl facility={q.facility} />
       <PageHeader>
         <h1 className="font-medium">Contractor permits</h1>
       </PageHeader>
@@ -28,9 +43,14 @@ export default async function Page({
         </div>
         {page.permits.map((p) => (
           <article key={p.id} className="space-y-1 rounded-md border p-4 text-sm">
-            <Link className="font-medium underline" href={`/${slug}/hse/permits/${p.id}`}>
-              {p.title}
-            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link className="font-medium underline" href={`/${slug}/hse/permits/${p.id}`}>
+                {p.title}
+              </Link>
+              {multiFacility && (
+                <FacilityChip facilityId={p.facilityId} facilities={register.facilities} showGroup />
+              )}
+            </div>
             <p>
               {p.status} · {p.body.startsOn} to {p.body.endsOn}
               {p.expired ? " · expired — review work authorisation" : ""}
@@ -41,10 +61,8 @@ export default async function Page({
         {!page.total && <p className="text-sm text-muted-foreground">No permits recorded.</p>}
         <nav className="flex gap-4 text-sm" aria-label="Permit pages">
           <span>{page.total} permits</span>
-          {offset > 0 && <Link href={`?offset=${Math.max(0, offset - page.limit)}`}>Previous</Link>}
-          {offset + page.permits.length < page.total && (
-            <Link href={`?offset=${offset + page.limit}`}>Next</Link>
-          )}
+          {offset > 0 && <Link href={href(Math.max(0, offset - page.limit))}>Previous</Link>}
+          {offset + page.permits.length < page.total && <Link href={href(offset + page.limit)}>Next</Link>}
         </nav>
       </div>
     </>

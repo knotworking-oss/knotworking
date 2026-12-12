@@ -1,8 +1,10 @@
 import {
+  ALL_FACILITIES,
   addDaysToIsoDate,
   assessRisk,
   defaultRiskMatrix,
   newId,
+  type FacilityAccess,
   type riskActionSchema,
   type riskControlSchema,
   type riskCreateTaskSchema,
@@ -36,13 +38,14 @@ import {
 import { and, asc, count, desc, eq, gte, isNull, lt, lte, ne, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { ApiError, badRequest, notFound } from "../errors";
+import { facilityPredicate } from "../middleware/facilities";
 import { createTask } from "./tasks";
 
 type Risk = typeof riskRegisterRisks.$inferSelect;
 type Actor = { id: string; source: "session" | "token" | "internal" };
 type Kind = typeof riskRegisterActivity.$inferSelect.kind;
 type Page = { limit: number; offset: number };
-type Visibility = { tasks: boolean; governance: boolean; hse: boolean };
+type Visibility = { tasks: boolean; governance: boolean; hse: boolean; facilities?: FacilityAccess };
 
 export async function getRiskMatrix(db: Executor, workspaceId: string) {
   const [matrix] = await db
@@ -283,7 +286,12 @@ export async function getRiskDetail(db: Database, workspaceId: string, id: strin
       )
       .leftJoin(
         hseRecords,
-        and(eq(hseRecords.id, r.hseRecordId), eq(hseRecords.workspaceId, workspaceId), sql`${visible.hse}`),
+        and(
+          eq(hseRecords.id, r.hseRecordId),
+          eq(hseRecords.workspaceId, workspaceId),
+          sql`${visible.hse}`,
+          facilityPredicate(visible.facilities ?? ALL_FACILITIES, hseRecords.facilityId, "optional"),
+        ),
       )
       .where(childScope(r, workspaceId, id))
       .orderBy(asc(r.createdAt), asc(r.id)),
@@ -509,6 +517,7 @@ export async function addRiskReference(
   riskId: string,
   actor: Actor,
   input: z.infer<typeof riskReferenceSchema>,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return changeRisk(db, workspaceId, riskId, async (tx) => {
     const objective = input.kind === "objective";
@@ -520,7 +529,9 @@ export async function addRiskReference(
         and(
           eq(target.id, input.targetId),
           eq(target.workspaceId, workspaceId),
-          objective ? isNull(governanceObjectives.deletedAt) : undefined,
+          objective
+            ? isNull(governanceObjectives.deletedAt)
+            : facilityPredicate(access, hseRecords.facilityId, "optional"),
         ),
       );
     if (!found) throw notFound(objective ? "Governance objective" : "HSE register");

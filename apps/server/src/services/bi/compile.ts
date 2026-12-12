@@ -310,7 +310,11 @@ export function compileBiQuery(dataset: BiDataset, spec: BiQuerySpec, ctx: Compi
       sql`${alias()}.location_id in (select id from stock_locations where workspace_id = ${ctx.workspaceId} and ${facilityPredicate(ctx.facilities, sql`facility_id`)})`,
     );
   }
-  if (dataset.table === "production_batches" && ctx.facilities && !ctx.facilities.all) {
+  if (
+    (dataset.table === "production_batches" || dataset.table === "haccp_corrective_actions") &&
+    ctx.facilities &&
+    !ctx.facilities.all
+  ) {
     where.push(facilityPredicate(ctx.facilities, sql`${alias()}.facility_id`) ?? sql`false`);
   }
   if (dataset.table === "purchase_order_lines" && ctx.facilities && !ctx.facilities.all) {

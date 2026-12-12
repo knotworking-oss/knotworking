@@ -1,4 +1,5 @@
 "use client";
+import { useRecordFacility } from "@/components/record-facility";
 
 import {
   formatAnalyteLimit,
@@ -428,6 +429,7 @@ function LabDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
 }
 
 function PointDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
+  const { facilityId, picker } = useRecordFacility("testing");
   const { pending, save } = useSave(onClose);
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
@@ -449,6 +451,7 @@ function PointDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
               browserApi().v1.workspaces[":slug"].testing.points.$post({
                 param: { slug },
                 json: {
+                  facilityId: facilityId ?? undefined,
                   code: code.trim(),
                   name: name.trim(),
                   kind,
@@ -461,6 +464,7 @@ function PointDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
         )
       }
     >
+      {picker}
       <div className="grid gap-4 sm:grid-cols-[10rem_1fr]">
         <Field>
           <FieldLabel htmlFor="point-code">Code</FieldLabel>

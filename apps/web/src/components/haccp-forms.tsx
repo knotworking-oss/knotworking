@@ -238,6 +238,7 @@ export function CcpCheckDialog({
   ccp,
   batches,
   batchId: initialBatch,
+  facilityId,
   onClose,
   onRecord,
 }: {
@@ -247,6 +248,11 @@ export function CcpCheckDialog({
   /** Batches in progress that the plan covers. */
   batches: { id: string; batchCode: string }[];
   batchId?: string | null;
+  /**
+   * Where the check is made, for a plan shared by several facilities (the due line's facility).
+   * Left out, the server uses the batch's or the plan's facility, else the caller's own.
+   */
+  facilityId?: string | null;
   onClose: () => void;
   /** Replaces the API call and returns the success message (the /design showcase passes one). */
   onRecord?: (json: CcpLogCreateInput) => Promise<string>;
@@ -278,6 +284,7 @@ export function CcpCheckDialog({
           ccpId: ccp.id,
           ...reading!,
           ...(batchId !== NO_BATCH ? { batchId } : {}),
+          ...(facilityId && batchId === NO_BATCH ? { facilityId } : {}),
           ...(note.trim() ? { note: note.trim() } : {}),
           ...(outOfLimits && actionTaken.trim()
             ? { correctiveAction: { actionTaken: actionTaken.trim() } }
@@ -346,6 +353,8 @@ export interface CheckSheetRow {
   planCode: string;
   ccp: CheckableCcp;
   batch: { id: string; batchCode: string } | null;
+  /** Where the check is due (a shared plan's checks are due at each facility it covers). */
+  facilityId?: string | null;
 }
 
 type SheetEntry = {
@@ -404,7 +413,7 @@ export function CheckSheetDialog({
       const json: CcpLogCreateInput = {
         ccpId: row.ccp.id,
         ...reading,
-        ...(row.batch ? { batchId: row.batch.id } : {}),
+        ...(row.batch ? { batchId: row.batch.id } : row.facilityId ? { facilityId: row.facilityId } : {}),
         ...(outOfLimits && entry.actionTaken.trim()
           ? { correctiveAction: { actionTaken: entry.actionTaken.trim() } }
           : {}),

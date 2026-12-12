@@ -29,6 +29,8 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
+import { facilities } from "./facilities";
+import { foreignKey } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { items } from "./items";
@@ -57,6 +59,9 @@ export const testingSamplingPoints = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
     code: text("code").notNull(),
     name: text("name").notNull(),
     kind: text("kind").$type<SamplingPointKind>().notNull(),
@@ -66,6 +71,12 @@ export const testingSamplingPoints = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "testing_sampling_points_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("testing_sampling_points_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("testing_sampling_points_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
       .where(sql`${t.deletedAt} is null`),
@@ -101,6 +112,9 @@ export const testingSamples = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
     /** `S-2026-0001`, unique in the workspace. */
     reference: text("reference").notNull(),
     subject: text("subject").$type<TestSubject>().notNull(),
@@ -138,6 +152,12 @@ export const testingSamples = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "testing_samples_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("testing_samples_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("testing_samples_reference_key").on(t.workspaceId, sql`lower(${t.reference})`),
     index("testing_samples_sampled_idx").on(t.workspaceId, t.sampledOn),
     index("testing_samples_lot_idx").on(t.lotId),

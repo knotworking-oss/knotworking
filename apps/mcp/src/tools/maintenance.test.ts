@@ -55,4 +55,40 @@ describe("Maintenance tools", () => {
       await session.close();
     }
   });
+
+  it("filters maintenance tasks and work orders by facility code", async () => {
+    const session = await connect({ modules: ["assets", "maintenance"] });
+    try {
+      const { call, fake } = session;
+      const leeds = fake.facilities.add("LEEDS", "Leeds");
+      const york = fake.facilities.add("YORK", "York");
+      const { data: ovenLeeds } = await call("save_asset", {
+        facility: "LEEDS",
+        asset: { kind: "equipment", code: "OVN-L", name: "Leeds Oven" },
+      });
+      const { data: ovenYork } = await call("save_asset", {
+        facility: "YORK",
+        asset: { kind: "equipment", code: "OVN-Y", name: "York Oven" },
+      });
+      expect(ovenLeeds.facilityId).toBe(leeds.id);
+      expect(ovenYork.facilityId).toBe(york.id);
+      await call("save_maintenance_task", {
+        asset: "OVN-L",
+        task: { title: "Leeds service", frequency: { every: 1, unit: "month" } },
+      });
+      await call("save_maintenance_task", {
+        asset: "OVN-Y",
+        task: { title: "York service", frequency: { every: 1, unit: "month" } },
+      });
+      await call("report_breakdown", { asset: "OVN-L", title: "Leeds door latch" });
+      await call("report_breakdown", { asset: "OVN-Y", title: "York fan noise" });
+
+      const leedsTasks = await call("list_maintenance_tasks", { facility: "LEEDS" });
+      expect(leedsTasks.data.tasks.map((t: { title: string }) => t.title)).toEqual(["Leeds service"]);
+      const yorkOrders = await call("list_maintenance_work_orders", { facility: "YORK" });
+      expect(yorkOrders.data.workOrders.map((w: { title: string }) => w.title)).toEqual(["York fan noise"]);
+    } finally {
+      await session.close();
+    }
+  });
 });

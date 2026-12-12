@@ -4,14 +4,17 @@ import {
   assetKindLabels,
   assetKinds,
   assetStatusLabels,
+  defaultFacility,
   type AssetKind,
   type AssetStatus,
+  type FacilityNoun,
 } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Field, FieldLabel } from "@knotworking/ui/components/field";
 import { Input } from "@knotworking/ui/components/input";
 import { Textarea } from "@knotworking/ui/components/textarea";
 import { useState, type ReactNode } from "react";
+import { FacilityPicker, type FacilityOption } from "@/components/facilities";
 import { HaccpDialog, SelectField } from "@/components/haccp-forms";
 import { browserApi, unwrap } from "@/lib/auth-client";
 
@@ -21,6 +24,7 @@ const assetsApi = () => browserApi().v1.workspaces[":slug"].assets;
 /** An asset as the dialog edits it: the register's fields (a row of `GET /assets`). */
 export interface EditableAsset {
   id: string;
+  facilityId?: string | null;
   kind: AssetKind;
   code: string | null;
   name: string;
@@ -57,6 +61,10 @@ export function AssetDialog({
   asset,
   areas,
   members,
+  facilities = [],
+  defaultFacilityId = null,
+  facilityNoun,
+  canMoveArea = false,
   kinds = assetKinds,
   defaultKind,
   title,
@@ -69,9 +77,15 @@ export function AssetDialog({
   slug: string;
   asset?: EditableAsset;
   /** Areas an asset can be in (the register's assets of kind `area`). */
-  areas: readonly { id: string; name: string; code: string | null }[];
+  areas: readonly { id: string; name: string; code: string | null; facilityId?: string | null }[];
   /** Members who can look after it. */
   members: readonly { id: string; name: string }[];
+  /** Active writable facilities (plus the asset's current facility when editing). */
+  facilities?: readonly FacilityOption[];
+  defaultFacilityId?: string | null;
+  facilityNoun?: FacilityNoun | null;
+  /** Whether the viewer can move an existing area across facilities (`manage` + all facilities). */
+  canMoveArea?: boolean;
   kinds?: readonly AssetKind[];
   defaultKind?: AssetKind;
   title?: string;
@@ -82,7 +96,16 @@ export function AssetDialog({
   save?: (fields: Record<string, unknown>) => Promise<{ id: string; kind: AssetKind; name: string }>;
   children?: ReactNode | ((kind: AssetKind) => ReactNode);
 }) {
-  const [kind, setKind] = useState<AssetKind>(asset?.kind ?? defaultKind ?? kinds[0]!);
+  const initialKind = asset?.kind ?? defaultKind ?? kinds[0]!;
+  const fallbackFacility =
+    defaultFacility(
+      facilities.map((f) => ({ id: f.id, status: f.status ?? "active" })),
+      defaultFacilityId,
+    )?.id ?? null;
+  const [kind, setKind] = useState<AssetKind>(initialKind);
+  const [facilityId, setFacilityId] = useState<string | null>(
+    asset !== undefined ? (asset.facilityId ?? null) : initialKind === "area" ? fallbackFacility : null,
+  );
   const [name, setName] = useState(asset?.name ?? "");
   const [code, setCode] = useState(asset?.code ?? "");
   const [areaId, setAreaId] = useState(asset?.parentAreaId ?? NONE);
@@ -99,6 +122,16 @@ export function AssetDialog({
   const kindOptions = asset ? kinds.filter((k) => (k === "area") === (asset.kind === "area")) : kinds;
   const text = (v: string) => v.trim() || null;
 
+  const selectedArea = areaId === NONE ? null : (areas.find((a) => a.id === areaId) ?? null);
+  const effectiveFacilityId = selectedArea?.facilityId ?? facilityId;
+  const facilityLocked =
+    Boolean(selectedArea?.facilityId) || (Boolean(asset) && kind === "area" && !canMoveArea);
+  const matchingAreas = areas.filter(
+    (a) =>
+      a.id !== asset?.id &&
+      (areaId === a.id || !effectiveFacilityId || !a.facilityId || a.facilityId === effectiveFacilityId),
+  );
+
   return (
     <HaccpDialog
       title={title ?? (asset ? `Edit ${asset.name}` : "Add an asset")}
@@ -110,6 +143,9 @@ export function AssetDialog({
       onSubmit={async () => {
         const fields = {
           kind,
+          ...(facilities.length > 0 || asset?.facilityId !== undefined
+            ? { facilityId: effectiveFacilityId }
+            : {}),
           name: name.trim(),
           code: text(code),
           parentAreaId: areaId === NONE ? null : areaId,
@@ -142,10 +178,26 @@ export function AssetDialog({
           id="asset-kind"
           label="Kind"
           value={kind}
-          onChange={(v) => setKind(v as AssetKind)}
+          onChange={(v) => {
+            const next = v as AssetKind;
+            setKind(next);
+            if (next === "area" && !effectiveFacilityId && fallbackFacility) setFacilityId(fallbackFacility);
+          }}
           options={kindOptions.map((k) => [k, assetKindLabels[k]] as const)}
         />
       )}
+      <FacilityPicker
+        id="asset-facility"
+        facilities={facilities}
+        value={effectiveFacilityId}
+        onChange={(next) => {
+          setFacilityId(next);
+          if (selectedArea?.facilityId && selectedArea.facilityId !== next) setAreaId(NONE);
+        }}
+        mode={kind === "area" ? "required" : "optional"}
+        noun={facilityNoun}
+        disabled={facilityLocked}
+      />
       <div className="grid gap-4 sm:grid-cols-[1fr_8rem]">
         <Field>
           <FieldLabel htmlFor="asset-name">Name</FieldLabel>
@@ -167,12 +219,14 @@ export function AssetDialog({
           id="asset-area"
           label={kind === "area" ? "Inside area" : "Area"}
           value={areaId}
-          onChange={setAreaId}
+          onChange={(next) => {
+            setAreaId(next);
+            const picked = next === NONE ? null : areas.find((a) => a.id === next);
+            if (picked?.facilityId) setFacilityId(picked.facilityId);
+          }}
           options={[
             [NONE, "None"],
-            ...areas
-              .filter((a) => a.id !== asset?.id)
-              .map((a) => [a.id, a.code ? `${a.name} (${a.code})` : a.name] as const),
+            ...matchingAreas.map((a) => [a.id, a.code ? `${a.name} (${a.code})` : a.name] as const),
           ]}
         />
         <Field>

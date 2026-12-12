@@ -1,3 +1,4 @@
+import { facilityReadSelection } from "../middleware/facility-recheck";
 import {
   laboratoryInputSchema,
   laboratoryUpdateSchema,
@@ -50,6 +51,7 @@ const view = (c: Context<WorkspaceEnv>) => ({ showSpecification: canRead(c, "spe
  * required `read` for safe methods and `write` for the rest.
  */
 export const testingRoutes = new Hono<WorkspaceEnv>()
+  .use("/testing/*", facilityReadSelection)
   .get("/testing/laboratories", validate("query", testingSetupListQuerySchema), async (c) =>
     c.json(await listLaboratories(c.var.db, c.var.workspace.id, c.req.valid("query").status)),
   )

@@ -310,7 +310,7 @@ The Phase 1 columns are the same tier on the same machine, measured on 2026-12-1
 
 ### Phase 2: inventory and making (XL)
 
-**Done.** All seven increments (PRs #39–#45, migrations `0164`–`0170`) are merged and the end-of-Phase-2 scale benchmark passed within budget (below). Manual browser checks on the demo workspace remain before Phase 3 begins.
+**Done.** All seven increments (PRs #39–#45, migrations `0164`–`0170`) are merged and the end-of-Phase-2 scale benchmark passed within budget (below). Manual browser checks on the demo workspace remain outstanding.
 
 The first increment covers stock locations, ledger access, stock on hand, location-linked retail operations, and the stock movement BI dataset. The second covers Production: lines and batches carry a facility (`0165_production_line_facilities` replaces `facility_production_lines`, which stays mirrored), and line set-up, records, reservations, performance, packing and devices follow them. Writes need write access at the line's or batch's facility, and consuming stock held at another facility needs write access at both. The production batch BI dataset has a facility dimension, and the Facilities production report reads the batch's facility. The third covers Purchasing: orders and supplier invoices carry a facility (`0166_purchasing_facilities`), with lines, receipts, emails and credit notes deriving from them, attachments and approval notifications scoped, accounting preparation and lot costing filtered, settings behind `all_facilities`, and `purchase_orders` and `purchase_invoices` BI datasets gaining a `facility` dimension.
 
@@ -349,6 +349,8 @@ Stock, Waste, Till sales, Despatch, Production, Routings, Demand (label), Purcha
 - **Exit:** a restricted member at outlet A can count, waste, import till sales, receive deliveries and see production at A, sees nothing of B through any surface in the leak suite, and a group buyer sees both.
 
 ### Phase 3: food safety and site operations (L)
+
+**Implemented.** Migrations `0171`–`0173` cover the site registers and food safety records. The two-outlet sign-off scenario passed in [food-safety-facility-access.test.ts](../../apps/server/src/food-safety-facility-access.test.ts) and [facility-leaks.test.ts](../../apps/server/src/facility-leaks.test.ts). Manual demo verification is still pending.
 
 Assets (areas), Maintenance, Checklists, HACCP, Site programmes, Kitchen diary, Menus (label), Testing, Food defence, HSE and HSE incidents.
 

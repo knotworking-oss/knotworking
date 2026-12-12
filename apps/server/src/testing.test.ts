@@ -435,4 +435,82 @@ describe("testing module", () => {
     const theirs = await (await ctx.req(`${WS}/sync?after=0&limit=1000`, { cookie: marcus.cookie })).json();
     expect(theirs.changes.some((c: { entity: string }) => c.entity.startsWith("testing_"))).toBe(false);
   });
+  it("narrows points, sample history and analytes together, including read-only grants", async () => {
+    await grant("testing", "write");
+    const owner = as(ada),
+      reader = as(marcus.cookie);
+    const outlet = async (code: string) =>
+      (await ok(await owner.send("POST", "/facilities", { code, name: code }), 201)).id;
+    const a = await outlet("LABA"),
+      b = await outlet("LABB");
+    const at = async (facilityId: string, code: string) => {
+      const point = await ok(
+        await owner.send("POST", "/testing/points", { facilityId, code, name: code, kind: "water" }),
+        201,
+      );
+      const input = {
+        subject: "point",
+        samplingPointId: point.id,
+        sampledOn: today,
+        analytes: [{ category: "microbiological", name: code, limitText: "Not detected" }],
+      };
+      const sample = await ok(await owner.send("POST", "/testing/samples", input), 201);
+      expect(sample.facilityId).toBe(facilityId);
+      return { sample, point, input };
+    };
+    const first = await at(a, "Water A"),
+      second = await at(b, "Water B");
+    await fails(await owner.send("POST", "/testing/samples", { ...first.input, facilityId: b }), 400);
+    expect((await ok(await owner.get("/testing/analytes?facilityIds=" + a))).analytes).toEqual(["Water A"]);
+    await ok(
+      await owner.send("PUT", `/members/${marcus.userId}/facility-access`, {
+        scope: "selected",
+        facilities: [{ facilityId: a, cap: "read" }],
+      }),
+    );
+    expect((await ok(await reader.get("/testing/samples"))).samples.map((r: { id: string }) => r.id)).toEqual(
+      [first.sample.id],
+    );
+    expect((await ok(await reader.get("/testing/points?facilityIds=" + b))).points).toEqual([]);
+    await fails(await reader.get("/testing/samples/" + second.sample.id), 404);
+    await fails(await reader.send("POST", "/testing/samples", first.input), 403);
+    await fails(await reader.send("POST", "/testing/samples", second.input), 404);
+    await fails(await owner.get("/testing/points?facilityIds=bad"), 400);
+  });
+
+  it("uses the point's business date on both sides of the date line", async () => {
+    const owner = as(ada);
+    const ahead = todayInZone("Pacific/Kiritimati");
+    const behind = todayInZone("Pacific/Honolulu");
+    expect(ahead > behind).toBe(true);
+    for (const [code, timeZone, localDay] of [
+      ["EAST", "Pacific/Kiritimati", ahead],
+      ["WEST", "Pacific/Honolulu", behind],
+    ] as const) {
+      const facility = await ok(await owner.send("POST", "/facilities", { code, name: code, timeZone }), 201);
+      const point = await ok(
+        await owner.send("POST", "/testing/points", {
+          code,
+          name: code,
+          kind: "water",
+          facilityId: facility.id,
+        }),
+        201,
+      );
+      const sample = {
+        subject: "point",
+        samplingPointId: point.id,
+        analytes: [{ category: "microbiological", name: "Water", limitText: "Not detected" }],
+      };
+      const plan = await ok(
+        await owner.send("POST", "/testing/plans", { ...sample, name: code, frequencyDays: 7 }),
+        201,
+      );
+      expect(plan.startedOn).toBe(localDay);
+      await ok(
+        await owner.send("POST", "/testing/samples", { ...sample, sampledOn: ahead }),
+        localDay === ahead ? 201 : 400,
+      );
+    }
+  });
 });

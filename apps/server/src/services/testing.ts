@@ -1,4 +1,9 @@
+import { facilityToday, facilityZones } from "./facility-time";
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { chooseNewFacility } from "./production-facilities";
 import {
+  todayInZone,
   judgeResult,
   sampleOutcome,
   summarizeTrend,
@@ -94,6 +99,7 @@ const labChange = (row: LabRow): ChangeInput => ({
 });
 const pointChange = (row: PointRow): ChangeInput => ({
   entity: "testing_sampling_point",
+  facilityId: row.facilityId,
   entityId: row.id,
   action: "upsert",
   data: strip(row),
@@ -107,6 +113,7 @@ const planChange = (row: PlanRow): ChangeInput => ({
 /** A sample's metadata: never its results or investigation findings. */
 const sampleChange = (row: SampleRow): ChangeInput => ({
   entity: "testing_sample",
+  facilityId: row.facilityId,
   entityId: row.id,
   action: "upsert",
   data: {
@@ -231,6 +238,7 @@ export async function listSamplingPoints(
     .where(
       and(
         eq(testingSamplingPoints.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), testingSamplingPoints.facilityId),
         isNull(testingSamplingPoints.deletedAt),
         statusFilter(testingSamplingPoints.status, status),
       ),
@@ -247,6 +255,7 @@ async function findPoint(db: Executor, workspaceId: string, id: string) {
       and(
         eq(testingSamplingPoints.id, id),
         eq(testingSamplingPoints.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), testingSamplingPoints.facilityId),
         isNull(testingSamplingPoints.deletedAt),
       ),
     );
@@ -277,10 +286,19 @@ export async function createSamplingPoint(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    const facilityId = await chooseNewFacility(
+      tx,
+      workspaceId,
+      actorId,
+      requestFacilityAccess(workspaceId),
+      input.facilityId,
+      "sampling point",
+    );
     await assertPointCodeFree(tx, workspaceId, input.code);
     const [row] = await tx
       .insert(testingSamplingPoints)
       .values({
+        facilityId,
         workspaceId,
         code: input.code,
         name: input.name,
@@ -303,7 +321,11 @@ export async function updateSamplingPoint(
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findPoint(tx, workspaceId, id);
+    assertFacilityAccess(
+      requestFacilityAccess(workspaceId),
+      (await findPoint(tx, workspaceId, id)).facilityId,
+      "write",
+    );
     if (patch.code !== undefined) await assertPointCodeFree(tx, workspaceId, patch.code, id);
     const [row] = await tx
       .update(testingSamplingPoints)
@@ -353,13 +375,20 @@ export async function listPlans(
       itemCode: items.code,
       itemName: items.name,
       pointCode: testingSamplingPoints.code,
+      pointFacility: testingSamplingPoints.facilityId,
       pointName: testingSamplingPoints.name,
       pointZone: testingSamplingPoints.zone,
       labName: testingLaboratories.name,
     })
     .from(testingPlans)
     .leftJoin(items, eq(items.id, testingPlans.itemId))
-    .leftJoin(testingSamplingPoints, eq(testingSamplingPoints.id, testingPlans.samplingPointId))
+    .leftJoin(
+      testingSamplingPoints,
+      and(
+        eq(testingSamplingPoints.id, testingPlans.samplingPointId),
+        facilityPredicate(requestFacilityAccess(workspaceId), testingSamplingPoints.facilityId),
+      ),
+    )
     .leftJoin(testingLaboratories, eq(testingLaboratories.id, testingPlans.laboratoryId))
     .where(
       and(
@@ -373,24 +402,33 @@ export async function listPlans(
     ? await db
         .select({ planId: testingSamples.planId, last: max(testingSamples.sampledOn) })
         .from(testingSamples)
-        .where(and(inArray(testingSamples.planId, ids), ne(testingSamples.status, "cancelled")))
+        .where(
+          and(
+            facilityPredicate(requestFacilityAccess(workspaceId), testingSamples.facilityId),
+            inArray(testingSamples.planId, ids),
+            ne(testingSamples.status, "cancelled"),
+          ),
+        )
         .groupBy(testingSamples.planId)
     : [];
   const lastByPlan = new Map(last.map((l) => [l.planId, l.last]));
+  const days = new Map((await facilityZones(db, workspaceId)).map((f) => [f.id, todayInZone(f.timeZone)]));
   const plans = rows.map((r) => {
     const lastSampledOn = lastByPlan.get(r.plan.id) ?? null;
     const due = testPlanDue({
       lastSampledOn,
       frequencyDays: r.plan.frequencyDays,
       startedOn: r.plan.startedOn,
-      today,
+      today: r.pointFacility ? (days.get(r.pointFacility) ?? today) : today,
     });
     return {
       ...strip(r.plan),
       item: r.plan.itemId ? { id: r.plan.itemId, code: r.itemCode!, name: r.itemName! } : null,
-      samplingPoint: r.plan.samplingPointId
-        ? { id: r.plan.samplingPointId, code: r.pointCode!, name: r.pointName!, zone: r.pointZone }
-        : null,
+      samplingPointId: r.pointCode ? r.plan.samplingPointId : null,
+      samplingPoint:
+        r.pointCode && r.plan.samplingPointId
+          ? { id: r.plan.samplingPointId, code: r.pointCode!, name: r.pointName!, zone: r.pointZone }
+          : null,
       laboratoryName: r.labName,
       lastSampledOn,
       ...due,
@@ -409,7 +447,10 @@ export async function createPlan(
 ) {
   return db.transaction(async (tx) => {
     if (input.itemId) await liveItem(tx, workspaceId, input.itemId);
-    if (input.samplingPointId) await findPoint(tx, workspaceId, input.samplingPointId);
+    if (input.samplingPointId) {
+      const point = await findPoint(tx, workspaceId, input.samplingPointId);
+      today = await facilityToday(tx, workspaceId, point.facilityId);
+    }
     if (input.laboratoryId) await findLab(tx, workspaceId, input.laboratoryId);
     const [row] = await tx
       .insert(testingPlans)
@@ -441,6 +482,7 @@ export async function updatePlan(
 ) {
   return db.transaction(async (tx) => {
     const plan = await findPlan(tx, workspaceId, id);
+    if (plan.samplingPointId) await findPoint(tx, workspaceId, plan.samplingPointId);
     if (patch.laboratoryId) await findLab(tx, workspaceId, patch.laboratoryId);
     if (patch.analytes && patch.analytes.length === 0 && plan.subject === "point") {
       throw badRequest("A sampling point plan needs at least one analyte");
@@ -461,6 +503,7 @@ async function findSample(db: Executor, workspaceId: string, id: string) {
       and(
         eq(testingSamples.id, id),
         eq(testingSamples.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), testingSamples.facilityId),
         isNull(testingSamples.deletedAt),
       ),
     );
@@ -582,6 +625,7 @@ export async function getSample(
 export async function listSamples(db: Database, workspaceId: string, query: TestSampleListQuery) {
   const conditions: (SQL | undefined)[] = [
     eq(testingSamples.workspaceId, workspaceId),
+    facilityPredicate(requestFacilityAccess(workspaceId), testingSamples.facilityId),
     isNull(testingSamples.deletedAt),
     query.status === "all" ? undefined : eq(testingSamples.status, query.status),
     query.outcome ? eq(testingSamples.outcome, query.outcome) : undefined,
@@ -722,6 +766,18 @@ export async function createSample(
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
+    const point = input.subject === "point" ? await findPoint(tx, workspaceId, input.samplingPointId!) : null;
+    if (point && input.facilityId && input.facilityId !== point.facilityId)
+      throw badRequest("Choose the sampling point's facility");
+    const facilityId = await chooseNewFacility(
+      tx,
+      workspaceId,
+      actorId,
+      requestFacilityAccess(workspaceId),
+      point?.facilityId ?? input.facilityId,
+      "sample",
+    );
+    today = await facilityToday(tx, workspaceId, facilityId);
     if (input.sampledOn > today) throw badRequest("The sample date can't be in the future");
     let itemId: string | null = null;
     let lotSupplier: string | null = null;
@@ -740,8 +796,7 @@ export async function createSample(
       itemId = lot.itemId;
       lotSupplier = lot.supplierId;
     } else {
-      const point = await findPoint(tx, workspaceId, input.samplingPointId!);
-      if (point.status === "archived") throw badRequest(`${point.code} is archived`);
+      if (point && point.status === "archived") throw badRequest(`${point.code} is archived`);
     }
     let plan: PlanRow | null = null;
     if (input.planId) {
@@ -817,6 +872,7 @@ export async function createSample(
     const [sample] = await tx
       .insert(testingSamples)
       .values({
+        facilityId,
         ...(input.id ? { id: input.id } : {}),
         workspaceId,
         reference,
@@ -873,8 +929,10 @@ export async function recordResults(
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const sample = await findSample(tx, workspaceId, id);
+    assertFacilityAccess(requestFacilityAccess(workspaceId), sample.facilityId, "write");
     if (sample.status === "cancelled")
       throw new ApiError(409, "sample_cancelled", "This sample was cancelled");
+    today = await facilityToday(tx, workspaceId, sample.facilityId);
     if (input.reportedOn > today) throw badRequest("The report date can't be in the future");
     if (input.reportedOn < sample.sampledOn)
       throw badRequest("The report can't be dated before the sample was taken");
@@ -982,6 +1040,7 @@ export async function cancelSample(
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const sample = await findSample(tx, workspaceId, id);
+    assertFacilityAccess(requestFacilityAccess(workspaceId), sample.facilityId, "write");
     if (sample.status !== "awaiting_results") {
       throw new ApiError(409, "sample_not_open", "Only a sample awaiting results can be cancelled");
     }
@@ -1017,6 +1076,7 @@ export async function closeInvestigation(
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const sample = await findSample(tx, workspaceId, id);
+    assertFacilityAccess(requestFacilityAccess(workspaceId), sample.facilityId, "write");
     if (sample.investigationStatus !== "open") {
       throw new ApiError(409, "no_open_investigation", "This sample has no open investigation");
     }
@@ -1073,6 +1133,7 @@ export async function getTrend(db: Database, workspaceId: string, query: TestTre
     .where(
       and(
         eq(testingResults.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), testingSamples.facilityId),
         isNull(testingSamples.deletedAt),
         ne(testingSamples.status, "cancelled"),
         sql`lower(${testingResults.name}) = lower(${query.analyte})`,
@@ -1099,7 +1160,14 @@ export async function listAnalyteNames(db: Database, workspaceId: string) {
   const rows = await db
     .selectDistinct({ name: sql<string>`min(${testingResults.name})` })
     .from(testingResults)
-    .where(eq(testingResults.workspaceId, workspaceId))
+    .innerJoin(testingSamples, eq(testingSamples.id, testingResults.sampleId))
+    .where(
+      and(
+        eq(testingResults.workspaceId, workspaceId),
+        isNull(testingSamples.deletedAt),
+        facilityPredicate(requestFacilityAccess(workspaceId), testingSamples.facilityId),
+      ),
+    )
     .groupBy(sql`lower(${testingResults.name})`)
     .orderBy(sql`min(${testingResults.name})`);
   return { analytes: rows.map((r) => r.name) };

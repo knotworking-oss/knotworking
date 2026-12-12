@@ -18,6 +18,7 @@ import {
   haccpAssetScheduleSchema,
   haccpBulkSignoffSchema,
   haccpDaySignoffSchema,
+  haccpFacilitySignoffSchema,
   haccpHazardReviewSchema,
   haccpPlanTemplateCreateSchema,
   haccpPlanTemplateListQuerySchema,
@@ -85,6 +86,7 @@ import {
   setPlanStatus,
   signOffDay,
   signOffDays,
+  signOffPlanAtFacility,
   updateAssetSchedule,
   updateCorrectiveAction,
   updateHazardLibraryEntry,
@@ -149,19 +151,24 @@ const readProduction = (c: Context<WorkspaceEnv>) =>
 export const haccpRoutes = new Hono<WorkspaceEnv>()
   // ── Plans ──
   .get("/haccp/plans", validate("query", haccpPlanListQuerySchema), async (c) =>
-    c.json(await listPlans(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listPlans(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/haccp/plans/:id", validate("param", idParam), async (c) =>
-    c.json(view(c, await getPlan(c.var.db, c.var.workspace.id, c.req.valid("param").id))),
+    c.json(view(c, await getPlan(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities))),
   )
   .get("/haccp/plans/:id/versions/:versionId", validate("param", versionParam), async (c) => {
     const { id, versionId } = c.req.valid("param");
-    return c.json(view(c, await getPlanVersion(c.var.db, c.var.workspace.id, id, versionId)));
+    return c.json(
+      view(c, await getPlanVersion(c.var.db, c.var.workspace.id, id, versionId, c.var.facilities)),
+    );
   })
   .post("/haccp/plans", validate("json", haccpPlanCreateSchema), async (c) => {
     assertScopeModules(c, c.req.valid("json").draft?.scope);
     return c.json(
-      view(c, await createPlan(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"))),
+      view(
+        c,
+        await createPlan(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+      ),
       201,
     );
   })
@@ -175,6 +182,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
     ),
@@ -196,6 +204,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       ),
@@ -219,13 +228,20 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       );
     },
   )
   .delete("/haccp/plans/:id/draft", validate("param", idParam), async (c) => {
-    await discardPlanDraft(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await discardPlanDraft(
+      c.var.db,
+      c.var.workspace.id,
+      c.var.user.id,
+      c.req.valid("param").id,
+      c.var.facilities,
+    );
     return c.body(null, 204);
   })
   // Approval is a document-control sign-off: a person with `manage`, never an API token.
@@ -245,6 +261,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       ),
@@ -266,12 +283,36 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       ),
   )
+  // Validation, verification or review of a plan at one covered facility: a sign-off.
+  .post(
+    "/haccp/plans/:id/facility-signoffs",
+    forbidTokens,
+    requireModuleLevel("haccp", "manage"),
+    validate("param", idParam),
+    validate("json", haccpFacilitySignoffSchema),
+    async (c) =>
+      c.json(
+        view(
+          c,
+          await signOffPlanAtFacility(
+            c.var.db,
+            c.var.workspace.id,
+            c.var.user.id,
+            c.req.valid("param").id,
+            c.req.valid("json"),
+            c.var.facilities,
+          ),
+        ),
+        201,
+      ),
+  )
   .delete("/haccp/plans/:id", validate("param", idParam), async (c) => {
-    await deletePlan(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id);
+    await deletePlan(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id, c.var.facilities);
     return c.body(null, 204);
   })
 
@@ -314,7 +355,16 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
     c.json(await getPlanTemplate(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
   )
   .post("/haccp/templates", validate("json", haccpPlanTemplateCreateSchema), async (c) =>
-    c.json(await createPlanTemplate(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await createPlanTemplate(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   .put(
     "/haccp/templates/:id",
@@ -344,6 +394,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
         c,
         await getDue(c.var.db, c.var.workspace.id, c.req.valid("query"), new Date(), {
           batches: readProduction(c),
+          access: c.var.facilities,
         }),
       ),
     ),
@@ -353,15 +404,18 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
     "/haccp/batches/:batchId",
     requireModuleLevel("production", "read"),
     validate("param", batchParam),
-    async (c) => c.json(await getBatchRecord(c.var.db, c.var.workspace.id, c.req.valid("param").batchId)),
+    async (c) =>
+      c.json(
+        await getBatchRecord(c.var.db, c.var.workspace.id, c.req.valid("param").batchId, c.var.facilities),
+      ),
   )
 
   // ── CCP monitoring logs (append-only) ──
   .get("/haccp/logs", validate("query", ccpLogListQuerySchema), async (c) =>
-    c.json(view(c, await listLogs(c.var.db, c.var.workspace.id, c.req.valid("query")))),
+    c.json(view(c, await listLogs(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities))),
   )
   .get("/haccp/logs/:id", validate("param", idParam), async (c) =>
-    c.json(view(c, await getLog(c.var.db, c.var.workspace.id, c.req.valid("param").id))),
+    c.json(view(c, await getLog(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities))),
   )
   .post("/haccp/logs", validate("json", ccpLogCreateSchema), async (c) => {
     assertRecordLinks(c, c.req.valid("json"));
@@ -370,6 +424,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
         c,
         await recordLog(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
           source: sourceOf(c),
+          access: c.var.facilities,
         }),
       ),
       201,
@@ -382,7 +437,18 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("haccp", "manage"),
     validate("json", ccpLogBulkReviewSchema),
     async (c) =>
-      c.json(view(c, await reviewLogs(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")))),
+      c.json(
+        view(
+          c,
+          await reviewLogs(
+            c.var.db,
+            c.var.workspace.id,
+            c.var.user.id,
+            c.req.valid("json"),
+            c.var.facilities,
+          ),
+        ),
+      ),
   )
   .post(
     "/haccp/logs/:id/review",
@@ -400,6 +466,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       ),
@@ -422,6 +489,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.req.valid("json"),
             {
               canManage: hasModuleLevel(c.var.workspace.modules.haccp, "manage"),
+              access: c.var.facilities,
             },
           ),
         ),
@@ -431,13 +499,25 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
 
   // ── Deviations and corrective actions ──
   .get("/haccp/deviations", validate("query", deviationListQuerySchema), async (c) =>
-    c.json(view(c, await listDeviations(c.var.db, c.var.workspace.id, c.req.valid("query")))),
+    c.json(
+      view(c, await listDeviations(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
+    ),
   )
   .get("/haccp/corrective-actions", validate("query", correctiveActionListQuerySchema), async (c) =>
-    c.json(view(c, await listCorrectiveActions(c.var.db, c.var.workspace.id, c.req.valid("query")))),
+    c.json(
+      view(
+        c,
+        await listCorrectiveActions(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities),
+      ),
+    ),
   )
   .get("/haccp/corrective-actions/:id", validate("param", idParam), async (c) =>
-    c.json(view(c, await getCorrectiveAction(c.var.db, c.var.workspace.id, c.req.valid("param").id))),
+    c.json(
+      view(
+        c,
+        await getCorrectiveAction(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+      ),
+    ),
   )
   .post("/haccp/corrective-actions", validate("json", correctiveActionCreateSchema), async (c) => {
     assertRecordLinks(c, c.req.valid("json"));
@@ -446,6 +526,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
         c,
         await createCorrectiveAction(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
           source: sourceOf(c),
+          access: c.var.facilities,
         }),
       ),
       201,
@@ -466,6 +547,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       );
@@ -488,6 +570,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
             c.var.user.id,
             c.req.valid("param").id,
             c.req.valid("json"),
+            c.var.facilities,
           ),
         ),
       ),
@@ -495,7 +578,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
 
   // ── Areas and equipment: assets of the register (Assets module) with their schedules ──
   .get("/haccp/assets", validate("query", haccpAssetListQuerySchema), async (c) =>
-    c.json(await listAssets(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listAssets(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .patch(
     "/haccp/assets/:id",
@@ -509,16 +592,26 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
 
   // ── Cleaning and calibration records (append-only; a person's attestations) ──
   .get("/haccp/cleaning", validate("query", haccpRecordListQuerySchema), async (c) =>
-    c.json(await listCleaning(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listCleaning(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post("/haccp/cleaning", forbidTokens, validate("json", cleaningRecordCreateSchema), async (c) =>
-    c.json(await recordCleaning(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await recordCleaning(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   .post(
     "/haccp/cleaning/:id/verify",
@@ -533,6 +626,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -549,6 +643,7 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
         201,
       ),
@@ -566,21 +661,30 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
-          { canManage: hasModuleLevel(c.var.workspace.modules.haccp, "manage") },
+          { canManage: hasModuleLevel(c.var.workspace.modules.haccp, "manage"), access: c.var.facilities },
         ),
         201,
       ),
   )
   .get("/haccp/calibration", validate("query", haccpRecordListQuerySchema), async (c) =>
-    c.json(await listCalibration(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listCalibration(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post("/haccp/calibration", forbidTokens, validate("json", calibrationRecordCreateSchema), async (c) =>
-    c.json(await recordCalibration(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await recordCalibration(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
 
   // ── The supervisor's sign-off of a day (a sign-off: `manage`, a signed-in person) ──
   .get("/haccp/signoffs", validate("query", haccpSignoffListQuerySchema), async (c) =>
-    c.json(await listSignoffs(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await listSignoffs(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post(
     "/haccp/signoffs",
@@ -588,7 +692,10 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("haccp", "manage"),
     validate("json", haccpDaySignoffSchema),
     async (c) =>
-      c.json(await signOffDay(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+      c.json(
+        await signOffDay(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+        201,
+      ),
   )
   // One sign-off over several plans or the whole site, all or nothing.
   .post(
@@ -597,5 +704,8 @@ export const haccpRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("haccp", "manage"),
     validate("json", haccpBulkSignoffSchema),
     async (c) =>
-      c.json(await signOffDays(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+      c.json(
+        await signOffDays(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), c.var.facilities),
+        201,
+      ),
   );

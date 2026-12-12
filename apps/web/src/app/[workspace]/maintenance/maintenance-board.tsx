@@ -18,6 +18,7 @@ import { assetKinds } from "@knotworking/core";
 import Link from "next/link";
 import { useState } from "react";
 import { AssetDialog } from "@/components/asset-dialog";
+import { FacilityChip } from "@/components/facilities";
 import { DueStateBadge } from "@/components/haccp-badges";
 import {
   FrequencyField,
@@ -44,6 +45,7 @@ import type {
 } from "@/lib/api";
 import { unwrap } from "@/lib/auth-client";
 import { formatLongDate } from "@/lib/format";
+import { useCanActAt, useFacilitySelection, useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 type Dialog =
@@ -82,9 +84,21 @@ export function MaintenanceBoard({
   members: { id: string; name: string }[];
 }) {
   const dateTime = useDateTime();
-  const { can } = useWorkspace();
+  const { can, canInFacility, facilities, defaultFacilityId, facilityNoun } = useWorkspace();
+  const canActAt = useCanActAt();
+  const writableAssetFacilities = useWritableFacilities("assets", "write");
+  const { selection } = useFacilitySelection();
+  const preferredFacilityId =
+    Array.isArray(selection) && selection.length === 1 ? selection[0]! : defaultFacilityId;
   const canWrite = can("maintenance", "write");
-  const canManage = can("maintenance", "manage");
+  const canWriteAt = (facilityId: string | null | undefined) =>
+    facilityId ? canActAt("maintenance", "write", facilityId) : can("maintenance", "write");
+  const canEditAt = (facilityId: string | null | undefined) =>
+    facilityId ? canInFacility("maintenance", "write", facilityId) : can("maintenance", "write");
+  const canManageAt = (facilityId: string | null | undefined) =>
+    facilityId ? canInFacility("maintenance", "manage", facilityId) : can("maintenance", "manage");
+  const multiFacility = facilities.length > 1;
+  const writableAssets = assets.filter((a) => a.status === "active" && canWriteAt(a.facilityId));
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const activeTasks = tasks.filter((t) => t.status === "active");
 
@@ -99,7 +113,7 @@ export function MaintenanceBoard({
                 <Plus data-icon="inline-start" /> Add asset
               </Button>
             )}
-            <Button onClick={() => setDialog({ kind: "task" })} disabled={assets.length === 0}>
+            <Button onClick={() => setDialog({ kind: "task" })} disabled={writableAssets.length === 0}>
               <Plus data-icon="inline-start" /> Add task
             </Button>
           </div>
@@ -129,7 +143,12 @@ export function MaintenanceBoard({
                 {activeTasks.map((t) => (
                   <TableRow key={t.id}>
                     <TableCell className="pl-4">
-                      <div className="font-medium">{t.asset?.name}</div>
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                        <span>{t.asset?.name}</span>
+                        {multiFacility && (
+                          <FacilityChip facilityId={t.facilityId} facilities={facilities} showGroup />
+                        )}
+                      </div>
                       {t.asset?.area && (
                         <div className="text-xs text-muted-foreground">{t.asset.area.name}</div>
                       )}
@@ -153,7 +172,7 @@ export function MaintenanceBoard({
                       </span>
                     </TableCell>
                     <TableCell className="pr-4 text-right">
-                      {canWrite && (
+                      {canWriteAt(t.facilityId) && (
                         <Button
                           size="sm"
                           variant="outline"
@@ -171,7 +190,7 @@ export function MaintenanceBoard({
         </CardContent>
       </Card>
 
-      <WorkOrdersCard slug={slug} orders={workOrders} assets={assets.filter((a) => a.status === "active")} />
+      <WorkOrdersCard slug={slug} orders={workOrders} assets={writableAssets} />
 
       <Card className="py-0">
         <CardHeader className="pt-4">
@@ -192,13 +211,18 @@ export function MaintenanceBoard({
                 .map((a) => (
                   <TableRow key={a.id}>
                     <TableCell className="pl-4 font-medium">
-                      {can("assets") ? (
-                        <Link className="hover:underline" href={`/${slug}/assets/${a.id}`}>
-                          {a.name}
-                        </Link>
-                      ) : (
-                        a.name
-                      )}
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        {can("assets") ? (
+                          <Link className="hover:underline" href={`/${slug}/assets/${a.id}`}>
+                            {a.name}
+                          </Link>
+                        ) : (
+                          a.name
+                        )}
+                        {multiFacility && (
+                          <FacilityChip facilityId={a.facilityId} facilities={facilities} showGroup />
+                        )}
+                      </span>
                     </TableCell>
                     <TableCell>{a.area?.name ?? "—"}</TableCell>
                     {calibration && (
@@ -216,7 +240,7 @@ export function MaintenanceBoard({
                         ) : (
                           "—"
                         )}
-                        {canWrite && (
+                        {canEditAt(a.facilityId) && (
                           <Button
                             size="sm"
                             variant="ghost"
@@ -258,8 +282,13 @@ export function MaintenanceBoard({
                   <TableRow key={r.id} className="align-top">
                     <TableCell className="pl-4 whitespace-nowrap">{dateTime(r.completedAt)}</TableCell>
                     <TableCell className="whitespace-normal">
-                      <div className="font-medium">
-                        {r.asset?.name}: {r.task?.title}
+                      <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                        <span>
+                          {r.asset?.name}: {r.task?.title}
+                        </span>
+                        {multiFacility && (
+                          <FacilityChip facilityId={r.facilityId} facilities={facilities} showGroup />
+                        )}
                       </div>
                       {r.workDone && <div className="text-sm text-muted-foreground">{r.workDone}</div>}
                     </TableCell>
@@ -272,7 +301,7 @@ export function MaintenanceBoard({
                           : `Awaiting clearance${r.area ? ` (${r.area.name})` : ""}`}
                     </TableCell>
                     <TableCell className="pr-4 text-right">
-                      {canWrite && !r.correctedByRecordId && (
+                      {canEditAt(r.facilityId) && !r.correctedByRecordId && (
                         <Button
                           size="sm"
                           variant="ghost"
@@ -281,7 +310,7 @@ export function MaintenanceBoard({
                           Correct
                         </Button>
                       )}
-                      {r.awaitingClearance && canManage && (
+                      {r.awaitingClearance && canManageAt(r.facilityId) && (
                         <Button size="sm" onClick={() => setDialog({ kind: "clear", record: r })}>
                           <BadgeCheck data-icon="inline-start" /> Clear area
                         </Button>
@@ -300,6 +329,9 @@ export function MaintenanceBoard({
           slug={slug}
           areas={areas}
           members={members}
+          facilities={writableAssetFacilities}
+          defaultFacilityId={preferredFacilityId}
+          facilityNoun={facilityNoun}
           kinds={assetKinds.filter((k) => k !== "area")}
           defaultKind="equipment"
           title="Add asset"
@@ -319,11 +351,7 @@ export function MaintenanceBoard({
         <CorrectMaintenanceDialog slug={slug} record={dialog.record} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "task" && (
-        <TaskDialog
-          slug={slug}
-          assets={assets.filter((a) => a.status === "active")}
-          onClose={() => setDialog(null)}
-        />
+        <TaskDialog slug={slug} assets={writableAssets} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === "record" && (
         <RecordDialog slug={slug} task={dialog.task} onClose={() => setDialog(null)} />
@@ -372,7 +400,11 @@ function LinkInstrumentDialog({
         options={[
           [NONE, "Not a calibrated instrument"],
           ...instruments
-            .filter((i) => !i.linkedAssetId || i.linkedAssetId === asset.id)
+            .filter(
+              (i) =>
+                (!i.linkedAssetId || i.linkedAssetId === asset.id) &&
+                (!i.facilityId || i.facilityId === asset.facilityId),
+            )
             .map((i) => [i.id, i.name] as const),
         ]}
       />

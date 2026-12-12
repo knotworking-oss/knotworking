@@ -22,6 +22,7 @@ import {
 } from "@knotworking/ui/components/table";
 import { ClipboardCheck, Plus, ShieldCheck, TriangleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { DueStateBadge } from "@/components/haccp-badges";
 import { OutcomeBadge, SignOffBadge } from "@/components/site-badges";
 import {
@@ -41,9 +42,11 @@ import {
 import { CorrectCheckDialog } from "@/components/site-correct-dialogs";
 import type { ChecklistCheck, ChecklistTemplate, SiteArea } from "@/lib/api";
 import { unwrap } from "@/lib/auth-client";
+import { useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 type BatchOption = { id: string; label: string };
+const GROUP = "group";
 type Dialog =
   | { kind: "template"; template?: ChecklistTemplate }
   | { kind: "check"; template: ChecklistTemplate }
@@ -73,7 +76,8 @@ export function ChecksBoard({
   batches: BatchOption[];
 }) {
   const dateTime = useDateTime();
-  const { can } = useWorkspace();
+  const { can, facilities } = useWorkspace();
+  const showFacility = facilities.length > 1;
   const canWrite = can("checklists", "write") && (general || can("site", "write"));
   const canManage = !general && canWrite && can("site", "manage");
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -118,10 +122,28 @@ export function ChecksBoard({
                       )}
                     </TableCell>
                     {!general && <TableCell>{checklistKindLabels[t.kind]}</TableCell>}
-                    <TableCell>{t.line ?? t.area?.name ?? "—"}</TableCell>
+                    <TableCell>
+                      <span className="flex flex-wrap items-center gap-1">
+                        {showFacility && (
+                          <FacilityChip facilityId={t.facilityId} facilities={facilities} showGroup />
+                        )}
+                        {t.line ?? t.area?.name ?? (showFacility ? "" : "—")}
+                      </span>
+                    </TableCell>
                     <TableCell>{t.items.length}</TableCell>
                     <TableCell>
-                      {t.due ? (
+                      {t.due && showFacility && t.facilities.length > 1 ? (
+                        // A group checklist is due at each facility, each in its own time zone.
+                        <span className="flex flex-col gap-1">
+                          {t.facilities.map((f) => (
+                            <span key={f.facilityId} className="flex flex-wrap items-center gap-2">
+                              <FacilityChip facilityId={f.facilityId} facilities={facilities} />
+                              {f.due ? <DueStateBadge state={f.due.state} /> : null}
+                            </span>
+                          ))}
+                          <span className="text-xs text-muted-foreground">{t.frequencyText}</span>
+                        </span>
+                      ) : t.due ? (
                         <span className="flex flex-wrap items-center gap-2">
                           <DueStateBadge state={t.due.state} />
                           <span className="text-xs text-muted-foreground">{t.frequencyText}</span>
@@ -313,6 +335,14 @@ function TemplateDialog({
   template?: ChecklistTemplate | undefined;
   onClose: () => void;
 }) {
+  const { facilities, facilityAccess } = useWorkspace();
+  const writable = useWritableFacilities("checklists");
+  const multi = facilities.length > 1;
+  // A group checklist (done at every facility) needs access to every facility.
+  const [facility, setFacility] = useState<string>(
+    template ? (template.facilityId ?? GROUP) : facilityAccess.all ? GROUP : (writable[0]?.id ?? GROUP),
+  );
+  const facilityBody = multi ? { facilityId: facility === GROUP ? null : facility } : {};
   const [name, setName] = useState(template?.name ?? "");
   const [kind, setKind] = useState<ChecklistKind>("prestart");
   const [area, setArea] = useState(NONE);
@@ -342,6 +372,7 @@ function TemplateDialog({
           const json = {
             name: name.trim(),
             line: text(line) ?? null,
+            ...facilityBody,
             frequency: scheduled ? frequencyBody(frequency) : null,
             items: prompts.map((prompt) => {
               const previous = previousItems.get(prompt.toLowerCase());
@@ -364,7 +395,7 @@ function TemplateDialog({
             json: {
               name: name.trim(),
               kind,
-              ...(area !== NONE ? { areaId: area } : {}),
+              ...(area !== NONE ? { areaId: area } : facilityBody),
               ...(text(line) ? { line: text(line)! } : {}),
               ...(scheduled ? { frequency: frequencyBody(frequency), duringProduction: during } : {}),
               items: prompts.map((prompt) => ({ prompt })),
@@ -392,6 +423,19 @@ function TemplateDialog({
             options={[[NONE, "No area"], ...areas.map((a) => [a.id, a.name] as const)]}
           />
         </>
+      )}
+      {multi && (general || area === NONE) && (
+        <SelectField
+          id="ct-facility"
+          label="Facility"
+          value={facility}
+          onChange={setFacility}
+          options={[
+            ...(facilityAccess.all ? [[GROUP, "Every facility (a group checklist)"] as const] : []),
+            ...writable.map((f) => [f.id, `${f.code} · ${f.name}`] as const),
+          ]}
+          description="A group checklist is due at each facility, in its own time zone."
+        />
       )}
       <TextField id="ct-line" label={general ? "Location" : "Line"} value={line} onChange={setLine} />
       {template && (
@@ -437,6 +481,13 @@ function CheckDialog({
   batches: BatchOption[];
   onClose: () => void;
 }) {
+  const { defaultFacilityId } = useWorkspace();
+  const writable = useWritableFacilities("checklists");
+  // A group checklist's check is done at one facility: the member's own unless they choose.
+  const [facility, setFacility] = useState(
+    writable.find((f) => f.id === defaultFacilityId)?.id ?? writable[0]?.id ?? NONE,
+  );
+  const chooseFacility = !template.facilityId && writable.length > 1;
   const [results, setResults] = useState<Record<string, { result: CheckItemResult; note: string }>>({});
   const [note, setNote] = useState("");
   const [previous, setPrevious] = useState(NONE);
@@ -486,6 +537,7 @@ function CheckDialog({
             note: text(of(i.id).note),
           })),
           note: text(note),
+          ...(chooseFacility && facility !== NONE ? { facilityId: facility } : {}),
         };
         if (general) {
           const recorded = await unwrap(checklistApi().checks.$post({ param: { slug }, json }));
@@ -504,6 +556,15 @@ function CheckDialog({
         return "Check recorded and awaiting sign-off";
       }}
     >
+      {chooseFacility && (
+        <SelectField
+          id="ck-facility"
+          label="Facility"
+          value={facility}
+          onChange={setFacility}
+          options={writable.map((f) => [f.id, `${f.code} · ${f.name}`] as const)}
+        />
+      )}
       {changeover && (
         <div className="grid gap-4 sm:grid-cols-2">
           <SelectField

@@ -49,12 +49,7 @@ import {
 } from "@knotworking/core";
 import { Hono, type Context } from "hono";
 import { createMiddleware } from "hono/factory";
-import {
-  checkFacilityOf,
-  facilityRecheckScope,
-  recheckInTransaction,
-  type FacilityLookup,
-} from "../middleware/facility-recheck";
+import { checkFacilityOf, recheckInTransaction, type FacilityLookup } from "../middleware/facility-recheck";
 import { z } from "zod";
 import type { WorkspaceEnv } from "../env";
 import { forbidTokens } from "../middleware/auth";
@@ -224,7 +219,6 @@ const lineAt = (c: Context<WorkspaceEnv>, id: string, level: "read" | "write") =
  * There is no route that updates or deletes a record: batch records are append-only.
  */
 export const productionRoutes = new Hono<WorkspaceEnv>()
-  .use("/production/*", facilityRecheckScope)
   // ── Reading ──
   .get("/production/batches", validate("query", productionBatchListQuerySchema), async (c) =>
     c.json(
@@ -979,7 +973,7 @@ export const productionRoutes = new Hono<WorkspaceEnv>()
       // Completing is never blocked by a deviation, but whoever can read haccp is told about open ones
       // (module-filtered: others get `null`).
       const haccpWarning = hasModuleLevel(c.var.workspace.modules.haccp, "read")
-        ? await getBatchDeviationWarning(c.var.db, c.var.workspace.id, id)
+        ? await getBatchDeviationWarning(c.var.db, c.var.workspace.id, id, c.var.facilities)
         : null;
       return c.json({ ...batch, haccpWarning });
     },

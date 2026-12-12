@@ -7,6 +7,7 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import { CREATE, READ, dateParam, limitParam, offsetParam, pickReference, type ToolContext } from "./shared";
 
 export function registerMaintenanceTools({ define, slugOf, workspaceParam }: ToolContext) {
@@ -27,17 +28,28 @@ export function registerMaintenanceTools({ define, slugOf, workspaceParam }: Too
       resource: { name: "maintenance_tasks", op: "list" },
       title: "List recurring maintenance tasks",
       description:
-        "Maintenance schedules, due dates and their last completion. Filter by asset ID or task status.",
+        "Maintenance schedules, due dates and their last completion. Filter by facility, asset ID or task status.",
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         asset_id: z.uuid().optional(),
         status: z.enum(["active", "archived", "all"]).optional(),
       },
     },
-    async ({ workspace, asset_id, status }, api) => {
+    async ({ workspace, facility, asset_id, status }, api) => {
       const slug = await slugOf(api, workspace);
-      return api.call(ws(api).tasks.$get({ param: { slug }, query: { assetId: asset_id, status } }));
+      const resolved = await resolveFacility(api, slug, facility, "filter");
+      return api.call(
+        ws(api).tasks.$get({
+          param: { slug },
+          query: {
+            ...(resolved ? { facilityIds: resolved.id } : {}),
+            assetId: asset_id,
+            status,
+          },
+        }),
+      );
     },
   );
 
@@ -75,10 +87,11 @@ export function registerMaintenanceTools({ define, slugOf, workspaceParam }: Too
       resource: { name: "maintenance_records", op: "list" },
       title: "List completed maintenance",
       description:
-        "Completed work, corrections, clearance and next due dates. Filter by asset or task ID, dates, or pending clearance.",
+        "Completed work, corrections, clearance and next due dates. Filter by facility, asset or task ID, dates, or pending clearance.",
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         asset_id: z.uuid().optional(),
         task_id: z.uuid().optional(),
         from: dateParam.optional(),
@@ -88,12 +101,14 @@ export function registerMaintenanceTools({ define, slugOf, workspaceParam }: Too
         offset: offsetParam,
       },
     },
-    async ({ workspace, asset_id, task_id, from, to, awaiting_clearance, limit, offset }, api) => {
+    async ({ workspace, facility, asset_id, task_id, from, to, awaiting_clearance, limit, offset }, api) => {
       const slug = await slugOf(api, workspace);
+      const resolved = await resolveFacility(api, slug, facility, "filter");
       const page = await api.call(
         ws(api).records.$get({
           param: { slug },
           query: {
+            ...(resolved ? { facilityIds: resolved.id } : {}),
             assetId: asset_id,
             taskId: task_id,
             from,
@@ -136,6 +151,7 @@ export function registerMaintenanceTools({ define, slugOf, workspaceParam }: Too
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility: facilityParam,
         asset_id: z.uuid().optional(),
         status: z.enum(["open", ...workOrderStatuses, "all"]).optional(),
         priority: z.enum(workOrderPriorities).optional(),
@@ -144,12 +160,14 @@ export function registerMaintenanceTools({ define, slugOf, workspaceParam }: Too
         offset: offsetParam,
       },
     },
-    async ({ workspace, asset_id, status, priority, kind, limit, offset }, api) => {
+    async ({ workspace, facility, asset_id, status, priority, kind, limit, offset }, api) => {
       const slug = await slugOf(api, workspace);
+      const resolved = await resolveFacility(api, slug, facility, "filter");
       const page = await api.call(
         ws(api)["work-orders"].$get({
           param: { slug },
           query: {
+            ...(resolved ? { facilityIds: resolved.id } : {}),
             assetId: asset_id,
             status,
             priority,

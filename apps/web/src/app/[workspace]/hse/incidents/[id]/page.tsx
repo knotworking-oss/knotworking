@@ -1,6 +1,13 @@
 import Link from "next/link";
+import { FacilityChip } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
-import { getHseIncident, getHseIncidentHistory, getWorkspaceToday, getWorkspaceTimeZone } from "@/lib/api";
+import {
+  getFacilities,
+  getHseIncident,
+  getHseIncidentHistory,
+  getWorkspaceToday,
+  getWorkspaceTimeZone,
+} from "@/lib/api";
 import { printDateTime } from "@/lib/print";
 import { hseIncidentKindLabels } from "@knotworking/core";
 import { IncidentEditor, IncidentClose } from "../../incident-editor";
@@ -14,11 +21,12 @@ export default async function Page({
 }) {
   const [{ workspace: slug, id }, q] = await Promise.all([params, searchParams]);
   const offset = /^\d{1,8}$/.test(q.offset ?? "") ? Number(q.offset) : 0;
-  const [r, history, today, zone] = await Promise.all([
+  const [r, history, today, zone, register] = await Promise.all([
     getHseIncident(slug, id),
     getHseIncidentHistory(slug, id, String(offset)),
     getWorkspaceToday(slug),
     getWorkspaceTimeZone(slug),
+    getFacilities(slug),
   ]);
   const fields = [
     ["Incident summary", r.body.summary],
@@ -43,9 +51,14 @@ export default async function Page({
       </PageHeader>
       <article className="workspace-content flex-1 space-y-6 overflow-y-auto py-6">
         <div>
-          <h1 className="text-xl font-medium">
-            {r.reference} · {r.status}
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-medium">
+              {r.reference} · {r.status}
+            </h1>
+            {register.facilities.length > 1 && (
+              <FacilityChip facilityId={r.facilityId} facilities={register.facilities} showGroup />
+            )}
+          </div>
           <p className="text-sm text-muted-foreground">
             {hseIncidentKindLabels[r.body.kind]} · {r.body.occurredOn} · revision {r.revision}
           </p>

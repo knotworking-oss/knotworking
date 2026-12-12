@@ -37,6 +37,16 @@ const everything = accessFor(Object.fromEntries(moduleIds.map((id) => [id, "mana
 const appDir = resolve(process.cwd(), "src/app/[workspace]");
 
 describe("navAreas", () => {
+  it("shows payroll only to Attendance managers with all facilities", () => {
+    const paths = (access: NavAccess) =>
+      visibleSections(getArea("attendance")!, access).flatMap((s) => s.items.map((i) => i.path));
+    expect(paths({ ...everything, allFacilities: false })).not.toContain("attendance/payroll");
+    expect(paths({ ...accessFor({ attendance: "write" }), allFacilities: true })).not.toContain(
+      "attendance/payroll",
+    );
+    expect(paths({ ...everything, allFacilities: true })).toContain("attendance/payroll");
+  });
+
   it("has unique ids, and every module area is a real module", () => {
     const ids = navAreas.map((a) => a.id);
     expect(new Set(ids).size).toBe(ids.length);

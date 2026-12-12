@@ -1,3 +1,6 @@
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { atHome } from "./staff-facilities";
 import {
   datesBetween,
   onWeekday,
@@ -21,7 +24,7 @@ import {
 import { and, asc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
 import type { z } from "zod";
 import { ApiError, notFound } from "../errors";
-import { executeLedgerCommand } from "./ledger-command";
+import { workforceCommand } from "./workforce-command";
 import { competenceLookup } from "./ports/training";
 import { agencyEngagementsFor, agencyOn, isUnavailable, unavailableRanges } from "./workforce-rota";
 
@@ -63,6 +66,7 @@ async function validateRequirement(
     .from(shifts)
     .where(and(eq(shifts.workspaceId, ws), eq(shifts.id, input.shiftId)));
   if (!shift) throw notFound("Shift");
+  assertFacilityAccess(requestFacilityAccess(ws), shift.facilityId, "write", "Shift");
   if (active && !shift.active) throw conflict("That shift is inactive");
   if (input.appliesWhen === "production_planned" && !shift.lineId)
     throw conflict("Link the shift to a production line to apply this only when production is planned");
@@ -99,11 +103,18 @@ const values = (input: RequirementInput) => ({
 /** Course codes and titles are Training data: readers without Training access get `courses: null`. */
 export async function listRequirements(db: Database, ws: string, options: { canReadTraining: boolean }) {
   const rows = await db
-    .select({ requirement: requirements, shiftName: shifts.name, jobRoleName: jobRoles.name })
+    .select({
+      requirement: requirements,
+      facilityId: shifts.facilityId,
+      shiftName: shifts.name,
+      jobRoleName: jobRoles.name,
+    })
     .from(requirements)
     .innerJoin(shifts, and(eq(shifts.id, requirements.shiftId), eq(shifts.workspaceId, ws)))
     .leftJoin(jobRoles, and(eq(jobRoles.id, requirements.jobRoleId), eq(jobRoles.workspaceId, ws)))
-    .where(eq(requirements.workspaceId, ws))
+    .where(
+      and(eq(requirements.workspaceId, ws), facilityPredicate(requestFacilityAccess(ws), shifts.facilityId)),
+    )
     .orderBy(asc(shifts.startTime), asc(shifts.name), asc(requirements.name))
     .limit(501);
   const courseIds = options.canReadTraining ? [...new Set(rows.flatMap((r) => r.requirement.courseIds))] : [];
@@ -123,6 +134,7 @@ export async function listRequirements(db: Database, ws: string, options: { canR
     requirements: rows.slice(0, 500).map((r) => ({
       ...r.requirement,
       shiftName: r.shiftName,
+      facilityId: r.facilityId,
       jobRoleName: r.jobRoleName,
       courses: options.canReadTraining
         ? r.requirement.courseIds.map((id) => {
@@ -138,7 +150,7 @@ export async function listRequirements(db: Database, ws: string, options: { canR
 }
 
 export async function createRequirement(db: Database, ws: string, actorId: string, input: RequirementInput) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.staffing.create", input, input, async (tx) => {
+  return workforceCommand(db, ws, actorId, "workforce.staffing.create", input, input, async (tx) => {
     await validateRequirement(tx, ws, input);
     const [row] = await tx
       .insert(requirements)
@@ -155,7 +167,7 @@ export async function updateRequirement(
   id: string,
   input: z.infer<typeof staffingRequirementUpdateSchema>,
 ) {
-  return executeLedgerCommand(
+  return workforceCommand(
     db,
     ws,
     actorId,
@@ -168,6 +180,12 @@ export async function updateRequirement(
         .from(requirements)
         .where(and(eq(requirements.workspaceId, ws), eq(requirements.id, id)));
       if (!row) throw notFound("Staffing requirement");
+      const [prior] = await tx
+        .select({ facilityId: shifts.facilityId })
+        .from(shifts)
+        .where(and(eq(shifts.workspaceId, ws), eq(shifts.id, row.shiftId)));
+      if (!prior) throw notFound("Shift");
+      assertFacilityAccess(requestFacilityAccess(ws), prior.facilityId, "write", "Staffing requirement");
       if (row.revision !== input.expectedRevision)
         throw conflict("This staffing requirement changed. Reload and review the latest version.");
       await validateRequirement(tx, ws, input, row.courseIds);
@@ -211,7 +229,10 @@ export async function staffingCheck(
   query: { from: string; to: string },
   options: StaffingOptions,
 ) {
-  const shiftRows = await db.select().from(shifts).where(eq(shifts.workspaceId, ws));
+  const shiftRows = await db
+    .select()
+    .from(shifts)
+    .where(and(eq(shifts.workspaceId, ws), facilityPredicate(requestFacilityAccess(ws), shifts.facilityId)));
   const shiftById = new Map(shiftRows.map((s) => [s.id, s]));
   const reqRows = await db
     .select()
@@ -219,6 +240,7 @@ export async function staffingCheck(
     .where(
       and(
         eq(requirements.workspaceId, ws),
+        inArray(requirements.shiftId, [...shiftById.keys()]),
         eq(requirements.active, true),
         lte(requirements.validFrom, query.to),
         or(isNull(requirements.validTo), gte(requirements.validTo, query.from)),
@@ -232,6 +254,7 @@ export async function staffingCheck(
       workDate: entries.workDate,
       staffId: entries.staffId,
       jobRoleId: entries.jobRoleId,
+      home: staff.homeFacilityId,
       staffNumber: staff.staffNumber,
       firstName: staff.firstName,
       lastName: staff.lastName,
@@ -241,6 +264,7 @@ export async function staffingCheck(
     .where(
       and(
         eq(entries.workspaceId, ws),
+        inArray(entries.shiftId, [...shiftById.keys()]),
         eq(entries.state, "active"),
         gte(entries.workDate, query.from),
         lte(entries.workDate, query.to),
@@ -350,10 +374,18 @@ export async function staffingCheck(
         : null;
       const people = rostered.map((e) => ({
         entryId: e.id,
-        staff: { id: e.staffId, staffNumber: e.staffNumber, firstName: e.firstName, lastName: e.lastName },
+        staff: {
+          id: e.staffId,
+          staffNumber: atHome(requestFacilityAccess(ws), e.home) ? e.staffNumber : "",
+          firstName: e.firstName,
+          lastName: e.lastName,
+        },
         jobRole: e.jobRoleId ? { id: e.jobRoleId, name: roleName.get(e.jobRoleId) ?? "" } : null,
-        agency: agencyOn(agencyMap, e.staffId, date),
-        unavailable: unavailable ? isUnavailable(unavailable, e.staffId, date) : null,
+        agency: !atHome(requestFacilityAccess(ws), e.home) ? null : agencyOn(agencyMap, e.staffId, date),
+        unavailable:
+          atHome(requestFacilityAccess(ws), e.home) && unavailable
+            ? isUnavailable(unavailable, e.staffId, date)
+            : null,
       }));
       const results = [];
       for (const r of reqs) {
@@ -404,7 +436,8 @@ export async function staffingCheck(
         }[] = [];
         for (const p of people) {
           const reasons: (typeof excluded)[number]["reasons"] = [];
-          if (p.unavailable) reasons.push({ reason: "unavailable" });
+          if (unavailable && isUnavailable(unavailable, p.staff.id, date))
+            reasons.push({ reason: "unavailable" });
           if (r.jobRoleId && !held.has(`${p.staff.id}:${r.jobRoleId}`))
             reasons.push({ reason: "role_not_held" });
           const gaps = r.courseIds.flatMap((courseId) => {
@@ -412,7 +445,11 @@ export async function staffingCheck(
             return gap ? [{ reason: gap.reason, courseId, expiresOn: gap.expiresOn }] : [];
           });
           if (gaps.length)
-            reasons.push(...(options.canReadTraining ? gaps : [{ reason: "competence_not_met" as const }]));
+            reasons.push(
+              ...(options.canReadTraining && p.staff.staffNumber
+                ? gaps
+                : [{ reason: "competence_not_met" as const }]),
+            );
           if (reasons.length) excluded.push({ staffId: p.staff.id, reasons });
           else counted.push(p.staff.id);
         }
@@ -430,6 +467,7 @@ export async function staffingCheck(
         date,
         shift: {
           id: shift.id,
+          facilityId: shift.facilityId,
           name: shift.name,
           startTime: shift.startTime,
           endTime: shift.endTime,

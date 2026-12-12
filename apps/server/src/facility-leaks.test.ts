@@ -3,13 +3,14 @@ import {
   todayInZone,
   addDays,
   newId,
+  textToDoc,
   facilityScopedEntities,
   facilityScopeOf,
   isScopedClass,
   platformFacilityScope,
   type SyncEntityType,
 } from "@knotworking/core";
-import { notifications } from "@knotworking/db";
+import { notifications, staffJobRoles, sopTargets } from "@knotworking/db";
 import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type Res, type TestCtx } from "./test-utils";
@@ -1019,6 +1020,47 @@ const equipmentAt = (h: Harness, f: string) =>
     async () =>
       (await postAt(h)("/assets", { name: "Mixer", kind: "equipment", parentAreaId: await areaAt(h, f) })).id,
   );
+async function sopAt(h: Harness, facilityId: string) {
+  const sop = await postAt(h)("/sops", {
+    code: "SITE-" + facilityId.slice(-10),
+    title: "Induction",
+    content: textToDoc("Procedure"),
+  });
+  const res = await h.req("owner", "PUT", "/sops/" + sop.id + "/targets", { facilityIds: [facilityId] });
+  expect(res.status).toBe(200);
+  const [target] = await h.ctx.handle.db
+    .select({ id: sopTargets.id })
+    .from(sopTargets)
+    .where(eq(sopTargets.sopId, sop.id));
+  return { sop_target: target!.id };
+}
+async function peopleAt(h: Harness, facilityId: string) {
+  const create = postAt(h);
+  const role = await create("/people/job-roles", { name: "Operator " + facilityId.slice(-10) });
+  const person = await create("/people/staff", {
+    firstName: "Site",
+    lastName: "Operator",
+    homeFacilityId: facilityId,
+    jobRoleIds: [role.id],
+  });
+  const [link] = await h.ctx.handle.db
+    .select({ id: staffJobRoles.id })
+    .from(staffJobRoles)
+    .where(eq(staffJobRoles.staffId, person.id));
+  const course = await create("/training/courses", {
+    code: "SITE-" + facilityId.slice(-10),
+    title: "Local induction",
+    kind: "induction",
+  });
+  const result = await create("/training/records", {
+    staffIds: [person.id],
+    courseId: course.id,
+    completedOn: "2026-01-01",
+    trainerName: "Supervisor",
+  });
+  return { staff: person.id, staff_job_role: link!.id, training_record: result.records[0].id };
+}
+
 async function assetsAt(h: Harness, f: string) {
   return { asset: await areaAt(h, f) };
 }
@@ -1375,6 +1417,22 @@ Object.assign(FIXTURES, {
   haccp_asset: operation("haccp_asset", safetyAt, "/haccp/assets"),
   haccp_cleaning_record: operation("haccp_cleaning_record", safetyAt, "/haccp/cleaning"),
   haccp_calibration_record: operation("haccp_calibration_record", safetyAt, "/haccp/calibration"),
+  sop_target: operation(
+    "sop_target",
+    sopAt,
+    "n/a: target ids only occur in sync, the editor lists facility ids",
+  ),
+  staff: operation("staff", peopleAt, "/people/staff", true, (id) => ({
+    method: "PATCH",
+    path: "/people/staff/" + id,
+    json: { firstName: "Updated" },
+  })),
+  staff_job_role: operation(
+    "staff_job_role",
+    peopleAt,
+    "n/a: staff responses list job role ids, not join ids",
+  ),
+  training_record: operation("training_record", peopleAt, "/training/records"),
   hse_record: operation("hse_record", hseAt, "/hse/registers", true),
   hse_entry: operation("hse_entry", hseAt, "n/a: read through the parent detail"),
   hse_permit: operation("hse_permit", hseAt, "/hse/permits", true),
@@ -1463,6 +1521,7 @@ describe("facility leak suite", () => {
         "site",
         "people",
         "training",
+        "sops",
         "hse",
       ])
         await okJson(h.req("owner", "PUT", `/members/${id}/module-access/${module}`, { level: "manage" }));

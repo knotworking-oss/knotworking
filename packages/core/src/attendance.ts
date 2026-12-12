@@ -404,6 +404,7 @@ const optionalText = (max: number) =>
 
 /** A manager adding a missed clock event (always with a reason). */
 export const attendanceEventCreateSchema = z.object({
+  facilityId: z.uuid().optional(),
   staffId: z.uuid(),
   kind: z.enum(clockKinds),
   at: z.iso.datetime({ offset: true }),
@@ -423,6 +424,7 @@ const period = z
 
 export const attendanceShiftsQuerySchema = z
   .object({
+    facilityId: z.uuid().optional(),
     from: isoDate,
     to: isoDate,
     staffId: z.uuid().optional(),
@@ -460,13 +462,17 @@ export const rollCallStatuses = ["unaccounted", "safe", "missing"] as const;
 export type RollCallStatus = (typeof rollCallStatuses)[number];
 
 export const rollCallCreateSchema = z.object({
+  facilityId: z.uuid().optional(),
   kind: z.enum(rollCallKinds),
   notes: optionalText(2000).optional(),
 });
 export const rollCallMarkSchema = z.object({ status: z.enum(rollCallStatuses) });
 export const rollCallEndSchema = z.object({ notes: optionalText(2000).optional() });
 
-export const attendanceDeviceCreateSchema = z.object({ name: z.string().trim().min(1).max(100) });
+export const attendanceDeviceCreateSchema = z.object({
+  facilityId: z.uuid().optional(),
+  name: z.string().trim().min(1).max(100),
+});
 
 // ─── Kiosk ───────────────────────────────────────────────────────────────────
 

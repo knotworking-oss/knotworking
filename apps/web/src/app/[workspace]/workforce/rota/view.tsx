@@ -1,4 +1,8 @@
 "use client";
+import { useFacilitySelection } from "@/lib/facilities";
+import { useWorkspace } from "@/lib/workspace-store";
+import { useRecordFacility } from "@/components/record-facility";
+import { FacilityChip } from "@/components/facilities";
 import {
   addDays,
   isoWeekday,
@@ -25,8 +29,8 @@ type Rota = Awaited<ReturnType<typeof fetchRota>>;
 type Shift = Rota["shifts"][number];
 type Person = { id: string; staffNumber: string; firstName: string; lastName: string };
 type Option = { id: string; name: string };
-const fetchRota = (slug: string, from: string, to: string) =>
-  unwrap(wf().rota.$get({ param: { slug }, query: { from, to } }));
+const fetchRota = (slug: string, from: string, to: string, facilityIds?: string) =>
+  unwrap(wf().rota.$get({ param: { slug }, query: { from, to, ...(facilityIds ? { facilityIds } : {}) } }));
 const name = (p: { firstName: string; lastName: string }) => `${p.firstName} ${p.lastName}`;
 const mondayOf = (date: string) => addDays(date, -isoWeekday(date));
 const shortDate = (date: string) =>
@@ -74,7 +78,16 @@ export function RotaView({
   canReadProduction: boolean;
 }) {
   const [week, setWeek] = useState(mondayOf(today));
+  const { selection } = useFacilitySelection();
+  const facilityIds = selection === "all" ? undefined : selection.join(",");
+  const { facilities, canInFacility } = useWorkspace();
   const [rota, setRota] = useState<Rota | null>(null);
+  const labelledShifts = (rota?.shifts ?? []).map((s) => ({
+    ...s,
+    name:
+      facilities.length > 1 ? s.name + " · " + facilities.find((f) => f.id === s.facilityId)?.name : s.name,
+  }));
+  const writableShifts = labelledShifts.filter((s) => canInFacility("workforce", "write", s.facilityId));
   const [people, setPeople] = useState<Person[]>([]);
   const [roles, setRoles] = useState<Option[]>([]);
   const { pending, error, run } = useRunner();
@@ -86,10 +99,10 @@ export function RotaView({
     () =>
       run(async () => {
         const request = ++latest.current;
-        const next = await fetchRota(slug, week, addDays(week, 6));
+        const next = await fetchRota(slug, week, addDays(week, 6), facilityIds);
         if (request === latest.current) setRota(next);
       }),
-    [run, slug, week],
+    [run, slug, week, facilityIds],
   );
   useEffect(() => {
     void reload();
@@ -102,13 +115,15 @@ export function RotaView({
           unwrap(ws().people.staff.$get({ param: { slug }, query: { limit: "500" } })),
           unwrap(ws().people["job-roles"].$get({ param: { slug }, query: {} })),
         ]);
-        setPeople(staff.staff);
+        setPeople(
+          staff.staff.filter((p) => !p.visiting && canInFacility("workforce", "write", p.homeFacilityId)),
+        );
         setRoles(jobRoles.jobRoles.filter((r) => r.status === "active"));
       } catch {
         // People access is a dependency of Workforce; without it the forms stay empty.
       }
     })();
-  }, [slug, canWrite]);
+  }, [slug, canWrite, canInFacility]);
 
   async function cancel(entry: { id: string; revision: number }) {
     const reason = window.prompt("Why is this shift being removed from the rota?");
@@ -173,6 +188,9 @@ export function RotaView({
                   <tr key={s.id} className="border-t align-top">
                     <td className="p-2">
                       <span className="font-medium">{s.name}</span>
+                      {facilities.length > 1 && (
+                        <FacilityChip facilities={facilities} facilityId={s.facilityId} />
+                      )}
                       <span className="block text-xs text-muted-foreground">
                         {s.startTime}–{s.endTime}
                         {s.lineName ? ` · ${s.lineName}` : ""}
@@ -187,7 +205,7 @@ export function RotaView({
                               <div key={e.id} className="rounded-md border px-2 py-1">
                                 <div className="flex items-start justify-between gap-1">
                                   <span>{name(e.staff)}</span>
-                                  {canWrite && (
+                                  {canWrite && canInFacility("workforce", "write", s.facilityId) && (
                                     <button
                                       type="button"
                                       className="text-xs text-muted-foreground hover:text-destructive"
@@ -223,20 +241,27 @@ export function RotaView({
         <div className="grid gap-6 lg:grid-cols-2">
           <AddEntry
             slug={slug}
-            shifts={rota.shifts.filter((s) => s.active)}
+            shifts={writableShifts.filter((s) => s.active)}
             people={people}
             roles={roles}
             defaultDate={week > today ? week : today}
             onSaved={reload}
           />
-          <Generate slug={slug} from={week} people={people} shifts={rota.shifts} onSaved={reload} />
+          <Generate
+            key={facilityIds}
+            slug={slug}
+            from={week}
+            people={people}
+            shifts={labelledShifts}
+            onSaved={reload}
+          />
         </div>
       )}
       {rota && (
         <Patterns
           slug={slug}
           canWrite={canWrite}
-          shifts={rota.shifts}
+          shifts={writableShifts}
           people={people}
           roles={roles}
           today={today}
@@ -417,6 +442,7 @@ function Generate({
   shifts: Shift[];
   onSaved: () => Promise<void>;
 }) {
+  const { selection } = useFacilitySelection();
   const [start, setStart] = useState(from);
   const [end, setEnd] = useState(addDays(from, 13));
   const [result, setResult] = useState<{
@@ -434,7 +460,15 @@ function Generate({
     await run(async () => {
       setResult(
         await unwrap(
-          wf().rota.generate.$post({ param: { slug }, json: { commandId: newId(), from: start, to: end } }),
+          wf().rota.generate.$post({
+            param: { slug },
+            json: {
+              commandId: newId(),
+              from: start,
+              to: end,
+              ...(selection === "all" ? {} : { facilityIds: [...selection] }),
+            },
+          }),
         ),
       );
       await onSaved();
@@ -444,8 +478,8 @@ function Generate({
     <Card className="gap-4 p-5">
       <h2 className="font-medium">Generate from working patterns</h2>
       <p className="text-sm text-muted-foreground">
-        Adds an entry for every day a working pattern covers. Nothing already on the rota is changed, and each
-        day that can&apos;t be added is listed with the reason.
+        Adds entries for working patterns at the selected facilities where you can schedule staff. Nothing
+        already on the rota is changed, and each day that can&apos;t be added is listed with the reason.
       </p>
       <form onSubmit={submit} className="grid gap-3 sm:grid-cols-2">
         <Field>
@@ -509,6 +543,8 @@ function Patterns({
   roles: Option[];
   today: string;
 }) {
+  const { selection } = useFacilitySelection();
+  const facilityIds = selection === "all" ? undefined : selection.join(",");
   const [list, setList] = useState<Awaited<ReturnType<typeof load>>["patterns"]>([]);
   const [staffId, setStaffId] = useState("");
   const [shiftId, setShiftId] = useState("");
@@ -517,7 +553,10 @@ function Patterns({
   const [validFrom, setValidFrom] = useState(today);
   const [validTo, setValidTo] = useState("");
   const { pending, error, run } = useRunner();
-  const load = useCallback(() => unwrap(wf().patterns.$get({ param: { slug }, query: {} })), [slug]);
+  const load = useCallback(
+    () => unwrap(wf().patterns.$get({ param: { slug }, query: { ...(facilityIds ? { facilityIds } : {}) } })),
+    [slug, facilityIds],
+  );
   useEffect(() => {
     void load().then(
       (r) => setList(r.patterns),
@@ -587,16 +626,18 @@ function Patterns({
                       <span className="block text-xs text-muted-foreground">{p.jobRoleName}</span>
                     )}
                   </td>
-                  <td className="p-2">{p.shiftName}</td>
+                  <td className="p-2">{shifts.find((s) => s.id === p.shiftId)?.name ?? p.shiftName}</td>
                   <td className="p-2">{weekdayLabel(p.weekdays)}</td>
                   <td className="p-2">{shortDate(p.validFrom)}</td>
                   <td className="p-2">{p.validTo ? shortDate(p.validTo) : "Ongoing"}</td>
                   <td className="p-2 text-right">
-                    {canWrite && (!p.validTo || p.validTo >= today) && (
-                      <Button size="sm" variant="outline" disabled={pending} onClick={() => void end(p)}>
-                        End
-                      </Button>
-                    )}
+                    {canWrite &&
+                      shifts.some((s) => s.id === p.shiftId) &&
+                      (!p.validTo || p.validTo >= today) && (
+                        <Button size="sm" variant="outline" disabled={pending} onClick={() => void end(p)}>
+                          End
+                        </Button>
+                      )}
                   </td>
                 </tr>
               ))}
@@ -701,6 +742,8 @@ function Shifts({
   onSaved: () => Promise<void>;
 }) {
   const [editing, setEditing] = useState<Shift | null>(null);
+  const { facilities, canInFacility } = useWorkspace();
+  const { facilityId, picker } = useRecordFacility("workforce");
   const [form, setForm] = useState({
     name: "",
     startTime: "06:00",
@@ -708,12 +751,17 @@ function Shifts({
     lineId: "",
     active: true,
   });
-  const [lines, setLines] = useState<Option[]>([]);
+  const [lines, setLines] = useState<(Option & { facilityId: string | null })[]>([]);
+  const selectedLine =
+    editing || lines.some((l) => l.id === form.lineId && l.facilityId === facilityId) ? form.lineId : "";
   const { pending, error, run } = useRunner();
   useEffect(() => {
     if (!canManage || !canReadProduction) return;
     void unwrap(ws().production.lines.$get({ param: { slug } })).then(
-      (r) => setLines(r.lines.filter((l) => l.active).map((l) => ({ id: l.id, name: l.name }))),
+      (r) =>
+        setLines(
+          r.lines.filter((l) => l.active).map((l) => ({ id: l.id, name: l.name, facilityId: l.facilityId })),
+        ),
       () => {},
     );
   }, [slug, canManage, canReadProduction]);
@@ -738,7 +786,7 @@ function Shifts({
         name: form.name,
         startTime: form.startTime,
         endTime: form.endTime,
-        lineId: form.lineId || null,
+        lineId: selectedLine || null,
       };
       if (editing)
         await unwrap(
@@ -747,7 +795,13 @@ function Shifts({
             json: { commandId: newId(), expectedRevision: editing.revision, ...body, active: form.active },
           }),
         );
-      else await unwrap(wf().shifts.$post({ param: { slug }, json: { commandId: newId(), ...body } }));
+      else
+        await unwrap(
+          wf().shifts.$post({
+            param: { slug },
+            json: { commandId: newId(), ...(facilityId ? { facilityId } : {}), ...body },
+          }),
+        );
       edit(null);
       await onSaved();
     });
@@ -760,11 +814,12 @@ function Shifts({
         {shifts.map((s) => (
           <li key={s.id} className="flex items-center justify-between gap-2 border-t py-2">
             <span>
+              {facilities.length > 1 && <FacilityChip facilities={facilities} facilityId={s.facilityId} />}{" "}
               {s.name} · {s.startTime}–{s.endTime}
               {s.lineName ? ` · ${s.lineName}` : ""}{" "}
               {!s.active && <Badge variant="secondary">Inactive</Badge>}
             </span>
-            {canManage && (
+            {canManage && canInFacility("workforce", "manage", s.facilityId) && (
               <Button size="sm" variant="outline" disabled={pending} onClick={() => edit(s)}>
                 Edit
               </Button>
@@ -777,6 +832,7 @@ function Shifts({
           <h3 className="text-sm font-medium sm:col-span-4">
             {editing ? `Edit ${editing.name}` : "Add a shift"}
           </h3>
+          {!editing && picker}
           <Field>
             <FieldLabel htmlFor="shift-name">Name</FieldLabel>
             <Input
@@ -813,15 +869,17 @@ function Shifts({
             <select
               id="shift-line"
               className={selectClass}
-              value={form.lineId}
+              value={selectedLine}
               onChange={(e) => setForm({ ...form, lineId: e.target.value })}
             >
               <option value="">None</option>
-              {lines.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
-                </option>
-              ))}
+              {lines
+                .filter((l) => l.facilityId === (editing?.facilityId ?? facilityId))
+                .map((l) => (
+                  <option key={l.id} value={l.id}>
+                    {l.name}
+                  </option>
+                ))}
             </select>
           </Field>
           {editing && (

@@ -847,7 +847,8 @@ function TargetsPanel({
   jobRoles: JobRole[];
 }) {
   const router = useRouter();
-  const { idx } = useWorkspace();
+  const { idx, facilities, canInFacility } = useWorkspace();
+  const [siteIds, setSiteIds] = useState(new Set(targets?.facilityIds ?? []));
   const [roleIds, setRoleIds] = useState(new Set(targets?.jobRoleIds ?? []));
   const [userIds, setUserIds] = useState(new Set(targets?.userIds ?? []));
   const [pending, setPending] = useState(false);
@@ -864,7 +865,7 @@ function TargetsPanel({
       await unwrap(
         sopsApi()[":id"].targets.$put({
           param: { slug, id: sop.id },
-          json: { jobRoleIds: [...roleIds], userIds: [...userIds] },
+          json: { facilityIds: [...siteIds], jobRoleIds: [...roleIds], userIds: [...userIds] },
         }),
       );
       toast.success("Saved who must read this SOP");
@@ -880,8 +881,8 @@ function TargetsPanel({
       <div>
         <h3 className="font-medium">Who must read this</h3>
         <p className="text-muted-foreground">
-          Choose job roles and/or named members. With nothing chosen, everyone with access to SOPs must
-          acknowledge each new version.{" "}
+          Choose home facilities, job roles or named members. With nothing chosen, everyone with access to
+          SOPs must acknowledge each new version.{" "}
           {targets?.targeted
             ? `${targets.readers.length} people are expected to.`
             : "Today that is everyone with access."}{" "}
@@ -891,6 +892,23 @@ function TargetsPanel({
         </p>
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
+        {facilities.length > 0 && (
+          <fieldset className="flex flex-col gap-1.5">
+            <legend className="mb-1 font-medium">Home facilities</legend>
+            {facilities
+              .filter((f) => f.status === "active" || siteIds.has(f.id))
+              .map((f) => (
+                <label key={f.id} className="flex items-center gap-2">
+                  <Checkbox
+                    checked={siteIds.has(f.id)}
+                    disabled={!canInFacility("sops", "write", f.id)}
+                    onCheckedChange={() => toggle(siteIds, setSiteIds, f.id)}
+                  />
+                  {f.name}
+                </label>
+              ))}
+          </fieldset>
+        )}
         <fieldset className="flex flex-col gap-1.5">
           <legend className="mb-1 font-medium">Job roles</legend>
           {jobRoles.length === 0 && (

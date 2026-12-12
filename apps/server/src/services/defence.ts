@@ -886,6 +886,7 @@ export async function defenceOverview(
       .where(
         and(
           eq(attendanceVisits.workspaceId, workspaceId),
+          facilityPredicate(requestFacilityAccess(workspaceId), attendanceVisits.facilityId),
           isNull(attendanceVisits.signedOutAt),
           isNull(attendanceVisits.deletedAt),
         ),

@@ -132,10 +132,14 @@ export const trainingRoutes = new Hono<WorkspaceEnv>()
 
   // ── Standing ──
   .get("/training/matrix", validate("query", trainingMatrixQuerySchema), async (c) =>
-    c.json(await trainingMatrix(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await trainingMatrix(c.var.db, c.var.workspace.id, c.req.valid("query"), undefined, c.var.facilities),
+    ),
   )
   .get("/training/due", validate("query", trainingDueQuerySchema), async (c) =>
-    c.json(await trainingDue(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await trainingDue(c.var.db, c.var.workspace.id, c.req.valid("query"), undefined, c.var.facilities),
+    ),
   )
   .get("/training/staff/:staffId", validate("param", staffParam), async (c) =>
     c.json(await staffTraining(c.var.db, c.var.workspace.id, c.req.valid("param").staffId)),

@@ -38,6 +38,7 @@ import {
   tasks,
   testingSamples,
   trainingRecords,
+  staff,
   type Executor,
 } from "@knotworking/db";
 import { and, eq, isNull } from "drizzle-orm";
@@ -97,6 +98,7 @@ export async function assertAttachmentFacility(
   if (!resolved) throw notFound("Attachment");
   if (resolved.facilityId === null) {
     const groupWritable =
+      parent.entityType === "training_record" ||
       parent.entityType === "hse_record" ||
       parent.entityType === "hse_entry" ||
       parent.entityType === "hse_permit";
@@ -196,7 +198,18 @@ const targets: Record<
     },
   },
   // Append-only: a competency sign-off or a void is a one-way decision.
-  training_record: { table: trainingRecords, locked: (r) => r.signedOffAt != null || r.voidedAt != null },
+  training_record: {
+    table: trainingRecords,
+    facility: async (db, ws, id) => {
+      const [row] = await db
+        .select({ facilityId: staff.homeFacilityId })
+        .from(trainingRecords)
+        .innerJoin(staff, eq(staff.id, trainingRecords.staffId))
+        .where(and(eq(trainingRecords.workspaceId, ws), eq(trainingRecords.id, id)));
+      return row ?? null;
+    },
+    locked: (r) => r.signedOffAt != null || r.voidedAt != null,
+  },
   supplier: { table: suppliers, locked: (r) => r.approvalStatus === "approved" },
   item: { table: items, locked: () => false },
   // A reviewed questionnaire's evidence is final.

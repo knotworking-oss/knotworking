@@ -200,7 +200,12 @@ export const kioskRoutes = new Hono<KioskEnv>()
   })
   .post("/identify", validate("json", kioskIdentifySchema), async (c) => {
     const check = await identify(c, credentialOf(c.req.valid("json")));
-    const { expected, last } = await kioskExpected(c.var.db, c.var.device.workspaceId, check.staff.id);
+    const { expected, last } = await kioskExpected(
+      c.var.db,
+      c.var.device.workspaceId,
+      check.staff.id,
+      c.var.device.facilityId,
+    );
     // First name only: the kiosk is a shared screen.
     return c.json({
       firstName: check.staff.firstName,
@@ -274,7 +279,7 @@ export const kioskRoutes = new Hono<KioskEnv>()
     const done = await signInVisitor(
       c.var.db,
       c.var.device.workspaceId,
-      { deviceId: c.var.device.id },
+      { deviceId: c.var.device.id, facilityId: c.var.device.facilityId },
       c.req.valid("json"),
     );
     return c.json(done, 201);
@@ -284,7 +289,7 @@ export const kioskRoutes = new Hono<KioskEnv>()
       await signOutVisitorByName(
         c.var.db,
         c.var.device.workspaceId,
-        { deviceId: c.var.device.id },
+        { deviceId: c.var.device.id, facilityId: c.var.device.facilityId },
         c.req.valid("json"),
       ),
     ),

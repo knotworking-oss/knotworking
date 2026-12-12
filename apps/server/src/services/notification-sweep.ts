@@ -379,11 +379,12 @@ async function sweepTraining(ctx: Ctx) {
   const readers = new Set(audience(ctx.access, "training", "read"));
   const due = await trainingDue(ctx.db, ctx.workspaceId, { withinDays: TRAINING_NOTIFY_DAYS }, ctx.today);
   if (due.items.length === 0) return;
+  const atFacility = recipientsAtFacility(ctx);
   const links = await ctx.db
-    .select({ id: staff.id, userId: staff.userId })
+    .select({ id: staff.id, userId: staff.userId, home: staff.homeFacilityId })
     .from(staff)
-    .where(and(eq(staff.workspaceId, ctx.workspaceId), isNull(staff.deletedAt), isNotNull(staff.userId)));
-  const loginOf = new Map(links.map((l) => [l.id, l.userId!]));
+    .where(and(eq(staff.workspaceId, ctx.workspaceId), isNull(staff.deletedAt)));
+  const people = new Map(links.map((l) => [l.id, l]));
   const horizon = addDaysToIsoDate(ctx.today, TRAINING_NOTIFY_DAYS);
   for (const item of due.items) {
     let dueState: NotificationDueState;
@@ -393,9 +394,12 @@ async function sweepTraining(ctx: Ctx) {
       dueState = item.overdue ? "overdue" : "missing";
     else continue; // outdated SOP versions and sign-offs have their own pages
     if (tooOld(ctx, item)) continue;
-    const login = loginOf.get(item.staff.id);
+    const person = people.get(item.staff.id);
+    if (!person) continue;
+    const login = person.userId;
     const recipients = [...managers, ...(login && readers.has(login) ? [login] : [])];
-    push(ctx, recipients, {
+    push(ctx, await atFacility(recipients, person.home), {
+      facilityId: person.home,
       type: "training_due",
       module: "training",
       data: {
@@ -966,6 +970,7 @@ async function sweepSops(ctx: Ctx, active: readonly ModuleId[]) {
  * later missed shift is a new one.
  */
 async function sweepAttendance(ctx: Ctx) {
+  const atFacility = recipientsAtFacility(ctx);
   const fixers = audience(ctx.access, "attendance", "write");
   const readers = new Set(audience(ctx.access, "attendance", "read"));
   for (const missed of await missedClockOuts(ctx.db, ctx.workspaceId, NOTIFY_LOOKBACK_DAYS, ctx.now)) {
@@ -983,12 +988,16 @@ async function sweepAttendance(ctx: Ctx) {
     const dedupeKey = `clock_out:${missed.inEventId}`;
     push(
       ctx,
-      fixers.filter((id) => id !== own),
-      { type: "missed_clock_out", module: "attendance", data, dedupeKey },
+      await atFacility(
+        fixers.filter((id) => id !== own),
+        missed.facilityId,
+      ),
+      { type: "missed_clock_out", facilityId: missed.facilityId, module: "attendance", data, dedupeKey },
     );
     if (own) {
-      push(ctx, [own], {
+      push(ctx, await atFacility([own], missed.facilityId), {
         type: "missed_clock_out",
+        facilityId: missed.facilityId,
         module: "attendance",
         data: { ...data, ownRecord: true },
         dedupeKey,

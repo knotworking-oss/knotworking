@@ -1,3 +1,7 @@
+import { type FacilityAccess, facilityCap } from "@knotworking/core";
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { assertFacilityAccess } from "../middleware/facilities";
+import { staffHome } from "./staff-facilities";
 import {
   addDaysIso,
   addMonthsIso,
@@ -99,7 +103,14 @@ async function courseExtras(db: Executor, rows: CourseRow[], options: CourseRead
   const counts = await db
     .select({ courseId: trainingRecords.courseId, n: count() })
     .from(trainingRecords)
-    .where(and(inArray(trainingRecords.courseId, ids), isNull(trainingRecords.voidedAt)))
+    .innerJoin(staff, eq(staff.id, trainingRecords.staffId))
+    .where(
+      and(
+        staffHome(requestFacilityAccess(rows[0]!.workspaceId)),
+        inArray(trainingRecords.courseId, ids),
+        isNull(trainingRecords.voidedAt),
+      ),
+    )
     .groupBy(trainingRecords.courseId);
   for (const c of counts) recordCounts.set(c.courseId, c.n);
   const sopIds = [...new Set(rows.flatMap((r) => (r.sopId ? [r.sopId] : [])))];
@@ -452,7 +463,10 @@ const pendingSignOff = and(
 );
 
 export async function listRecords(db: Database, workspaceId: string, query: TrainingRecordListQuery) {
-  const where: (SQL | undefined)[] = [eq(trainingRecords.workspaceId, workspaceId)];
+  const where: (SQL | undefined)[] = [
+    eq(trainingRecords.workspaceId, workspaceId),
+    staffHome(requestFacilityAccess(workspaceId)),
+  ];
   if (query.staffId) where.push(eq(trainingRecords.staffId, query.staffId));
   if (query.courseId) where.push(eq(trainingRecords.courseId, query.courseId));
   if (query.includeVoided !== "true") where.push(isNull(trainingRecords.voidedAt));
@@ -462,6 +476,7 @@ export async function listRecords(db: Database, workspaceId: string, query: Trai
     db
       .select({ n: count() })
       .from(trainingRecords)
+      .innerJoin(staff, eq(staff.id, trainingRecords.staffId))
       .innerJoin(trainingCourses, eq(trainingCourses.id, trainingRecords.courseId))
       .where(and(...where)),
   ]);
@@ -483,15 +498,24 @@ export async function createRecords(
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
   if (input.completedOn > today) throw badRequest("Training can't be recorded for a future date");
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     const course = await findCourse(tx, workspaceId, input.courseId);
     if (course.status !== "active") throw new ApiError(409, "course_archived", "This course is archived");
     const people = await tx
-      .select({ id: staff.id, status: staff.status, firstName: staff.firstName, lastName: staff.lastName })
+      .select({
+        home: staff.homeFacilityId,
+        id: staff.id,
+        status: staff.status,
+        firstName: staff.firstName,
+        lastName: staff.lastName,
+      })
       .from(staff)
       .where(
         and(eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt), inArray(staff.id, input.staffIds)),
       );
     if (people.length !== input.staffIds.length) throw badRequest("Unknown staffId");
+    for (const person of people)
+      assertFacilityAccess(requestFacilityAccess(workspaceId), person.home, "write", "Staff member");
     const leaver = people.find((p) => p.status !== "active");
     if (leaver) {
       throw new ApiError(409, "staff_not_active", `${leaver.firstName} ${leaver.lastName} has left`);
@@ -660,11 +684,13 @@ async function backfillCourseFromAcknowledgements(
       ),
     );
   if (!current) return { created: 0, skipped: 0 };
-  const acks = await tx
+  const access = requestFacilityAccess(workspaceId);
+  const candidates = await tx
     .select({
       userId: sopAcknowledgements.userId,
       acknowledgedAt: sopAcknowledgements.acknowledgedAt,
       staffId: staff.id,
+      home: staff.homeFacilityId,
     })
     .from(sopAcknowledgements)
     .innerJoin(
@@ -677,6 +703,7 @@ async function backfillCourseFromAcknowledgements(
       ),
     )
     .where(eq(sopAcknowledgements.versionId, current.id));
+  const acks = candidates.filter((p) => p.home === null || facilityCap(access, p.home) === "full");
   if (acks.length === 0) return { created: 0, skipped: 0 };
   const have = new Set(
     (
@@ -744,10 +771,12 @@ export async function signOffRecords(
   recordIds: string[],
 ) {
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     const rows = await tx
       .select({
         record: trainingRecords,
         requiresSignOff: trainingCourses.requiresSignOff,
+        home: staff.homeFacilityId,
         userId: staff.userId,
       })
       .from(trainingRecords)
@@ -756,7 +785,8 @@ export async function signOffRecords(
       .where(and(eq(trainingRecords.workspaceId, workspaceId), inArray(trainingRecords.id, recordIds)))
       .for("update", { of: trainingRecords });
     if (rows.length !== recordIds.length) throw notFound("Training record");
-    for (const { record, requiresSignOff, userId } of rows) {
+    for (const { record, requiresSignOff, userId, home } of rows) {
+      assertFacilityAccess(requestFacilityAccess(workspaceId), home, "write", "Training record");
       if (record.voidedAt) throw new ApiError(409, "record_voided", "A voided record can't be signed off");
       if (record.signedOffAt) throw new ApiError(409, "already_signed_off", "Already signed off");
       if (!requiresSignOff)
@@ -785,12 +815,19 @@ export async function voidRecord(
   reason: string,
 ) {
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     const [row] = await tx
       .select()
       .from(trainingRecords)
       .where(and(eq(trainingRecords.id, id), eq(trainingRecords.workspaceId, workspaceId)))
       .for("update");
     if (!row) throw notFound("Training record");
+    const [person] = await tx
+      .select({ home: staff.homeFacilityId })
+      .from(staff)
+      .where(eq(staff.id, row.staffId));
+    if (!person) throw notFound("Training record");
+    assertFacilityAccess(requestFacilityAccess(workspaceId), person.home, "write", "Training record");
     if (row.voidedAt) throw new ApiError(409, "record_voided", "Already voided");
     const [updated] = await tx
       .update(trainingRecords)
@@ -805,6 +842,7 @@ export async function voidRecord(
 // ─── The matrix ──────────────────────────────────────────────────────────────
 
 interface MatrixScope {
+  access?: FacilityAccess;
   staffIds?: string[];
   jobRoleId?: string;
   department?: string;
@@ -818,6 +856,7 @@ interface MatrixScope {
  */
 async function loadStandings(db: Executor, workspaceId: string, scope: MatrixScope, today: string) {
   const staffWhere: (SQL | undefined)[] = [eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt)];
+  if (scope.access) staffWhere.push(staffHome(scope.access));
   if (!scope.includeLeavers) staffWhere.push(eq(staff.status, "active"));
   if (scope.staffIds) staffWhere.push(inArray(staff.id, scope.staffIds));
   if (scope.department) staffWhere.push(sql`lower(${staff.department}) = lower(${scope.department})`);
@@ -945,9 +984,15 @@ export async function trainingMatrix(
   workspaceId: string,
   query: TrainingMatrixQuery,
   todayOn?: string,
+  access?: FacilityAccess,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
-  const { people, courses, rolesOf, cell } = await loadStandings(db, workspaceId, query, today);
+  const { people, courses, rolesOf, cell } = await loadStandings(
+    db,
+    workspaceId,
+    { ...query, ...(access ? { access } : {}) },
+    today,
+  );
   const rows = people.map((person) => {
     const cells: Record<string, TrainingCellStatus> = {};
     for (const course of courses) {
@@ -996,9 +1041,15 @@ export async function trainingDue(
   workspaceId: string,
   query: TrainingDueQuery & { staffIds?: string[] },
   todayOn?: string,
+  access?: FacilityAccess,
 ) {
   const today = todayOn ?? (await workspaceToday(db, workspaceId));
-  const { people, courses, cell } = await loadStandings(db, workspaceId, query, today);
+  const { people, courses, cell } = await loadStandings(
+    db,
+    workspaceId,
+    { ...query, ...(access ? { access } : {}) },
+    today,
+  );
   const horizon = addDaysIso(today, query.withinDays);
   const items: {
     staff: {
@@ -1064,7 +1115,7 @@ export async function staffTraining(db: Database, workspaceId: string, staffId: 
   const { people, courses, rolesOf, cell } = await loadStandings(
     db,
     workspaceId,
-    { staffIds: [staffId], includeLeavers: true },
+    { staffIds: [staffId], includeLeavers: true, access: requestFacilityAccess(workspaceId) },
     today,
   );
   const person = people[0];

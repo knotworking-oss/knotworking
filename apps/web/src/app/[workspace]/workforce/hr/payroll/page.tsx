@@ -9,7 +9,9 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
   const boot = await getBootstrap(slug);
   const level = (id: string) => boot.modules.find((m) => m.id === id)?.access;
   const allowed =
-    hasModuleLevel(level("workforce_hr"), "manage") && hasModuleLevel(level("attendance"), "manage");
+    boot.viewerFacilities.all &&
+    hasModuleLevel(level("workforce_hr"), "manage") &&
+    hasModuleLevel(level("attendance"), "manage");
   return (
     <>
       <PageHeader>
@@ -20,7 +22,8 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
           <PayrollRuns slug={slug} today={todayInZone(boot.workspace.timeZone)} />
         ) : (
           <p className="p-6 text-sm text-muted-foreground">
-            Payroll runs need manage access to both Private HR records and Attendance.
+            Payroll runs need manage access to Private HR records and Attendance, plus access to every
+            facility.
           </p>
         )}
       </div>

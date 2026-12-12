@@ -1,6 +1,7 @@
 "use client";
 
-import { staffDisplayName } from "@knotworking/core";
+import { useWorkspace } from "@/lib/workspace-store";
+import { facilityCap, staffDisplayName } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
@@ -13,7 +14,7 @@ import { StaffNumber } from "@/components/people-badges";
 import type { OnSite, RollCall, RollCallSummary } from "@/lib/api";
 import { siteDateTime, siteTime } from "@/lib/attendance-format";
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
-import { AttendanceNav } from "./attendance-nav";
+import { AttendanceFacility, AttendanceNav } from "./attendance-nav";
 import { RollCallView } from "./roll-call";
 
 /** Attendance → On site: the evacuation register, roll calls, and links to the rest. */
@@ -31,6 +32,7 @@ export function OnSiteView({
   timeZone: string;
 }) {
   const router = useRouter();
+  const { facilityAccess } = useWorkspace();
   const [starting, setStarting] = useState(false);
   // Fresh every 30 seconds while the page is open (the fire marshal's phone), every 10 during a
   // roll call so marshals see each other's ticks.
@@ -46,7 +48,7 @@ export function OnSiteView({
       await unwrap(
         browserApi().v1.workspaces[":slug"].attendance["roll-calls"].$post({
           param: { slug },
-          json: { kind },
+          json: { kind, facilityId: onSite.facilityId },
         }),
       );
       router.refresh();
@@ -65,6 +67,7 @@ export function OnSiteView({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-semibold tracking-tight">On site now</h2>
+          <AttendanceFacility facilityId={onSite.facilityId} />
           <p className="text-sm text-muted-foreground">
             {total} {total === 1 ? "person" : "people"} at {siteTime(onSite.at, timeZone)}
           </p>
@@ -73,7 +76,7 @@ export function OnSiteView({
           <Button variant="outline" onClick={() => window.print()}>
             <Printer data-icon="inline-start" /> Print
           </Button>
-          {!current && (
+          {!current && facilityCap(facilityAccess, onSite.facilityId) === "full" && (
             <>
               <Button variant="outline" disabled={starting} onClick={() => start("drill")}>
                 <ShieldCheck data-icon="inline-start" /> Start drill
@@ -86,7 +89,7 @@ export function OnSiteView({
         </div>
       </div>
       <div className="print:hidden">
-        <AttendanceNav slug={slug} />
+        <AttendanceNav slug={slug} facilityId={onSite.facilityId} />
       </div>
 
       {current && <RollCallView key={current.id} slug={slug} call={current} />}

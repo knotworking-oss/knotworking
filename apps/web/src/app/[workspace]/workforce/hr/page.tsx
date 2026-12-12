@@ -10,7 +10,9 @@ export default async function Page({ params }: { params: Promise<{ workspace: st
   const [boot, records] = await Promise.all([getBootstrap(slug), getHrAbsences(slug)]);
   const canManage = hasModuleLevel(boot.modules.find((m) => m.id === "workforce_hr")?.access, "manage");
   const canRunPayroll =
-    canManage && hasModuleLevel(boot.modules.find((m) => m.id === "attendance")?.access, "manage");
+    boot.viewerFacilities.all &&
+    canManage &&
+    hasModuleLevel(boot.modules.find((m) => m.id === "attendance")?.access, "manage");
   return (
     <>
       <PageHeader>

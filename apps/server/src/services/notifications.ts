@@ -593,7 +593,7 @@ export async function notifyVisitorArrived(
   tx: Executor,
   workspaceId: string,
   hostUserId: string,
-  visit: { id: string; firstName: string; lastName: string; company: string | null },
+  visit: { facilityId: string; id: string; firstName: string; lastName: string; company: string | null },
 ): Promise<NotificationRow[]> {
   const [member] = await tx
     .select({ userId: workspaceMembers.userId })
@@ -607,12 +607,13 @@ export async function notifyVisitorArrived(
         isNull(users.deletedAt),
       ),
     );
-  if (!member) return [];
+  if (!member || !(await withFacility(tx, workspaceId, [hostUserId], visit.facilityId)).length) return [];
   const name = `${visit.firstName} ${visit.lastName}`;
   return insertNotifications(tx, workspaceId, null, [
     {
       userId: hostUserId,
       type: "visitor_arrived",
+      facilityId: visit.facilityId,
       data: { title: visit.company ? `${name} (${visit.company})` : name, subjectId: visit.id },
       dedupeKey: `visitor:${visit.id}`,
     },

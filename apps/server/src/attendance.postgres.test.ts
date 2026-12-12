@@ -19,11 +19,13 @@ describe.skipIf(!process.env.TEST_POSTGRES_URL)("attendance on Postgres", () => 
     try {
       await migrateDb(main);
       await main.db.insert(users).values({ id: actorId, email: `${actorId}@example.test`, name: "Marshal" });
-      await main.db
+      const [workspace] = await main.db
         .insert(workspaces)
-        .values({ id: workspaceId, slug: `attendance-${workspaceId}`, name: "Attendance test" });
+        .values({ id: workspaceId, slug: `attendance-${workspaceId}`, name: "Attendance test" })
+        .returning();
       await main.db.insert(attendanceRollCalls).values({
         id: callId,
+        facilityId: workspace!.primaryFacilityId,
         workspaceId,
         kind: "drill",
         startedAt: new Date(),

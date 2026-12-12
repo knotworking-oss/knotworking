@@ -1,6 +1,6 @@
 "use client";
 
-import { shiftIssueLabels, staffDisplayName } from "@knotworking/core";
+import { shiftIssueLabels, staffDisplayName, zonedInstant } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
@@ -37,7 +37,7 @@ import { hoursAndMinutes, siteDateTime, siteTime } from "@/lib/attendance-format
 import { browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import { formatLongDate } from "@/lib/format";
 import { useWorkspace } from "@/lib/workspace-store";
-import { AttendanceNav } from "../attendance-nav";
+import { AttendanceFacility, AttendanceNav } from "../attendance-nav";
 
 type Person = ShiftsReport["people"][number];
 const shiftDays = (from: string, to: string, by: number) => {
@@ -65,7 +65,8 @@ export function ShiftsView({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { canInFacility, facilities } = useWorkspace();
+  const writable = canInFacility("attendance", "write", report.facilityId);
   const [open, setOpen] = useState<Set<string>>(
     new Set(report.people.filter((p) => p.totals.issues).map((p) => p.staff.id)),
   );
@@ -76,6 +77,8 @@ export function ShiftsView({
 
   const go = (next: { from: string; to: string; issues?: boolean }) => {
     const params = new URLSearchParams({ from: next.from, to: next.to });
+    const code = facilities.find((f) => f.id === report.facilityId)?.code;
+    if (code) params.set("facility", code);
     if (next.issues ?? issuesOnly) params.set("issues", "1");
     router.replace(`${pathname}?${params}`);
   };
@@ -97,11 +100,12 @@ export function ShiftsView({
     <div className="workspace-content flex flex-col gap-4 py-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <h2 className="text-xl font-semibold tracking-tight">Shifts</h2>
-        <Button onClick={() => setAdding({})}>
+        <Button disabled={!writable} onClick={() => setAdding({})}>
           <Plus data-icon="inline-start" /> Add missed clock event
         </Button>
       </div>
-      <AttendanceNav slug={slug} />
+      <AttendanceFacility facilityId={report.facilityId} />
+      <AttendanceNav slug={slug} facilityId={report.facilityId} />
 
       <div className="flex flex-wrap items-center gap-2">
         <Button
@@ -224,7 +228,7 @@ export function ShiftsView({
                                 {s.issue && (
                                   <span className="flex flex-wrap items-center justify-end gap-2">
                                     <Badge variant="destructive">{shiftIssueLabels[s.issue]}</Badge>
-                                    {s.issue !== "too_long" && (
+                                    {writable && s.issue !== "too_long" && (
                                       <Button
                                         size="sm"
                                         variant="outline"
@@ -264,7 +268,7 @@ export function ShiftsView({
                                   Voided by {e.voidedByName}: {e.voidReason}
                                 </span>
                               ) : (
-                                can("attendance", "manage") && (
+                                canInFacility("attendance", "manage", report.facilityId) && (
                                   <Button size="sm" variant="ghost" onClick={() => setVoiding(e)}>
                                     Void
                                   </Button>
@@ -319,7 +323,7 @@ export function ShiftsView({
                         <Printer data-icon="inline-start" /> Pass
                       </Link>
                     </Button>
-                    {!v.signedOutAt && (
+                    {writable && !v.signedOutAt && (
                       <Button size="sm" variant="outline" onClick={() => signOutVisit(v.id)}>
                         Sign out
                       </Button>
@@ -333,7 +337,14 @@ export function ShiftsView({
       )}
 
       {adding && (
-        <AddEventDialog slug={slug} staff={staff} initial={adding} onClose={() => setAdding(null)} />
+        <AddEventDialog
+          timeZone={tz}
+          facilityId={report.facilityId}
+          slug={slug}
+          staff={staff}
+          initial={adding}
+          onClose={() => setAdding(null)}
+        />
       )}
       {voiding && (
         <VoidEventDialog slug={slug} event={voiding} timeZone={tz} onClose={() => setVoiding(null)} />
@@ -343,11 +354,15 @@ export function ShiftsView({
 }
 
 function AddEventDialog({
+  timeZone,
+  facilityId,
   slug,
   staff,
   initial,
   onClose,
 }: {
+  timeZone: string;
+  facilityId: string;
   slug: string;
   staff: StaffMember[];
   initial: { staffId?: string; kind?: "in" | "out" };
@@ -368,8 +383,13 @@ function AddEventDialog({
       await unwrap(
         browserApi().v1.workspaces[":slug"].attendance.events.$post({
           param: { slug },
-          // `datetime-local` is the browser's local time: send it as an instant.
-          json: { staffId, kind, at: new Date(at).toISOString(), reason: reason.trim() },
+          json: {
+            facilityId,
+            staffId,
+            kind,
+            at: zonedInstant(at.slice(0, 10), at.slice(11, 16), timeZone).toISOString(),
+            reason: reason.trim(),
+          },
         }),
       );
       toast.success("Clock event added");
@@ -427,7 +447,7 @@ function AddEventDialog({
                 </Select>
               </Field>
               <Field>
-                <FieldLabel htmlFor="add-at">Date and time</FieldLabel>
+                <FieldLabel htmlFor="add-at">Date and time ({timeZone})</FieldLabel>
                 <Input
                   id="add-at"
                   type="datetime-local"

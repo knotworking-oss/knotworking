@@ -1,6 +1,7 @@
 "use client";
 
-import { rollCallStatuses, type RollCallStatus } from "@knotworking/core";
+import { useWorkspace } from "@/lib/workspace-store";
+import { facilityCap, rollCallStatuses, type RollCallStatus } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
 import { Button } from "@knotworking/ui/components/button";
 import { Card } from "@knotworking/ui/components/card";
@@ -25,7 +26,9 @@ export function RollCallView({ slug, call }: { slug: string; call: RollCall }) {
   const [pending, setPending] = useState<Record<string, RollCallStatus>>({});
   const entries = call.entries.map((e) => (e.id in pending ? { ...e, status: pending[e.id]! } : e));
   const [ending, setEnding] = useState(false);
+  const { facilityAccess: access } = useWorkspace();
   const open = !call.endedAt;
+  const editable = open && facilityCap(access, call.facilityId) === "full";
   const api = () => browserApi().v1.workspaces[":slug"].attendance["roll-calls"][":id"];
   const count = (s: RollCallStatus) => entries.filter((e) => e.status === s).length;
   const settle = (entryId: string) => setPending(({ [entryId]: _done, ...rest }) => rest);
@@ -83,7 +86,7 @@ export function RollCallView({ slug, call }: { slug: string; call: RollCall }) {
             {call.startedByName && ` · started by ${call.startedByName}`}
           </p>
         </div>
-        {open && (
+        {editable && (
           <Button variant="outline" disabled={ending} onClick={end}>
             End roll call
           </Button>
@@ -102,7 +105,7 @@ export function RollCallView({ slug, call }: { slug: string; call: RollCall }) {
                 <span className="font-medium">{e.name}</span>{" "}
                 <span className="text-xs text-muted-foreground">{e.detail}</span>
               </span>
-              {open ? (
+              {editable ? (
                 <ToggleGroup
                   type="single"
                   variant="outline"

@@ -1,3 +1,7 @@
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { assertFacilityAccess } from "../middleware/facilities";
+import { assertActiveFacility, writableAccess } from "./production-facilities";
+import { canSeeFacility } from "@knotworking/core";
 import {
   canApproveSopVersion,
   dateInZone,
@@ -778,7 +782,7 @@ export async function listAcknowledgements(
 
 const targetChange = (row: typeof sopTargets.$inferSelect): ChangeInput => {
   const { workspaceId: _ws, deletedAt: _deleted, ...data } = row;
-  return { entity: "sop_target", entityId: row.id, action: "upsert", data };
+  return { entity: "sop_target", facilityId: row.facilityId, entityId: row.id, action: "upsert", data };
 };
 
 /** Who an SOP is aimed at: the targets, and the people they resolve to (those who can read SOPs). */
@@ -795,9 +799,13 @@ export async function getSopTargets(
     .where(
       and(eq(sopTargets.workspaceId, workspaceId), eq(sopTargets.sopId, id), isNull(sopTargets.deletedAt)),
     );
+  const access = requestFacilityAccess(workspaceId);
   const targeted = (await sopTargetUserIds(db, workspaceId, active, [id])).get(id);
   const readers = await sopMembersWithLevel(db, workspaceId, active, "read");
   return {
+    facilityIds: rows.flatMap((r) =>
+      r.facilityId && canSeeFacility(access, r.facilityId) ? [r.facilityId] : [],
+    ),
     jobRoleIds: rows.flatMap((r) => (r.jobRoleId ? [r.jobRoleId] : [])),
     userIds: rows.flatMap((r) => (r.userId ? [r.userId] : [])),
     /** Everyone with `read` when no target is set. */
@@ -821,6 +829,8 @@ export async function setSopTargets(
   input: SopTargetsInput,
   active: readonly ModuleId[],
 ) {
+  const sites = new Set(input.facilityIds);
+  const writable = writableAccess(requestFacilityAccess(workspaceId));
   const roleIds = [...new Set(input.jobRoleIds)];
   const userIds = [...new Set(input.userIds)];
   let notified: NotificationRow[] = [];
@@ -862,11 +872,34 @@ export async function setSopTargets(
       .from(sopTargets)
       .where(and(eq(sopTargets.sopId, id), isNull(sopTargets.deletedAt)));
     const changes: ChangeInput[] = [];
+    const previousSites = new Set(existing.map((r) => r.facilityId));
+    for (const facilityId of sites) {
+      if (previousSites.has(facilityId) && canSeeFacility(requestFacilityAccess(workspaceId), facilityId))
+        continue;
+      if (!active.includes("people")) throw badRequest("Facility audiences need the People module");
+      assertFacilityAccess(writable, facilityId, "write", "Facility");
+      await assertActiveFacility(tx, workspaceId, facilityId);
+      const [row] = await tx
+        .insert(sopTargets)
+        .values({ workspaceId, sopId: id, facilityId })
+        .onConflictDoUpdate({
+          target: [sopTargets.sopId, sopTargets.facilityId],
+          set: { deletedAt: null, updatedAt: now },
+        })
+        .returning();
+      changes.push(targetChange(row!));
+    }
     for (const row of existing) {
-      const keep = row.jobRoleId ? roleIds.includes(row.jobRoleId) : userIds.includes(row.userId!);
+      const keep = row.facilityId
+        ? input.facilityIds === undefined ||
+          sites.has(row.facilityId) ||
+          !canSeeFacility(writable, row.facilityId)
+        : row.jobRoleId
+          ? roleIds.includes(row.jobRoleId)
+          : userIds.includes(row.userId!);
       if (keep) continue;
       await tx.update(sopTargets).set({ deletedAt: now }).where(eq(sopTargets.id, row.id));
-      changes.push({ entity: "sop_target", entityId: row.id, action: "delete" });
+      changes.push({ entity: "sop_target", entityId: row.id, facilityId: row.facilityId, action: "delete" });
     }
     const had = new Set(existing.map((r) => r.jobRoleId ?? r.userId));
     for (const jobRoleId of roleIds) {
@@ -1047,14 +1080,19 @@ export async function deleteSop(db: Database, workspaceId: string, actorId: stri
       .update(sopTargets)
       .set({ deletedAt: now })
       .where(and(eq(sopTargets.sopId, id), isNull(sopTargets.deletedAt)))
-      .returning({ id: sopTargets.id });
+      .returning({ id: sopTargets.id, facilityId: sopTargets.facilityId });
     if (versions.length) {
       await tx.update(sopVersions).set({ deletedAt: now }).where(liveVersions(workspaceId, id));
     }
     await recordChanges(tx, workspaceId, actorId, [
       { entity: "sop", entityId: id, action: "delete" },
       ...versions.map((v): ChangeInput => ({ entity: "sop_version", entityId: v.id, action: "delete" })),
-      ...targets.map((t): ChangeInput => ({ entity: "sop_target", entityId: t.id, action: "delete" })),
+      ...targets.map((t): ChangeInput => ({
+        entity: "sop_target",
+        facilityId: t.facilityId,
+        entityId: t.id,
+        action: "delete",
+      })),
     ]);
   });
 }

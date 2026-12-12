@@ -951,7 +951,12 @@ export const navAreas: readonly NavArea[] = [
         items: [
           { label: "Attendance", path: "attendance", icon: Clock8, exact: true },
           { label: "Shifts", path: "attendance/shifts", icon: CalendarRange },
-          { label: "Payroll", path: "attendance/payroll", icon: Coins },
+          {
+            label: "Payroll",
+            path: "attendance/payroll",
+            icon: Coins,
+            show: (a) => a.allFacilities === true && a.can("attendance", "manage"),
+          },
           { label: "Settings", path: "attendance/settings", icon: ClipboardList },
         ],
       },

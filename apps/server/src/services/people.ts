@@ -1,6 +1,12 @@
 import { requestFacilityAccess } from "../middleware/facility-recheck";
-import { assertFacilityAccess } from "../middleware/facilities";
-import { atHome, checkHomeChange, newStaffHome, staffHome, visibleStaff } from "./staff-facilities";
+import {
+  atHome,
+  checkHomeChange,
+  newStaffHome,
+  staffHome,
+  visibleStaff,
+  assertStaffWrite,
+} from "./staff-facilities";
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import {
   isWeakPin,
@@ -224,8 +230,7 @@ async function findStaff(db: Executor, workspaceId: string, id: string, write = 
       ),
     );
   if (!row) throw notFound("Staff member");
-  if (write)
-    assertFacilityAccess(requestFacilityAccess(workspaceId), row.homeFacilityId, "write", "Staff member");
+  if (write) assertStaffWrite(requestFacilityAccess(workspaceId), row.homeFacilityId, "Staff member");
   return row;
 }
 

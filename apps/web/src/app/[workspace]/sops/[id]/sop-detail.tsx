@@ -881,8 +881,10 @@ function TargetsPanel({
       <div>
         <h3 className="font-medium">Who must read this</h3>
         <p className="text-muted-foreground">
-          Choose home facilities, job roles or named members. With nothing chosen, everyone with access to
-          SOPs must acknowledge each new version.{" "}
+          Choose home facilities, job roles or named members.{" "}
+          {targets?.hasHiddenFacilities
+            ? "This SOP also targets facilities outside your access. Saving preserves those targets. "
+            : "If all targets are cleared, everyone with SOP access must acknowledge each new version. "}
           {targets?.targeted
             ? `${targets.readers.length} people are expected to.`
             : "Today that is everyone with access."}{" "}
@@ -905,6 +907,9 @@ function TargetsPanel({
                     onCheckedChange={() => toggle(siteIds, setSiteIds, f.id)}
                   />
                   {f.name}
+                  {siteIds.has(f.id) && targets?.emptyFacilityIds.includes(f.id) && (
+                    <span className="text-destructive">No active staff with linked SOP access</span>
+                  )}
                 </label>
               ))}
           </fieldset>

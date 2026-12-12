@@ -1,5 +1,5 @@
 import { writableAccess } from "./production-facilities";
-import { visibleStaff, atHome, staffHome } from "./staff-facilities";
+import { currentClockIn, visibleStaff, atHome, staffHome } from "./staff-facilities";
 import { requestFacilityAccess } from "../middleware/facility-recheck";
 import { facilityPredicate } from "../middleware/facilities";
 import { facilityZone, facilityZoneMap } from "./facility-time";
@@ -394,11 +394,15 @@ export async function myAttendance(
     from,
     to,
     staffIds: [me.id],
-    access: requestFacilityAccess(workspaceId),
     ...(facilityId ? { facilityId } : {}),
   });
   const mine = people[0];
-  return { linked: true as const, from, to, shifts: mine?.shifts ?? [], totals: mine?.totals ?? null };
+  const access = requestFacilityAccess(workspaceId);
+  const shifts = (mine?.shifts ?? []).map(({ facilityId, ...shift }) => ({
+    ...shift,
+    ...(atHome(access, facilityId) ? { facilityId } : {}),
+  }));
+  return { linked: true as const, from, to, shifts, totals: mine?.totals ?? null };
 }
 
 async function findStaffMember(db: Executor, workspaceId: string, staffId: string) {
@@ -690,6 +694,17 @@ const VISIT_STALE_HOURS = 24;
  * (they forgot to clock or sign out): in an evacuation they are checked too.
  */
 export async function onSite(db: Executor, workspaceId: string, facilityId: string, now = new Date()) {
+  const here = await siteRoster(db, workspaceId, facilityId, now);
+  const access = requestFacilityAccess(workspaceId);
+  const mask = ({ home, ...person }: (typeof here.staff)[number]) =>
+    atHome(access, home) ? person : { ...person, staffNumber: "", department: null };
+  return {
+    ...here,
+    staff: here.staff.map(mask),
+    possiblyLeft: { ...here.possiblyLeft, staff: here.possiblyLeft.staff.map(mask) },
+  };
+}
+async function siteRoster(db: Executor, workspaceId: string, facilityId: string, now: Date) {
   const settings = await getAttendanceSettings(db, workspaceId);
   const latest = await db
     .selectDistinctOn([attendanceEvents.staffId], {
@@ -703,6 +718,8 @@ export async function onSite(db: Executor, workspaceId: string, facilityId: stri
         eq(attendanceEvents.workspaceId, workspaceId),
         eq(attendanceEvents.facilityId, facilityId),
         isNull(attendanceEvents.voidedAt),
+        eq(attendanceEvents.kind, "in"),
+        currentClockIn,
       ),
     )
     .orderBy(attendanceEvents.staffId, desc(attendanceEvents.at), desc(attendanceEvents.id));
@@ -732,9 +749,8 @@ export async function onSite(db: Executor, workspaceId: string, facilityId: stri
   const since = new Map(inside.map((l) => [l.staffId, l.at]));
   const max = settings.maxShiftHours * 3_600_000;
   const staffRows = people
-    .map(({ home, ...p }) => ({
+    .map((p) => ({
       ...p,
-      ...(!atHome(requestFacilityAccess(workspaceId), home) ? { staffNumber: "", department: null } : {}),
       since: since.get(p.id)!,
     }))
     .sort((a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName));
@@ -815,6 +831,16 @@ export async function listRollCalls(db: Database, workspaceId: string, facilityI
   });
 }
 
+/** Store a consistent snapshot, then mask staff numbers for each reader, including mark responses. */
+function rollDetail(
+  workspaceId: string,
+  entry: typeof attendanceRollCallEntries.$inferSelect,
+  home: string | null,
+) {
+  if (entry.visitId || (atHome(requestFacilityAccess(workspaceId), home) && entry.staffId))
+    return entry.detail;
+  return entry.detail?.replace(/^\d{6}(?: · )?/, "") || null;
+}
 export async function getRollCall(db: Executor, workspaceId: string, id: string) {
   const [found] = await db
     .select({ call: attendanceRollCalls, startedByName: starter.name, endedByName: ender.name })
@@ -825,8 +851,9 @@ export async function getRollCall(db: Executor, workspaceId: string, id: string)
   if (!found) throw notFound("Roll call");
   const marker = alias(users, "marker");
   const entries = await db
-    .select({ entry: attendanceRollCallEntries, markedByName: marker.name })
+    .select({ entry: attendanceRollCallEntries, home: staff.homeFacilityId, markedByName: marker.name })
     .from(attendanceRollCallEntries)
+    .leftJoin(staff, eq(staff.id, attendanceRollCallEntries.staffId))
     .leftJoin(marker, eq(marker.id, attendanceRollCallEntries.markedBy))
     .where(eq(attendanceRollCallEntries.rollCallId, id))
     .orderBy(asc(attendanceRollCallEntries.name));
@@ -835,9 +862,9 @@ export async function getRollCall(db: Executor, workspaceId: string, id: string)
     ...call,
     startedByName: found.startedByName,
     endedByName: found.endedByName,
-    entries: entries.map(({ entry, markedByName }) => {
+    entries: entries.map(({ entry, home, markedByName }) => {
       const { workspaceId: _w, deletedAt: _d, ...rest } = entry;
-      return { ...rest, markedByName };
+      return { ...rest, detail: rollDetail(workspaceId, entry, home), markedByName };
     }),
   };
 }
@@ -869,7 +896,7 @@ export async function startRollCall(
       )
       .for("update");
     if (open) throw new ApiError(409, "roll_call_open", "A roll call is already running", { id: open.id });
-    const here = await onSite(tx, workspaceId, facilityId);
+    const here = await siteRoster(tx, workspaceId, facilityId, new Date());
     const { timeZone } = here;
     const sinceText = (at: Date) =>
       new Intl.DateTimeFormat("en-GB", {
@@ -926,7 +953,10 @@ export async function markRollCallEntry(
       .returning();
     if (!entry) throw notFound("Roll call entry");
     const { workspaceId: _ws, deletedAt: _deleted, ...rest } = entry;
-    return rest;
+    const [person] = entry.staffId
+      ? await tx.select({ home: staff.homeFacilityId }).from(staff).where(eq(staff.id, entry.staffId))
+      : [];
+    return { ...rest, detail: rollDetail(workspaceId, entry, person?.home ?? null) };
   });
 }
 

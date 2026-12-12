@@ -1,6 +1,5 @@
-import { sopTargetUserIds } from "./sop-audience";
-import { staffHome, atHome } from "./staff-facilities";
-import { assertFacilityAccess } from "../middleware/facilities";
+import { requiredSopForUser } from "./sop-audience";
+import { staffHome, atHome, assertStaffWrite } from "./staff-facilities";
 import { facilityZone } from "./facility-time";
 import { requestFacilityAccess } from "../middleware/facility-recheck";
 import { facilityPredicate } from "../middleware/facilities";
@@ -207,7 +206,7 @@ export async function issueBadge(db: Database, workspaceId: string, actorId: str
       .where(and(eq(staff.id, staffId), eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt)))
       .for("update");
     if (!person) throw notFound("Staff member");
-    assertFacilityAccess(requestFacilityAccess(workspaceId), person.homeFacilityId, "write", "Staff member");
+    assertStaffWrite(requestFacilityAccess(workspaceId), person.homeFacilityId, "Staff member");
     if (person.status !== "active") {
       throw new ApiError(409, "staff_inactive", "Leavers can't be given a kiosk badge");
     }
@@ -239,7 +238,7 @@ export async function revokeBadge(db: Database, workspaceId: string, actorId: st
       .where(and(eq(attendanceBadges.workspaceId, workspaceId), eq(attendanceBadges.id, id)))
       .for("update", { of: staff });
     if (!person) throw notFound("Badge");
-    assertFacilityAccess(requestFacilityAccess(workspaceId), person.home, "write", "Badge");
+    assertStaffWrite(requestFacilityAccess(workspaceId), person.home, "Badge");
     const [row] = await tx
       .update(attendanceBadges)
       .set({ revokedAt: new Date(), revokedBy: actorId })
@@ -396,6 +395,7 @@ async function unacknowledgedSops(
 ) {
   const where = and(
     eq(sops.workspaceId, workspaceId),
+    requiredSopForUser(userId, active),
     eq(sops.status, "active"),
     isNull(sops.deletedAt),
     notExists(
@@ -414,6 +414,7 @@ async function unacknowledgedSops(
   );
   const rows = await db
     .select({
+      total: sql<number>`count(*) over()::int`,
       sopId: sops.id,
       code: sops.code,
       title: sopVersions.title,
@@ -424,15 +425,9 @@ async function unacknowledgedSops(
     .from(sops)
     .innerJoin(sopVersions, join)
     .where(where)
-    .orderBy(desc(sopVersions.decidedAt), asc(sops.code));
-  const audiences = await sopTargetUserIds(
-    db,
-    workspaceId,
-    active,
-    rows.map((r) => r.sopId),
-  );
-  const pending = rows.filter((r) => audiences.get(r.sopId)?.has(userId) ?? true);
-  return { items: pending.slice(0, PROMPT_SOP_LIMIT), total: pending.length };
+    .orderBy(desc(sopVersions.decidedAt), asc(sops.code))
+    .limit(PROMPT_SOP_LIMIT);
+  return { items: rows.map(({ total: _total, ...item }) => item), total: rows[0]?.total ?? 0 };
 }
 
 export interface KioskContext {

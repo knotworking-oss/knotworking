@@ -1,6 +1,5 @@
 import { requestFacilityAccess } from "../middleware/facility-recheck";
-import { assertFacilityAccess } from "../middleware/facilities";
-import { staffHome } from "./staff-facilities";
+import { staffHome, assertStaffWrite } from "./staff-facilities";
 import {
   absenceCreateSchema,
   absenceHrCreateSchema,
@@ -70,7 +69,7 @@ async function findPerson(db: Executor, ws: string, id: string) {
     .from(staff)
     .where(and(eq(staff.workspaceId, ws), eq(staff.id, id), isNull(staff.deletedAt)));
   if (!p) throw notFound("Staff member");
-  assertFacilityAccess(requestFacilityAccess(ws), p.homeFacilityId, "write", "Staff member");
+  assertStaffWrite(requestFacilityAccess(ws), p.homeFacilityId, "Staff member");
   return p;
 }
 async function findAbsence(db: Executor, ws: string, id: string) {
@@ -184,7 +183,7 @@ async function create(
   requestedBy: string | null,
   input: z.infer<typeof absenceCreateSchema> & { hrNote?: string },
 ) {
-  const p = await findPerson(tx, ws, staffId);
+  const p = requestedBy ? await ownStaff(tx, ws, actor) : await findPerson(tx, ws, staffId);
   await validDates(tx, ws, p, input);
   await noOverlap(tx, ws, staffId, input.startOn, input.endOn, undefined, input.kind === "sickness");
   const [row] = await tx

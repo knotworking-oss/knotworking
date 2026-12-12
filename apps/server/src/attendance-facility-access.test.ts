@@ -85,6 +85,35 @@ describe("attendance at two outlets", () => {
     await ok(local("POST", `/events/${clock.id}/void`, { reason: "Test finished" }));
   });
 
+  it("includes a worker's own hours at a hidden site without exposing the site ID", async () => {
+    const person = await ok(
+      req("POST", "/people/staff", { firstName: "Own", lastName: "Hours", userId, homeFacilityId: leeds }),
+      201,
+    );
+    await ok(
+      req("POST", "/attendance/events", {
+        staffId: person.id,
+        facilityId: york,
+        kind: "in",
+        at: "2026-01-05T08:00:00Z",
+        reason: "Correction",
+      }),
+      201,
+    );
+    await ok(
+      req("POST", "/attendance/events", {
+        staffId: person.id,
+        facilityId: york,
+        kind: "out",
+        at: "2026-01-05T12:00:00Z",
+        reason: "Correction",
+      }),
+      201,
+    );
+    const mine = await ok(local("GET", "/me?from=2026-01-05&to=2026-01-06"));
+    expect(mine.shifts).toHaveLength(1);
+    expect(JSON.stringify(mine)).not.toContain(york);
+  });
   it("freezes independent rolls including kiosk visitors and prevents cross-site changes", async () => {
     const a = await kiosk(leeds, manager),
       b = await kiosk(york, owner);
@@ -99,12 +128,22 @@ describe("attendance at two outlets", () => {
     await ok(local("GET", `/visits/${visit.id}`), 404);
     await ok(local("POST", `/visits/${visit.id}/sign-out`), 404);
     const { id } = await ok(
-      req("POST", "/people/staff", { firstName: "Pat", lastName: "Worker", staffNumber: "100001" }),
+      req("POST", "/people/staff", {
+        firstName: "Pat",
+        lastName: "Worker",
+        staffNumber: "100001",
+        homeFacilityId: york,
+      }),
       201,
     );
     await ok(req("PUT", `/people/staff/${id}/pin`, { pin: "482915" }));
     const credentials = { staffNumber: "100001", pin: "482915", kind: "in" };
     await ok(a.post("/clock", credentials), 201);
+    const first = await ok(req("POST", "/attendance/roll-calls", { kind: "drill", facilityId: leeds }), 201);
+    expect(first.entries[0].detail).toBe("100001");
+    expect((await ok(local("GET", "/roll-calls/" + first.id))).entries[0].detail).toBeNull();
+    await ok(local("POST", "/roll-calls/" + first.id + "/end", {}));
+    expect((await ok(req("GET", "/people/staff/" + id, undefined, manager))).visiting).toBe(true);
     const event = await ok(b.post("/clock", credentials), 201);
     expect(event.repeated).toBe(false);
     const day = event.at.slice(0, 10);
@@ -116,7 +155,8 @@ describe("attendance at two outlets", () => {
     await ok(local("POST", `/events/${report.people[0].events[0].id}/void`, { reason: "Test" }), 404);
     await ok(local("GET", `/on-site?facilityId=${york}`), 404);
     const here = await ok(local("GET", "/on-site"));
-    expect(here).toMatchObject({ facilityId: leeds, visitors: [], staff: [{ id }] });
+    await ok(req("GET", "/people/staff/" + id, undefined, manager), 404);
+    expect(here).toMatchObject({ facilityId: leeds, visitors: [], staff: [] });
     const there = await ok(req("GET", `/attendance/on-site?facilityId=${york}`));
     expect(there).toMatchObject({
       facilityId: york,
@@ -127,7 +167,7 @@ describe("attendance at two outlets", () => {
     const start = { kind: "drill" };
     const other = await ok(req("POST", "/attendance/roll-calls", { ...start, facilityId: york }), 201);
     const roll = await ok(local("POST", "/roll-calls", start), 201);
-    expect(roll.entries).toHaveLength(1);
+    expect(roll.entries).toHaveLength(0);
     expect(other.entries).toHaveLength(2);
     await ok(local("POST", "/roll-calls", start), 409);
     await ok(local("GET", `/roll-calls/${other.id}`), 404);
@@ -136,11 +176,11 @@ describe("attendance at two outlets", () => {
       404,
     );
     await ok(local("POST", `/roll-calls/${other.id}/end`, {}), 404);
-    expect((await ok(local("GET", "/roll-calls"))).rollCalls).toHaveLength(1);
+    expect((await ok(local("GET", "/roll-calls"))).rollCalls).toHaveLength(2);
     await ok(a.post("/clock", { ...credentials, kind: "out" }), 201);
     expect((await ok(req("GET", `/attendance/on-site?facilityId=${york}`))).staff).toHaveLength(1);
     expect((await ok(local("GET", "/on-site"))).staff).toEqual([]);
-    expect((await ok(local("GET", `/roll-calls/${roll.id}`))).entries).toHaveLength(1);
+    expect((await ok(local("GET", `/roll-calls/${roll.id}`))).entries).toHaveLength(0);
     await ok(local("POST", `/roll-calls/${roll.id}/end`, {}));
     expect((await ok(req("GET", `/attendance/roll-calls/${other.id}`))).endedAt).toBeNull();
     await scope("read");

@@ -34,6 +34,7 @@ import {
   sopAcknowledgements,
   sops,
   sopTargets,
+  staff,
   sopVersions,
   users,
   workspaceMembers,
@@ -802,10 +803,31 @@ export async function getSopTargets(
   const access = requestFacilityAccess(workspaceId);
   const targeted = (await sopTargetUserIds(db, workspaceId, active, [id])).get(id);
   const readers = await sopMembersWithLevel(db, workspaceId, active, "read");
+  const facilityIds = rows.flatMap((r) =>
+    r.facilityId && canSeeFacility(access, r.facilityId) ? [r.facilityId] : [],
+  );
+  const staffed =
+    facilityIds.length && active.includes("people")
+      ? await db
+          .selectDistinct({ id: staff.homeFacilityId })
+          .from(staff)
+          .where(
+            and(
+              eq(staff.workspaceId, workspaceId),
+              inArray(staff.homeFacilityId, facilityIds),
+              eq(staff.status, "active"),
+              isNull(staff.deletedAt),
+              inArray(
+                staff.userId,
+                readers.map((r) => r.userId),
+              ),
+            ),
+          )
+      : [];
   return {
-    facilityIds: rows.flatMap((r) =>
-      r.facilityId && canSeeFacility(access, r.facilityId) ? [r.facilityId] : [],
-    ),
+    facilityIds,
+    hasHiddenFacilities: rows.some((r) => r.facilityId && !canSeeFacility(access, r.facilityId)),
+    emptyFacilityIds: facilityIds.filter((id) => !staffed.some((r) => r.id === id)),
     jobRoleIds: rows.flatMap((r) => (r.jobRoleId ? [r.jobRoleId] : [])),
     userIds: rows.flatMap((r) => (r.userId ? [r.userId] : [])),
     /** Everyone with `read` when no target is set. */
@@ -877,7 +899,7 @@ export async function setSopTargets(
       if (previousSites.has(facilityId) && canSeeFacility(requestFacilityAccess(workspaceId), facilityId))
         continue;
       if (!active.includes("people")) throw badRequest("Facility audiences need the People module");
-      assertFacilityAccess(writable, facilityId, "write", "Facility");
+      assertFacilityAccess(requestFacilityAccess(workspaceId), facilityId, "write", "Facility");
       await assertActiveFacility(tx, workspaceId, facilityId);
       const [row] = await tx
         .insert(sopTargets)

@@ -1,6 +1,6 @@
 import { requestFacilityAccess } from "../middleware/facility-recheck";
 import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
-import { staffHome, atHome } from "./staff-facilities";
+import { assertStaffWrite, staffHome, atHome } from "./staff-facilities";
 import { chooseNewFacility, writableAccess } from "./production-facilities";
 import { facilityToday } from "./facility-time";
 import {
@@ -73,13 +73,14 @@ async function findShift(db: Executor, ws: string, id: string) {
   assertFacilityAccess(requestFacilityAccess(ws), row.facilityId, "write", "Shift");
   return row;
 }
-async function findStaff(db: Executor, ws: string, id: string) {
+async function findStaff(db: Executor, ws: string, id: string, admin = false) {
   const [row] = await db
     .select()
     .from(staff)
     .where(and(eq(staff.workspaceId, ws), eq(staff.id, id), isNull(staff.deletedAt)));
   if (!row) throw notFound("Staff member");
-  assertFacilityAccess(requestFacilityAccess(ws), row.homeFacilityId, "write", "Staff member");
+  if (admin) assertStaffWrite(requestFacilityAccess(ws), row.homeFacilityId, "Staff member");
+  else assertFacilityAccess(requestFacilityAccess(ws), row.homeFacilityId, "write", "Staff member");
   return row;
 }
 async function assertJobRole(db: Executor, ws: string, id: string | null) {
@@ -912,7 +913,7 @@ export async function createEngagement(
       .where(and(eq(agencies.workspaceId, ws), eq(agencies.id, input.agencyId)));
     if (!agency) throw notFound("Agency");
     if (!agency.active) throw conflict("That agency is inactive");
-    const person = await findStaff(tx, ws, input.staffId);
+    const person = await findStaff(tx, ws, input.staffId, true);
     if (person.startDate && input.startOn < person.startDate)
       throw conflict("The engagement can't start before the person's start date in People");
     if (person.endDate && (!input.endOn || input.endOn > person.endDate))
@@ -955,7 +956,7 @@ export async function endEngagement(
         .from(engagements)
         .where(and(eq(engagements.workspaceId, ws), eq(engagements.id, id)));
       if (!row) throw notFound("Agency engagement");
-      await findStaff(tx, ws, row.staffId);
+      await findStaff(tx, ws, row.staffId, true);
       if (row.revision !== input.expectedRevision) throw stale("agency engagement");
       if (input.endOn < row.startOn) throw conflict("An engagement can't end before it starts");
       if (row.endOn && input.endOn > row.endOn)

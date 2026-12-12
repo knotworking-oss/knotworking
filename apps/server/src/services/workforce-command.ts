@@ -1,3 +1,4 @@
+import { assertStaffWrite } from "./staff-facilities";
 import { staff, workforceShifts, type Database, type Transaction } from "@knotworking/db";
 import { and, eq, inArray } from "drizzle-orm";
 import { notFound } from "../errors";
@@ -61,7 +62,9 @@ export function workforceCommand<T extends WorkforceReceipt>(
           .from(staff)
           .where(and(eq(staff.workspaceId, ws), inArray(staff.id, [...staffIds])));
         if (rows.length !== staffIds.size) throw notFound("Staff member");
-        for (const row of rows) assertFacilityAccess(access, row.home, "write", "Staff member");
+        for (const row of rows)
+          if (result.skipped) assertFacilityAccess(access, row.home, "write", "Staff member");
+          else assertStaffWrite(access, row.home, "Staff member");
       }
       return result;
     },

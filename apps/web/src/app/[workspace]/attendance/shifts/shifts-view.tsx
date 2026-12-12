@@ -152,6 +152,9 @@ export function ShiftsView({
         </label>
       </div>
 
+      <p className="text-sm text-muted-foreground">
+        Overtime here counts only hours at this facility. Payroll combines hours across all facilities.
+      </p>
       {report.people.length === 0 ? (
         <p className="rounded-lg border border-dashed px-4 py-10 text-center text-sm text-muted-foreground">
           No clock events in this period.

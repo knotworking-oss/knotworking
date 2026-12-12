@@ -1,6 +1,6 @@
 import type { ModuleId } from "@knotworking/core";
-import { jobRoles, sopTargets, staff, staffJobRoles, type Executor } from "@knotworking/db";
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { sops, jobRoles, sopTargets, staff, staffJobRoles, type Executor } from "@knotworking/db";
+import { sql, and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 
 /**
  * Who must read which SOP. An SOP with live targets is for the named members plus the members who
@@ -76,4 +76,22 @@ export async function sopTargetUserIds(
     }
   }
   return result;
+}
+
+/** Single-reader equivalent of sopTargetUserIds for paginated kiosk prompts.
+ * No live targets means everyone. A live target with no matching reader means nobody. */
+export function requiredSopForUser(userId: string, active: readonly ModuleId[]) {
+  return sql`coalesce((
+ select bool_or(coalesce(t.user_id=${userId},false) or
+   (${active.includes("people")} and exists (
+     select 1 from staff p
+     where p.workspace_id=t.workspace_id and p.user_id=${userId} and p.status='active' and p.deleted_at is null
+     and (p.home_facility_id=t.facility_id or exists (
+       select 1 from staff_job_roles link join job_roles role on role.id=link.job_role_id
+       where link.staff_id=p.id and link.job_role_id=t.job_role_id
+       and link.deleted_at is null and role.deleted_at is null
+     ))
+   )))
+ from sop_targets t where t.sop_id=${sops.id} and t.workspace_id=${sops.workspaceId} and t.deleted_at is null
+ ),true)`;
 }

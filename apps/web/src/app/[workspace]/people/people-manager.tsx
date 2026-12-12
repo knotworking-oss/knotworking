@@ -62,7 +62,7 @@ export function PeopleManager({
   staff: StaffMember[];
   jobRoles: JobRole[];
 }) {
-  const { can, facilities, canInFacility } = useWorkspace();
+  const { can, facilities, canInFacility, facilityAccess } = useWorkspace();
   const canWrite = can("people", "write");
   const [status, setStatus] = useState<StatusFilter>("active");
   const [query, setQuery] = useState("");
@@ -148,7 +148,9 @@ export function PeopleManager({
                     {s.visiting ? "Visiting" : <StaffNumber value={s.staffNumber} />}
                   </TableCell>
                   <TableCell>
-                    {!s.visiting && canInFacility("people", "write", s.homeFacilityId) ? (
+                    {!s.visiting &&
+                    (s.homeFacilityId !== null || facilityAccess.all) &&
+                    canInFacility("people", "write", s.homeFacilityId) ? (
                       <button
                         type="button"
                         className="font-medium hover:underline"
@@ -159,14 +161,16 @@ export function PeopleManager({
                     ) : (
                       <span className="font-medium">{staffDisplayName(s)}</span>
                     )}
-                    {!s.visiting && facilities.length > 1 && (
-                      <FacilityChip
-                        className="ml-2"
-                        facilities={facilities}
-                        facilityId={s.homeFacilityId}
-                        showGroup
-                      />
-                    )}
+                    {!s.visiting &&
+                      (s.homeFacilityId !== null || facilityAccess.all) &&
+                      facilities.length > 1 && (
+                        <FacilityChip
+                          className="ml-2"
+                          facilities={facilities}
+                          facilityId={s.homeFacilityId}
+                          showGroup
+                        />
+                      )}
                     {s.user && <span className="ml-2 text-xs text-muted-foreground">{s.user.email}</span>}
                     {!s.visiting && can("training") && (
                       <Link

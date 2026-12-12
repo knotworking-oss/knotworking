@@ -98,7 +98,7 @@ export async function assertAttachmentFacility(
   if (!resolved) throw notFound("Attachment");
   if (resolved.facilityId === null) {
     const groupWritable =
-      parent.entityType === "training_record" ||
+      (parent.entityType === "training_record" && needed === "read") ||
       parent.entityType === "hse_record" ||
       parent.entityType === "hse_entry" ||
       parent.entityType === "hse_permit";

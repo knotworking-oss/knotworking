@@ -1,7 +1,6 @@
 import { type FacilityAccess, facilityCap } from "@knotworking/core";
 import { requestFacilityAccess } from "../middleware/facility-recheck";
-import { assertFacilityAccess } from "../middleware/facilities";
-import { staffHome } from "./staff-facilities";
+import { staffHome, assertStaffWrite } from "./staff-facilities";
 import {
   addDaysIso,
   addMonthsIso,
@@ -515,7 +514,7 @@ export async function createRecords(
       );
     if (people.length !== input.staffIds.length) throw badRequest("Unknown staffId");
     for (const person of people)
-      assertFacilityAccess(requestFacilityAccess(workspaceId), person.home, "write", "Staff member");
+      assertStaffWrite(requestFacilityAccess(workspaceId), person.home, "Staff member");
     const leaver = people.find((p) => p.status !== "active");
     if (leaver) {
       throw new ApiError(409, "staff_not_active", `${leaver.firstName} ${leaver.lastName} has left`);
@@ -703,7 +702,9 @@ async function backfillCourseFromAcknowledgements(
       ),
     )
     .where(eq(sopAcknowledgements.versionId, current.id));
-  const acks = candidates.filter((p) => p.home === null || facilityCap(access, p.home) === "full");
+  const acks = candidates.filter((p) =>
+    p.home === null ? access.all : facilityCap(access, p.home) === "full",
+  );
   if (acks.length === 0) return { created: 0, skipped: 0 };
   const have = new Set(
     (
@@ -786,7 +787,7 @@ export async function signOffRecords(
       .for("update", { of: trainingRecords });
     if (rows.length !== recordIds.length) throw notFound("Training record");
     for (const { record, requiresSignOff, userId, home } of rows) {
-      assertFacilityAccess(requestFacilityAccess(workspaceId), home, "write", "Training record");
+      assertStaffWrite(requestFacilityAccess(workspaceId), home, "Training record");
       if (record.voidedAt) throw new ApiError(409, "record_voided", "A voided record can't be signed off");
       if (record.signedOffAt) throw new ApiError(409, "already_signed_off", "Already signed off");
       if (!requiresSignOff)
@@ -827,7 +828,7 @@ export async function voidRecord(
       .from(staff)
       .where(eq(staff.id, row.staffId));
     if (!person) throw notFound("Training record");
-    assertFacilityAccess(requestFacilityAccess(workspaceId), person.home, "write", "Training record");
+    assertStaffWrite(requestFacilityAccess(workspaceId), person.home, "Training record");
     if (row.voidedAt) throw new ApiError(409, "record_voided", "Already voided");
     const [updated] = await tx
       .update(trainingRecords)

@@ -3,7 +3,7 @@ import { staff, staffJobRoles, trainingRecords, type Executor } from "@knotworki
 import { and, eq, inArray, or, sql } from "drizzle-orm";
 import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
 import { requestFacilityAccess } from "../middleware/facility-recheck";
-import { assertActiveFacility, chooseNewFacility } from "./production-facilities";
+import { assertActiveFacility, chooseNewFacility, assertGroupWrite } from "./production-facilities";
 import { ApiError } from "../errors";
 
 /** Full staff records, training and credentials follow the home facility. Null is shared. */
@@ -12,21 +12,33 @@ export const staffHome = (access: FacilityAccess) =>
 export const atHome = (access: FacilityAccess, home: string | null) =>
   home === null || canSeeFacility(access, home);
 
-/** For the register only. The last live clock event is evaluated independently at each site. */
+/** A shared profile affects every site. Local scheduling and clocking still use the shift or kiosk site. */
+export function assertStaffWrite(access: FacilityAccess, home: string | null, what: string) {
+  if (home === null) assertGroupWrite(access);
+  else assertFacilityAccess(access, home, "write", what);
+}
+
+/** Only a later clock-in changes the person's location. A delayed clock-out at another site
+ * must not remove anyone from the current roll call. */
+export const currentClockIn = sql`not exists (
+ select 1 from attendance_events newer
+ where newer.workspace_id=attendance_events.workspace_id and newer.staff_id=attendance_events.staff_id
+ and newer.voided_at is null and (newer.kind='in' or newer.facility_id=attendance_events.facility_id)
+ and (newer.at,newer.id)>(attendance_events.at,attendance_events.id)
+)`;
+
+/** Register visibility expires after the last rostered day at the shift's site. */
 export function visibleStaff(access: FacilityAccess) {
   if (access.all) return undefined;
   return or(
     staffHome(access),
     sql`("staff"."status" = 'active' and (
- exists (select 1 from workforce_rota_entries r join workforce_shifts s on s.id=r.shift_id
- where r.staff_id="staff"."id" and r.workspace_id="staff"."workspace_id" and r.state='active'
+ exists (select 1 from workforce_rota_entries r join workforce_shifts s on s.id=r.shift_id join facilities f on f.id=s.facility_id join workspaces w on w.id=r.workspace_id
+ where r.staff_id="staff"."id" and r.workspace_id="staff"."workspace_id" and r.state='active' and r.work_date >= (now() at time zone coalesce(f.time_zone,w.time_zone))::date
  and ${facilityPredicate(access, sql`s.facility_id`)})
- or exists (select 1 from (
- select distinct on (e.facility_id) e.kind from attendance_events e
- where e.staff_id="staff"."id" and e.workspace_id="staff"."workspace_id" and e.voided_at is null
- and ${facilityPredicate(access, sql`e.facility_id`)}
- order by e.facility_id,e.at desc,e.id desc
- ) last_clock where last_clock.kind='in')
+ or exists (select 1 from attendance_events
+ where staff_id="staff"."id" and workspace_id="staff"."workspace_id" and voided_at is null
+ and kind='in' and ${facilityPredicate(access, sql`attendance_events.facility_id`)} and ${currentClockIn})
  ))`,
   );
 }

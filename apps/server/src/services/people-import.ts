@@ -1,6 +1,5 @@
-import { newStaffHome } from "./staff-facilities";
+import { newStaffHome, assertStaffWrite } from "./staff-facilities";
 import { requestFacilityAccess } from "../middleware/facility-recheck";
-import { assertFacilityAccess } from "../middleware/facilities";
 import {
   parseStaffCsv,
   type CsvImportInput,
@@ -73,7 +72,7 @@ async function planStaff(tx: Executor, workspaceId: string, entries: StaffEntry[
       .from(staff)
       .where(and(eq(staff.workspaceId, workspaceId), inArray(staff.staffNumber, batch)));
     for (const row of rows) {
-      assertFacilityAccess(requestFacilityAccess(workspaceId), row.homeFacilityId, "write", "Staff member");
+      assertStaffWrite(requestFacilityAccess(workspaceId), row.homeFacilityId, "Staff member");
       existing.set(row.staffNumber, row);
     }
   }

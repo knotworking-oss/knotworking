@@ -755,8 +755,8 @@ Not built yet: a built-in starter hazard library, a history of hazard analysis r
 
 The staff register that training and attendance build on. Code: `packages/core/src/people.ts`, `packages/db/src/schema/people.ts`, `apps/server/src/{services,routes}/people.ts`, `apps/mcp/src/tools/people.ts`, and the web page `/<workspace>/people`.
 
-- **Home facility** controls staff edits, PINs, badges, training and HR records. A blank home shares the person across the workspace. Only members with all-facilities access can create shared staff or transfer a person. When restricted members omit the facility, the server chooses a writable default.
-- **Visiting staff** appear by name and role at an outlet where they have an active rota entry or an open clock-in. Their staff number, payroll reference, login and employment dates stay hidden.
+- **Home facility** controls staff edits, PINs, badges, training and HR records. A blank home shares the person across the workspace. Only members with all-facilities access can administer shared profiles, credentials, training or HR records, or transfer a person. Local managers can schedule and clock shared workers at their own sites. When restricted members omit the facility, the server chooses a writable default.
+- **Visiting staff** appear by name and role at an outlet where they have a current or future rota entry or their latest open clock-in. A newer clock-in at another facility moves them off the earlier roll call register. Payroll still pairs events within each facility. Their staff number, payroll reference, login and employment dates stay hidden.
 - **Staff** can work without a login.
   - **Fields**: first and last name, job title, department, start and end dates, status (`active` or `leaver`), a payroll reference (when the payroll package uses a different employee number), and an optional link to one workspace member. Changing that link needs `manage` and a signed-in person (it decides whose hours `/attendance/me` returns and whose training counts as your own at sign-off).
   - **No sensitive HR data**: no NI number, date of birth, address or pay. The payroll package keeps those.

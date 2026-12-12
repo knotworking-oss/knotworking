@@ -10,6 +10,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   date,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -21,10 +22,11 @@ import {
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { staff } from "./people";
+import { facilities } from "./facilities";
 
 /**
- * One row per workspace; defaults live in `defaultAttendanceSettings` until someone saves. Shifts
- * are dated in the workspace's own time zone (`workspaces.time_zone`), which is not stored here.
+ * One row per workspace; defaults live in `defaultAttendanceSettings` until someone saves. Facility shift reports
+ * use the local zone. Pay periods use the workspace zone.
  */
 export const attendanceSettings = pgTable("attendance_settings", {
   workspaceId: workspaceRef().primaryKey(),
@@ -64,6 +66,7 @@ export const attendanceDevices = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
     name: text("name").notNull(),
     pairingCodeHash: text("pairing_code_hash"),
     pairingExpiresAt: ts("pairing_expires_at"),
@@ -76,6 +79,12 @@ export const attendanceDevices = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "attendance_devices_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("attendance_devices_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("attendance_devices_token_key")
       .on(t.tokenHash)
       .where(sql`${t.tokenHash} is not null`),
@@ -95,6 +104,7 @@ export const attendanceEvents = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
     staffId: uuid("staff_id")
       .notNull()
       .references(() => staff.id, { onDelete: "restrict" }),
@@ -115,6 +125,12 @@ export const attendanceEvents = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "attendance_events_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("attendance_events_facility_idx").on(t.workspaceId, t.facilityId),
     index("attendance_events_staff_idx").on(t.workspaceId, t.staffId, t.at),
     index("attendance_events_at_idx").on(t.workspaceId, t.at),
     uniqueIndex("attendance_events_client_key")
@@ -129,6 +145,7 @@ export const attendanceVisits = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
     firstName: text("first_name").notNull(),
     lastName: text("last_name").notNull(),
     company: text("company"),
@@ -165,6 +182,12 @@ export const attendanceVisits = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "attendance_visits_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("attendance_visits_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("attendance_visits_client_key")
       .on(t.workspaceId, t.clientId)
       .where(sql`${t.clientId} is not null`),
@@ -182,6 +205,7 @@ export const attendanceRollCalls = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
     kind: text("kind").$type<RollCallKind>().notNull(),
     startedAt: ts("started_at").notNull(),
     startedBy: uuid("started_by").references(() => users.id, { onDelete: "set null" }),
@@ -190,7 +214,18 @@ export const attendanceRollCalls = pgTable(
     notes: text("notes"),
     ...timestamps(),
   },
-  (t) => [index("attendance_roll_calls_workspace_idx").on(t.workspaceId, t.startedAt)],
+  (t) => [
+    foreignKey({
+      name: "attendance_roll_calls_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("attendance_roll_calls_facility_idx").on(t.workspaceId, t.facilityId),
+    uniqueIndex("attendance_roll_calls_open_key")
+      .on(t.workspaceId, t.facilityId)
+      .where(sql`${t.endedAt} is null`),
+    index("attendance_roll_calls_workspace_idx").on(t.workspaceId, t.startedAt),
+  ],
 );
 
 /** Who was on site when the roll call started (frozen), and whether they were found. */
@@ -257,6 +292,7 @@ export const attendanceKioskRejections = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
     deviceId: uuid("device_id").references(() => attendanceDevices.id, { onDelete: "set null" }),
     clientId: uuid("client_id").notNull(),
     /** `clock_in`, `clock_out`, `visitor_in` or `visitor_out`. */
@@ -274,6 +310,12 @@ export const attendanceKioskRejections = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "attendance_kiosk_rejections_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("attendance_kiosk_rejections_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("attendance_kiosk_rejections_client_key").on(t.workspaceId, t.clientId),
     index("attendance_kiosk_rejections_open_idx").on(t.workspaceId, t.dismissedAt),
   ],

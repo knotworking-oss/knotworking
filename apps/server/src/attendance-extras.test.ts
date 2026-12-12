@@ -13,6 +13,7 @@ const HOUR = 3_600_000;
 describe("attendance: pay periods, visitor passes and notifications", () => {
   let ctx: TestCtx;
   let workspaceId: string;
+  let facilityId: string;
   let ada: { cookie: string; userId: string };
   let marcus: { cookie: string; userId: string };
   let priya: { cookie: string; userId: string };
@@ -58,6 +59,7 @@ describe("attendance: pay periods, visitor passes and notifications", () => {
     marcus = await who("marcus");
     priya = await who("priya");
     workspaceId = (await ok(await ctx.req(`${WS}/bootstrap`, { cookie: ada.cookie }))).workspace.id;
+    facilityId = (await ok(await send(ada.cookie, "GET", "/facilities"))).facilities[0].id;
     await grant(marcus.userId, "people", "read");
     await grant(marcus.userId, "attendance", "read");
     for (const [firstName, staffNumber, extra] of [
@@ -239,7 +241,7 @@ describe("attendance: pay periods, visitor passes and notifications", () => {
       await signInVisitor(
         ctx.handle.db,
         workspaceId,
-        { deviceId: null, at: old, offline: true },
+        { deviceId: null, facilityId, at: old, offline: true },
         {
           firstName: "Old",
           lastName: "Offline",
@@ -252,7 +254,7 @@ describe("attendance: pay periods, visitor passes and notifications", () => {
       await signInVisitor(
         ctx.handle.db,
         workspaceId,
-        { deviceId: null, at: recent, offline: true },
+        { deviceId: null, facilityId, at: recent, offline: true },
         {
           firstName: "Recent",
           lastName: "Offline",

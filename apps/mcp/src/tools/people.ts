@@ -60,6 +60,8 @@ export function registerPeopleTools({ define, slugOf, workspaceParam }: ToolCont
   }
 
   const staffView = (s: Staff) => ({
+    homeFacilityId: s.homeFacilityId,
+    visiting: s.visiting,
     id: s.id,
     staffNumber: s.staffNumber,
     name: `${s.firstName} ${s.lastName}`,
@@ -77,6 +79,11 @@ export function registerPeopleTools({ define, slugOf, workspaceParam }: ToolCont
   });
 
   const staffFields = {
+    home_facility_id: z
+      .uuid()
+      .nullable()
+      .optional()
+      .describe("Home facility ID. Only all-facilities members can assign group staff or move a person."),
     job_title: z.string().max(200).nullable().optional(),
     department: z.string().max(200).nullable().optional(),
     start_date: isoDate.nullable().optional().describe("First day of employment, YYYY-MM-DD."),
@@ -94,6 +101,7 @@ export function registerPeopleTools({ define, slugOf, workspaceParam }: ToolCont
   };
   type StaffFieldArgs = z.infer<z.ZodObject<typeof staffFields>>;
   const staffBody = async (api: Api, slug: string, a: StaffFieldArgs) => ({
+    ...(a.home_facility_id !== undefined ? { homeFacilityId: a.home_facility_id } : {}),
     ...(a.job_title !== undefined ? { jobTitle: a.job_title } : {}),
     ...(a.department !== undefined ? { department: a.department } : {}),
     ...(a.start_date !== undefined ? { startDate: a.start_date } : {}),

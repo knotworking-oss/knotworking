@@ -45,10 +45,18 @@ export function mountFakeAttendance(app: Hono, ws: string) {
     const to = c.req.query("to")!;
     if (from > to) return c.json(err("invalid_input", "`from` is after `to`"), 400);
     const rows = c.req.query("issues") === "true" ? people.filter((p) => p.totals.issues > 0) : people;
-    return c.json({ from, to, timeZone: "Europe/London", people: rows, issues: 1 });
+    return c.json({
+      facilityId: c.req.query("facilityId"),
+      from,
+      to,
+      timeZone: "Europe/London",
+      people: rows,
+      issues: 1,
+    });
   });
   app.get(`${ws}/attendance/on-site`, (c) =>
     c.json({
+      facilityId: c.req.query("facilityId"),
       at: "2026-03-03T10:00:00.000Z",
       staff: [{ ...grace, status: "active", since: "2026-03-03T07:58:00.000Z" }],
       visitors: [{ id: "v", firstName: "Mary", lastName: "Somerville", since: "2026-03-03T09:00:00.000Z" }],

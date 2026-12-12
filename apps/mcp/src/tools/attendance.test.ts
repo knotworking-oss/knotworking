@@ -42,7 +42,9 @@ describe("attendance tools", () => {
 
   it("lists who is on site, and who may have left without clocking out", async () => {
     const { call } = await session();
-    const res = await call("who_is_on_site", { workspace: "acme" });
+    const facilityId = crypto.randomUUID();
+    const res = await call("who_is_on_site", { workspace: "acme", facility_id: facilityId });
+    expect(res.data.facilityId).toBe(facilityId);
     expect(res.data).toMatchObject({
       staff: [{ staffNumber: "100001", name: "Grace Hopper" }],
       visitors: [{ name: "Mary Somerville" }],

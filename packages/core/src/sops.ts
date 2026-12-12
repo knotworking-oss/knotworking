@@ -222,6 +222,7 @@ export type SopAcknowledgeInput = z.infer<typeof sopAcknowledgeSchema>;
  * record) and/or these named members. Both empty means everyone with `read` on SOPs, as before.
  */
 export const sopTargetsSchema = z.object({
+  facilityIds: z.array(z.uuid()).max(100).optional(),
   jobRoleIds: z.array(z.uuid()).max(100).default([]),
   userIds: z.array(z.uuid()).max(500).default([]),
 });

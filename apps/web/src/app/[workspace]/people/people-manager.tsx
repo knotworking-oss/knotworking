@@ -1,4 +1,6 @@
 "use client";
+import { FacilityChip, FacilityPicker } from "@/components/facilities";
+import { useWritableFacilities } from "@/lib/facilities";
 
 import { isWeakPin, STAFF_CSV_TEMPLATE, staffDisplayName, type StaffStatus } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
@@ -60,9 +62,8 @@ export function PeopleManager({
   staff: StaffMember[];
   jobRoles: JobRole[];
 }) {
-  const { can } = useWorkspace();
+  const { can, facilities, canInFacility, facilityAccess } = useWorkspace();
   const canWrite = can("people", "write");
-  const canManage = can("people", "manage");
   const [status, setStatus] = useState<StatusFilter>("active");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<StaffMember | "new" | null>(null);
@@ -144,10 +145,12 @@ export function PeopleManager({
               {shown.map((s) => (
                 <TableRow key={s.id}>
                   <TableCell className="pl-4">
-                    <StaffNumber value={s.staffNumber} />
+                    {s.visiting ? "Visiting" : <StaffNumber value={s.staffNumber} />}
                   </TableCell>
                   <TableCell>
-                    {canWrite ? (
+                    {!s.visiting &&
+                    (s.homeFacilityId !== null || facilityAccess.all) &&
+                    canInFacility("people", "write", s.homeFacilityId) ? (
                       <button
                         type="button"
                         className="font-medium hover:underline"
@@ -158,8 +161,18 @@ export function PeopleManager({
                     ) : (
                       <span className="font-medium">{staffDisplayName(s)}</span>
                     )}
+                    {!s.visiting &&
+                      (s.homeFacilityId !== null || facilityAccess.all) &&
+                      facilities.length > 1 && (
+                        <FacilityChip
+                          className="ml-2"
+                          facilities={facilities}
+                          facilityId={s.homeFacilityId}
+                          showGroup
+                        />
+                      )}
                     {s.user && <span className="ml-2 text-xs text-muted-foreground">{s.user.email}</span>}
-                    {can("training") && (
+                    {!s.visiting && can("training") && (
                       <Link
                         href={`/${slug}/training/staff/${s.id}`}
                         className="ml-2 text-xs text-muted-foreground hover:text-foreground hover:underline"
@@ -174,7 +187,9 @@ export function PeopleManager({
                     {s.jobRoles.length ? s.jobRoles.map((r) => r.name).join(", ") : "—"}
                   </TableCell>
                   <TableCell>
-                    <KioskPinBadge hasPin={s.hasPin} lockedUntil={s.pinLockedUntil as string | null} />
+                    {!s.visiting && (
+                      <KioskPinBadge hasPin={s.hasPin} lockedUntil={s.pinLockedUntil as string | null} />
+                    )}
                   </TableCell>
                   {status !== "active" && (
                     <TableCell>
@@ -187,11 +202,13 @@ export function PeopleManager({
                     </TableCell>
                   )}
                   <TableCell className="pr-4 text-right">
-                    {canManage && s.status === "active" && (
-                      <Button variant="outline" size="sm" onClick={() => setPinFor(s)}>
-                        <KeyRound data-icon="inline-start" /> PIN
-                      </Button>
-                    )}
+                    {!s.visiting &&
+                      canInFacility("people", "manage", s.homeFacilityId) &&
+                      s.status === "active" && (
+                        <Button variant="outline" size="sm" onClick={() => setPinFor(s)}>
+                          <KeyRound data-icon="inline-start" /> PIN
+                        </Button>
+                      )}
                   </TableCell>
                 </TableRow>
               ))}
@@ -282,7 +299,15 @@ function StaffDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
-  const { idx, can } = useWorkspace();
+  const { idx, can, facilityAccess, defaultFacilityId } = useWorkspace();
+  const sites = useWritableFacilities("people");
+  const [homeFacilityId, setHome] = useState<string | null>(
+    person
+      ? person.homeFacilityId
+      : facilityAccess.all
+        ? null
+        : (sites.find((f) => f.id === defaultFacilityId)?.id ?? sites[0]?.id ?? null),
+  );
   // Linking a login decides whose hours "my times" shows: managers only.
   const canLink = can("people", "manage");
   const [pending, setPending] = useState(false);
@@ -309,6 +334,9 @@ function StaffDialog({
     e.preventDefault();
     setPending(true);
     const json = {
+      ...((person ? homeFacilityId !== person.homeFacilityId : homeFacilityId !== null)
+        ? { homeFacilityId }
+        : {}),
       firstName: form.firstName.trim(),
       lastName: form.lastName.trim(),
       jobTitle: form.jobTitle.trim() || null,
@@ -366,6 +394,16 @@ function StaffDialog({
             </DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
+            {(!person || facilityAccess.all) && (
+              <FacilityPicker
+                id="staff-home"
+                label="Home facility"
+                facilities={sites}
+                mode={facilityAccess.all ? "optional" : "required"}
+                value={homeFacilityId}
+                onChange={setHome}
+              />
+            )}
             <div className="grid gap-4 sm:grid-cols-[9rem_1fr_1fr]">
               <Field>
                 <FieldLabel htmlFor="staff-number">Staff no.</FieldLabel>

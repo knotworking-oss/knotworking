@@ -506,6 +506,13 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "none",
     defaultActive: true,
     syncEntities: ["sop", "sop_version", "sop_acknowledgement", "sop_target", "sop_copy"],
+    facilityScope: {
+      sop: "never",
+      sop_version: "never",
+      sop_acknowledgement: "never",
+      sop_target: "optional",
+      sop_copy: "never",
+    },
   },
   stock: {
     id: "stock",
@@ -712,6 +719,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "none",
     defaultActive: true,
     syncEntities: ["staff", "job_role", "staff_job_role"],
+    facilityScope: { staff: "optional", job_role: "never", staff_job_role: "derived:staff" },
   },
   training: {
     id: "training",
@@ -723,6 +731,11 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "none",
     defaultActive: true,
     syncEntities: ["training_course", "training_requirement", "training_record"],
+    facilityScope: {
+      training_course: "never",
+      training_requirement: "never",
+      training_record: "derived:staff",
+    },
   },
   attendance: {
     id: "attendance",

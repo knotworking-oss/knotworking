@@ -1,3 +1,8 @@
+import { requiredSopForUser } from "./sop-audience";
+import { staffHome, atHome, assertStaffWrite } from "./staff-facilities";
+import { facilityZone } from "./facility-time";
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { facilityPredicate } from "../middleware/facilities";
 import {
   createDecipheriv,
   createECDH,
@@ -173,7 +178,14 @@ export async function listBadges(db: Database, workspaceId: string) {
       and(eq(attendanceBadges.staffId, staff.id), isNull(attendanceBadges.revokedAt)),
     )
     .leftJoin(issuer, eq(issuer.id, attendanceBadges.issuedBy))
-    .where(and(eq(staff.workspaceId, workspaceId), eq(staff.status, "active"), isNull(staff.deletedAt)))
+    .where(
+      and(
+        eq(staff.workspaceId, workspaceId),
+        staffHome(requestFacilityAccess(workspaceId)),
+        eq(staff.status, "active"),
+        isNull(staff.deletedAt),
+      ),
+    )
     .orderBy(asc(staff.lastName), asc(staff.firstName));
   return rows.map(({ staffId, badgeId, hint, issuedAt, issuedByName, lastUsedAt, ...person }) => ({
     staff: { id: staffId, ...person },
@@ -194,6 +206,7 @@ export async function issueBadge(db: Database, workspaceId: string, actorId: str
       .where(and(eq(staff.id, staffId), eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt)))
       .for("update");
     if (!person) throw notFound("Staff member");
+    assertStaffWrite(requestFacilityAccess(workspaceId), person.homeFacilityId, "Staff member");
     if (person.status !== "active") {
       throw new ApiError(409, "staff_inactive", "Leavers can't be given a kiosk badge");
     }
@@ -217,19 +230,29 @@ export async function issueBadge(db: Database, workspaceId: string, actorId: str
 }
 
 export async function revokeBadge(db: Database, workspaceId: string, actorId: string, id: string) {
-  const [row] = await db
-    .update(attendanceBadges)
-    .set({ revokedAt: new Date(), revokedBy: actorId })
-    .where(
-      and(
-        eq(attendanceBadges.id, id),
-        eq(attendanceBadges.workspaceId, workspaceId),
-        isNull(attendanceBadges.revokedAt),
-      ),
-    )
-    .returning();
-  if (!row) throw notFound("Badge");
-  return { id: row.id, revokedAt: row.revokedAt };
+  return db.transaction(async (tx) => {
+    const [person] = await tx
+      .select({ home: staff.homeFacilityId })
+      .from(attendanceBadges)
+      .innerJoin(staff, eq(staff.id, attendanceBadges.staffId))
+      .where(and(eq(attendanceBadges.workspaceId, workspaceId), eq(attendanceBadges.id, id)))
+      .for("update", { of: staff });
+    if (!person) throw notFound("Badge");
+    assertStaffWrite(requestFacilityAccess(workspaceId), person.home, "Badge");
+    const [row] = await tx
+      .update(attendanceBadges)
+      .set({ revokedAt: new Date(), revokedBy: actorId })
+      .where(
+        and(
+          eq(attendanceBadges.id, id),
+          eq(attendanceBadges.workspaceId, workspaceId),
+          isNull(attendanceBadges.revokedAt),
+        ),
+      )
+      .returning();
+    if (!row) throw notFound("Badge");
+    return { id: row.id, revokedAt: row.revokedAt };
+  });
 }
 
 // ─── Sealing (the offline queue) ─────────────────────────────────────────────
@@ -364,9 +387,15 @@ async function linkedSopReader(
 }
 
 /** Current approved SOP versions `userId` hasn't acknowledged (the SOP module's own "pending"). */
-async function unacknowledgedSops(db: Executor, workspaceId: string, userId: string) {
+async function unacknowledgedSops(
+  db: Executor,
+  workspaceId: string,
+  userId: string,
+  active: readonly ModuleId[],
+) {
   const where = and(
     eq(sops.workspaceId, workspaceId),
+    requiredSopForUser(userId, active),
     eq(sops.status, "active"),
     isNull(sops.deletedAt),
     notExists(
@@ -383,28 +412,22 @@ async function unacknowledgedSops(db: Executor, workspaceId: string, userId: str
     eq(sopVersions.status, "approved"),
     isNull(sopVersions.deletedAt),
   );
-  const [rows, [total]] = await Promise.all([
-    db
-      .select({
-        sopId: sops.id,
-        code: sops.code,
-        title: sopVersions.title,
-        versionId: sopVersions.id,
-        versionNumber: sopVersions.versionNumber,
-        effectiveOn: sopVersions.effectiveOn,
-      })
-      .from(sops)
-      .innerJoin(sopVersions, join)
-      .where(where)
-      .orderBy(desc(sopVersions.decidedAt), asc(sops.code))
-      .limit(PROMPT_SOP_LIMIT),
-    db
-      .select({ n: sql<number>`count(*)::int` })
-      .from(sops)
-      .innerJoin(sopVersions, join)
-      .where(where),
-  ]);
-  return { items: rows, total: total?.n ?? 0 };
+  const rows = await db
+    .select({
+      total: sql<number>`count(*) over()::int`,
+      sopId: sops.id,
+      code: sops.code,
+      title: sopVersions.title,
+      versionId: sopVersions.id,
+      versionNumber: sopVersions.versionNumber,
+      effectiveOn: sopVersions.effectiveOn,
+    })
+    .from(sops)
+    .innerJoin(sopVersions, join)
+    .where(where)
+    .orderBy(desc(sopVersions.decidedAt), asc(sops.code))
+    .limit(PROMPT_SOP_LIMIT);
+  return { items: rows.map(({ total: _total, ...item }) => item), total: rows[0]?.total ?? 0 };
 }
 
 export interface KioskContext {
@@ -457,7 +480,7 @@ export async function kioskPrompts(ctx: KioskContext, person: StaffRow, pinVerif
     person.userId &&
     (await linkedSopReader(db, workspaceId, person.userId, activeModules))
   ) {
-    sopPrompts = await unacknowledgedSops(db, workspaceId, person.userId);
+    sopPrompts = await unacknowledgedSops(db, workspaceId, person.userId, activeModules);
     if (sopPrompts.total > 0 && pinVerified) {
       promptToken = signPromptToken(ctx.key, {
         s: person.id,
@@ -675,6 +698,7 @@ async function priorOutcome(
   db: Executor,
   workspaceId: string,
   clientId: string,
+  facilityId: string,
 ): Promise<ReplayResult | null> {
   const [event] = await db
     .select({ id: attendanceEvents.id })
@@ -692,7 +716,11 @@ async function priorOutcome(
     );
   if (visit) return { clientId, status: "duplicate" };
   const [rejection] = await db
-    .select({ code: attendanceKioskRejections.code, message: attendanceKioskRejections.message })
+    .select({
+      facilityId: attendanceKioskRejections.facilityId,
+      code: attendanceKioskRejections.code,
+      message: attendanceKioskRejections.message,
+    })
     .from(attendanceKioskRejections)
     .where(
       and(
@@ -700,7 +728,10 @@ async function priorOutcome(
         eq(attendanceKioskRejections.clientId, clientId),
       ),
     );
-  if (rejection) return { clientId, status: "rejected", ...rejection };
+  if (rejection)
+    return rejection.facilityId === facilityId
+      ? { clientId, status: "rejected", code: rejection.code, message: rejection.message }
+      : { clientId, status: "duplicate" };
   return null;
 }
 
@@ -731,6 +762,7 @@ export async function replayOfflineEvents(
   const { db, key, device } = ctx;
   const workspaceId = device.workspaceId;
   const settings = await getAttendanceSettings(db, workspaceId);
+  settings.timeZone = await facilityZone(db, workspaceId, device.facilityId);
   const now = Date.now();
   // Only for entries queued before the kiosk sealed its offset (see `clockCorrection`).
   const legacySkew = now - Date.parse(input.sentAt);
@@ -771,7 +803,7 @@ async function replayOne(
 ): Promise<ReplayResult> {
   const { db, key, device } = ctx;
   const workspaceId = device.workspaceId;
-  const prior = await priorOutcome(db, workspaceId, e.clientId);
+  const prior = await priorOutcome(db, workspaceId, e.clientId, device.facilityId);
   if (prior) return prior;
   const reject = (
     code: string,
@@ -839,7 +871,7 @@ async function replayOne(
       const done = await signInVisitor(
         db,
         workspaceId,
-        { deviceId: device.id, at, offline: true },
+        { facilityId: device.facilityId, deviceId: device.id, at, offline: true },
         { ...visit, clientId: e.clientId },
         { siteRules, hostName },
       );
@@ -858,7 +890,7 @@ async function replayOne(
     const done = await signOutVisitorByName(
       db,
       workspaceId,
-      { deviceId: device.id, at, offline: true },
+      { facilityId: device.facilityId, deviceId: device.id, at, offline: true },
       { ...parsed.data, clientId: e.clientId },
     );
     return { clientId: e.clientId, status: done.repeated ? "duplicate" : "accepted" };
@@ -896,6 +928,7 @@ async function recordRejection(
     .insert(attendanceKioskRejections)
     .values({
       workspaceId: device.workspaceId,
+      facilityId: device.facilityId,
       deviceId: device.id,
       clientId: e.clientId,
       type: e.type,
@@ -910,7 +943,7 @@ async function recordRejection(
   if (!row) {
     // Another request refused the same event first: give its answer.
     return (
-      (await priorOutcome(db, device.workspaceId, e.clientId)) ?? {
+      (await priorOutcome(db, device.workspaceId, e.clientId, device.facilityId)) ?? {
         clientId: e.clientId,
         status: "rejected",
         code,
@@ -929,6 +962,7 @@ export async function listKioskRejections(db: Database, workspaceId: string, inc
   const rows = await db
     .select({
       rejection: attendanceKioskRejections,
+      home: staff.homeFacilityId,
       staffNumber: staff.staffNumber,
       firstName: staff.firstName,
       lastName: staff.lastName,
@@ -940,16 +974,21 @@ export async function listKioskRejections(db: Database, workspaceId: string, inc
     .where(
       and(
         eq(attendanceKioskRejections.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), attendanceKioskRejections.facilityId),
         includeDismissed ? undefined : isNull(attendanceKioskRejections.dismissedAt),
       ),
     )
     .orderBy(desc(attendanceKioskRejections.at))
     .limit(200);
-  return rows.map(({ rejection, staffNumber, firstName, lastName, dismissedByName }) => {
+  return rows.map(({ rejection, home, staffNumber, firstName, lastName, dismissedByName }) => {
     const { workspaceId: _ws, deletedAt: _deleted, updatedAt: _updated, ...rest } = rejection;
     return {
       ...rest,
-      staff: rest.staffId ? { id: rest.staffId, staffNumber, firstName, lastName } : null,
+      staffId: atHome(requestFacilityAccess(workspaceId), home) ? rest.staffId : null,
+      staff:
+        rest.staffId && atHome(requestFacilityAccess(workspaceId), home)
+          ? { id: rest.staffId, staffNumber, firstName, lastName }
+          : null,
       dismissedByName,
     };
   });

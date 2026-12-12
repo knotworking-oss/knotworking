@@ -71,6 +71,7 @@ const rangeMessage = "The end date must be on or after the start date";
 
 export const shiftCreateSchema = z
   .object({
+    facilityId: z.uuid().optional(),
     ...command,
     name,
     startTime: time,
@@ -132,6 +133,7 @@ export const rotaQuerySchema = window(ROTA_WINDOW_DAYS);
 export const staffingQuerySchema = window(ROTA_WINDOW_DAYS);
 export const rotaGenerateSchema = z
   .object({
+    facilityIds: z.array(z.uuid()).min(1).max(300).optional(),
     ...command,
     from: z.iso.date(),
     to: z.iso.date(),

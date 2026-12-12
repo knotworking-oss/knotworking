@@ -5,7 +5,10 @@ import { useWritableFacilities, useFacilitySelection } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 /** An optional group record can only be created by an all-facilities member. */
-export function useRecordFacility(moduleId: "testing" | "defence" | "site", disabled = false) {
+export function useRecordFacility(
+  moduleId: "testing" | "defence" | "site" | "attendance" | "workforce",
+  disabled = false,
+) {
   const facilities = useWritableFacilities(moduleId);
   const { selection } = useFacilitySelection();
   const { facilityAccess } = useWorkspace();

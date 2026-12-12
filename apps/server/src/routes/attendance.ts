@@ -1,4 +1,18 @@
 import {
+  attendanceDevices,
+  attendanceEvents,
+  attendanceKioskRejections,
+  attendanceRollCalls,
+  attendanceVisits,
+} from "@knotworking/db";
+import { and, eq } from "drizzle-orm";
+import { createMiddleware } from "hono/factory";
+import type { Context } from "hono";
+import { assertFacility } from "../middleware/facilities";
+import { notFound } from "../errors";
+import { readFacility } from "../services/facility-time";
+import { chooseNewFacility } from "../services/production-facilities";
+import {
   attendanceBadgeIssueSchema,
   attendanceDeviceCreateSchema,
   attendanceEventCreateSchema,
@@ -48,11 +62,37 @@ import {
 } from "../services/attendance-kiosk";
 import { validate } from "../validate";
 
+const siteQuery = z.object({ facilityId: z.uuid().optional() });
+const site = (c: Context<WorkspaceEnv>, id?: string) =>
+  readFacility(c.var.db, c.var.workspace.id, c.var.user.id, c.var.facilities, id);
+const newSite = (c: Context<WorkspaceEnv>, id: string | undefined, what: string) =>
+  chooseNewFacility(c.var.db, c.var.workspace.id, c.var.user.id, c.var.facilities, id, what);
+
+// These rows keep their original facility for their entire lifetime, including after kiosk revocation.
+function atRecord(
+  table:
+    | typeof attendanceDevices
+    | typeof attendanceEvents
+    | typeof attendanceKioskRejections
+    | typeof attendanceRollCalls
+    | typeof attendanceVisits,
+) {
+  return createMiddleware<WorkspaceEnv>(async (c, next) => {
+    const [record] = await c.var.db
+      .select({ facilityId: table.facilityId })
+      .from(table)
+      .where(and(eq(table.workspaceId, c.var.workspace.id), eq(table.id, c.req.param("id")!)));
+    if (!record) throw notFound("Record");
+    assertFacility(c, record.facilityId, ["GET", "HEAD"].includes(c.req.method) ? "read" : "write");
+    await next();
+  });
+}
+
 const idParam = z.object({ id: z.uuid() });
 const entryParam = z.object({ id: z.uuid(), entryId: z.uuid() });
 const rejectionsQuery = z.object({ include: z.enum(["open", "all"]).default("open") });
 const periodQuery = z
-  .object({ from: z.iso.date(), to: z.iso.date() })
+  .object({ facilityId: z.uuid().optional(), from: z.iso.date(), to: z.iso.date() })
   .refine((p) => p.from <= p.to, { message: "`from` is after `to`", path: ["to"] })
   .refine((p) => Date.parse(p.to) - Date.parse(p.from) <= 92 * 86_400_000, {
     message: "A period is at most 93 days",
@@ -87,21 +127,40 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
   )
 
   // ── On site and roll calls ──
-  .get("/attendance/on-site", async (c) => c.json(await onSite(c.var.db, c.var.workspace.id)))
-  .get("/attendance/roll-calls", async (c) =>
-    c.json({ rollCalls: await listRollCalls(c.var.db, c.var.workspace.id) }),
+  .get("/attendance/on-site", validate("query", siteQuery), async (c) =>
+    c.json(await onSite(c.var.db, c.var.workspace.id, await site(c, c.req.valid("query").facilityId))),
   )
-  .get("/attendance/roll-calls/:id", validate("param", idParam), async (c) =>
+  .get("/attendance/roll-calls", validate("query", siteQuery), async (c) =>
+    c.json({
+      rollCalls: await listRollCalls(
+        c.var.db,
+        c.var.workspace.id,
+        await site(c, c.req.valid("query").facilityId),
+      ),
+    }),
+  )
+  .get("/attendance/roll-calls/:id", validate("param", idParam), atRecord(attendanceRollCalls), async (c) =>
     c.json(await getRollCall(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
   )
   .post("/attendance/roll-calls", forbidTokens, validate("json", rollCallCreateSchema), async (c) => {
     const { kind, notes } = c.req.valid("json");
-    return c.json(await startRollCall(c.var.db, c.var.workspace.id, c.var.user.id, kind, notes), 201);
+    return c.json(
+      await startRollCall(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        kind,
+        notes,
+        await newSite(c, c.req.valid("json").facilityId, "roll call"),
+      ),
+      201,
+    );
   })
   .post(
     "/attendance/roll-calls/:id/entries/:entryId",
     forbidTokens,
     validate("param", entryParam),
+    atRecord(attendanceRollCalls),
     validate("json", rollCallMarkSchema),
     async (c) => {
       const { id, entryId } = c.req.valid("param");
@@ -121,6 +180,7 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     "/attendance/roll-calls/:id/end",
     forbidTokens,
     validate("param", idParam),
+    atRecord(attendanceRollCalls),
     validate("json", rollCallEndSchema),
     async (c) =>
       c.json(
@@ -136,8 +196,17 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
 
   // ── Your own times ──
   .get("/attendance/me", validate("query", periodQuery), async (c) => {
-    const { from, to } = c.req.valid("query");
-    return c.json(await myAttendance(c.var.db, c.var.workspace.id, c.var.user.id, from, to));
+    const { from, to, facilityId } = c.req.valid("query");
+    return c.json(
+      await myAttendance(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        from,
+        to,
+        facilityId ? await site(c, facilityId) : undefined,
+      ),
+    );
   })
 
   // ── Shifts and events ──
@@ -145,7 +214,15 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     "/attendance/shifts",
     requireModuleLevel("attendance", "write"),
     validate("query", attendanceShiftsQuerySchema),
-    async (c) => c.json(await listShifts(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    async (c) =>
+      c.json(
+        await listShifts(
+          c.var.db,
+          c.var.workspace.id,
+          c.req.valid("query"),
+          await site(c, c.req.valid("query").facilityId),
+        ),
+      ),
   )
   .post(
     "/attendance/events",
@@ -159,6 +236,7 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.var.activeModules,
           c.req.valid("json"),
+          await newSite(c, c.req.valid("json").facilityId, "clock event"),
         ),
         201,
       ),
@@ -168,6 +246,7 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     forbidTokens,
     requireModuleLevel("attendance", "manage"),
     validate("param", idParam),
+    atRecord(attendanceEvents),
     validate("json", attendanceVoidSchema),
     async (c) =>
       c.json(
@@ -215,19 +294,29 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     validate("query", periodQuery),
     async (c) => {
       const { from, to } = c.req.valid("query");
-      return c.json({ visits: await listVisits(c.var.db, c.var.workspace.id, from, to) });
+      return c.json({
+        visits: await listVisits(
+          c.var.db,
+          c.var.workspace.id,
+          from,
+          to,
+          await site(c, c.req.valid("query").facilityId),
+        ),
+      });
     },
   )
   .get(
     "/attendance/visits/:id",
     requireModuleLevel("attendance", "write"),
     validate("param", idParam),
+    atRecord(attendanceVisits),
     async (c) => c.json(await getVisit(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
   )
   .post(
     "/attendance/visits/:id/sign-out",
     personOrToken("attendance.visit_sign_out"),
     validate("param", idParam),
+    atRecord(attendanceVisits),
     async (c) =>
       c.json(await signOutVisit(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id)),
   )
@@ -252,6 +341,7 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     forbidTokens,
     requireModuleLevel("attendance", "write"),
     validate("param", idParam),
+    atRecord(attendanceKioskRejections),
     async (c) =>
       c.json(
         await dismissKioskRejection(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id),
@@ -289,13 +379,23 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     requireModuleLevel("attendance", "manage"),
     validate("json", attendanceDeviceCreateSchema),
     async (c) =>
-      c.json(await createDevice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json").name), 201),
+      c.json(
+        await createDevice(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("json").name,
+          await newSite(c, c.req.valid("json").facilityId, "kiosk"),
+        ),
+        201,
+      ),
   )
   .post(
     "/attendance/devices/:id/pairing-code",
     forbidTokens,
     requireModuleLevel("attendance", "manage"),
     validate("param", idParam),
+    atRecord(attendanceDevices),
     async (c) => c.json(await renewPairingCode(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
   )
   .delete(
@@ -303,6 +403,7 @@ export const attendanceRoutes = new Hono<WorkspaceEnv>()
     forbidTokens,
     requireModuleLevel("attendance", "manage"),
     validate("param", idParam),
+    atRecord(attendanceDevices),
     async (c) =>
       c.json(await revokeDevice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("param").id)),
   );

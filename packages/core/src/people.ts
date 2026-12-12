@@ -75,6 +75,7 @@ const staffNumber = z
 const pin = z.string().regex(sixDigits, `A PIN is exactly ${STAFF_PIN_LENGTH} digits`);
 
 const staffFields = {
+  homeFacilityId: z.uuid().nullable(),
   staffNumber,
   firstName: z.string().trim().min(1).max(100),
   lastName: z.string().trim().min(1).max(100),
@@ -99,6 +100,7 @@ const datesInOrder = (s: { startDate?: string | null; endDate?: string | null })
 
 export const staffCreateSchema = z
   .object({
+    homeFacilityId: staffFields.homeFacilityId.optional(),
     id: z.uuid().optional(),
     /** Default: the next free number (`nextStaffNumber`). */
     staffNumber: staffFields.staffNumber.optional(),

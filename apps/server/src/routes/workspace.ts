@@ -1,3 +1,4 @@
+import { filterStaffChanges } from "../services/staff-facilities";
 import {
   bootstrapQuerySchema,
   hasModuleLevel,
@@ -142,6 +143,7 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
         filterChangesByModule(modules, filterChangesByFacility(facilities, stamped)),
       );
       changes = hideInvisibleFacilityRefs(facilities, changes);
+      changes = await filterStaffChanges(tx, c.var.workspace.id, facilities, changes);
       changes = await filterPlanChanges(tx, c.var.workspace.id, facilities, changes);
       changes = await hideInvisibleWorkCentreRefs(tx, c.var.workspace.id, facilities, changes);
       if (viewer.role === "guest") changes = changes.map(hideEmails);

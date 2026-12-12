@@ -4,8 +4,9 @@
  */
 import type { JobRoleStatus, StaffStatus } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { date, index, integer, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { date, foreignKey, index, integer, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 
 /**
@@ -21,6 +22,7 @@ export const staff = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    homeFacilityId: uuid("home_facility_id"),
     staffNumber: text("staff_number").notNull(),
     firstName: text("first_name").notNull(),
     lastName: text("last_name").notNull(),
@@ -43,6 +45,13 @@ export const staff = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "staff_workspace_home_facility_fk",
+      columns: [t.workspaceId, t.homeFacilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("staff_home_facility_idx").on(t.workspaceId, t.homeFacilityId),
+
     // Deliberately not partial: a number is never reused, even after a delete.
     uniqueIndex("staff_workspace_number_key").on(t.workspaceId, t.staffNumber),
     uniqueIndex("staff_workspace_user_key")

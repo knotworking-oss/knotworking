@@ -1,3 +1,8 @@
+import { writableAccess } from "./production-facilities";
+import { currentClockIn, visibleStaff, atHome, staffHome } from "./staff-facilities";
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { facilityPredicate } from "../middleware/facilities";
+import { facilityZone, facilityZoneMap } from "./facility-time";
 import { createHash, randomBytes, randomInt } from "node:crypto";
 import {
   activeWorkspaceModules,
@@ -24,6 +29,7 @@ import {
   type AttendanceSettingsUpdateInput,
   type AttendanceShiftsQuery,
   type ClockKind,
+  type FacilityAccess,
   type KioskVisitorInput,
   type KioskVisitorSignInInput,
   type ModuleAccessMap,
@@ -127,7 +133,15 @@ export async function updateAttendanceSettings(
 const recorder = alias(users, "recorder");
 const voider = alias(users, "voider");
 
-async function eventsBetween(db: Executor, workspaceId: string, from: Date, to: Date, staffIds?: string[]) {
+async function eventsBetween(
+  db: Executor,
+  workspaceId: string,
+  from: Date,
+  to: Date,
+  staffIds?: string[],
+  facilityId?: string,
+  access?: FacilityAccess,
+) {
   return db
     .select({
       event: attendanceEvents,
@@ -142,6 +156,8 @@ async function eventsBetween(db: Executor, workspaceId: string, from: Date, to: 
     .where(
       and(
         eq(attendanceEvents.workspaceId, workspaceId),
+        facilityId ? eq(attendanceEvents.facilityId, facilityId) : undefined,
+        access ? facilityPredicate(access, attendanceEvents.facilityId) : undefined,
         gte(attendanceEvents.at, from),
         lt(attendanceEvents.at, to),
         staffIds ? inArray(attendanceEvents.staffId, staffIds) : undefined,
@@ -170,19 +186,55 @@ const periodWindow = (from: string, to: string, settings: AttendanceSettings) =>
 });
 
 interface ShiftsScope {
+  access?: FacilityAccess;
+  facilityId?: string;
   from: string;
   to: string;
   staffIds?: string[];
   department?: string;
 }
 
+// Pair only within a site, then combine in time order for whole-employer overtime and payroll.
+function shiftsByFacility(
+  rows: Awaited<ReturnType<typeof eventsBetween>>,
+  settings: AttendanceSettings,
+  now: Date,
+  zones?: Map<string, string>,
+) {
+  const groups = new Map<string, typeof rows>();
+  for (const row of rows) {
+    const id = row.event.facilityId;
+    const group = groups.get(id) ?? [];
+    group.push(row);
+    groups.set(id, group);
+  }
+  return [...groups]
+    .flatMap(([facilityId, group]) =>
+      buildShifts(
+        group.map((r) => r.event),
+        { ...settings, timeZone: zones?.get(facilityId) ?? settings.timeZone },
+        now,
+      ).map((shift) => ({ ...shift, facilityId })),
+    )
+    .sort((a, b) => (a.start ?? a.end!).localeCompare(b.start ?? b.end!));
+}
+
 /** Shifts per person whose day falls in [from, to] (local dates), with the events behind them. */
 async function shiftsFor(db: Executor, workspaceId: string, scope: ShiftsScope, now = new Date()) {
   const settings = await getAttendanceSettings(db, workspaceId);
+  if (scope.facilityId) settings.timeZone = await facilityZone(db, workspaceId, scope.facilityId);
   // From the Monday of the first week: overtime counts whole weeks (see `splitOvertime`).
   const weekFrom = weekStart(scope.from);
   const window = periodWindow(weekFrom, scope.to, settings);
-  const rows = await eventsBetween(db, workspaceId, window.start, window.end, scope.staffIds);
+  const rows = await eventsBetween(
+    db,
+    workspaceId,
+    window.start,
+    window.end,
+    scope.staffIds,
+    scope.facilityId,
+    scope.access,
+  );
   const byStaff = new Map<string, typeof rows>();
   for (const r of rows) {
     const list = byStaff.get(r.event.staffId) ?? [];
@@ -193,6 +245,7 @@ async function shiftsFor(db: Executor, workspaceId: string, scope: ShiftsScope, 
   const people = ids.length
     ? await db
         .select({
+          home: staff.homeFacilityId,
           id: staff.id,
           staffNumber: staff.staffNumber,
           firstName: staff.firstName,
@@ -205,19 +258,16 @@ async function shiftsFor(db: Executor, workspaceId: string, scope: ShiftsScope, 
         .where(
           and(
             inArray(staff.id, ids),
+            scope.department ? staffHome(requestFacilityAccess(workspaceId)) : undefined,
             scope.department ? sql`lower(${staff.department}) = lower(${scope.department})` : undefined,
           ),
         )
         .orderBy(asc(staff.lastName), asc(staff.firstName))
     : [];
   const inPeriod = (s: Shift) => s.date >= scope.from && s.date <= scope.to;
-  const result = people.map((person) => {
+  const result = people.map(({ home, ...person }) => {
     const events = byStaff.get(person.id) ?? [];
-    const all = buildShifts(
-      events.map((e) => e.event),
-      settings,
-      now,
-    );
+    const all = shiftsByFacility(events, settings, now);
     const shifts = all.filter(inPeriod);
     const used = new Set(shifts.flatMap((s) => [s.inEventId, s.outEventId]));
     const split = splitOvertime(
@@ -226,7 +276,10 @@ async function shiftsFor(db: Executor, workspaceId: string, scope: ShiftsScope, 
       scope.from,
     );
     return {
-      staff: person,
+      staff:
+        scope.facilityId && !atHome(requestFacilityAccess(workspaceId), home)
+          ? { ...person, staffNumber: "", department: null, payrollReference: null }
+          : person,
       shifts,
       // Events behind the shifts shown, voided ones included (kept and marked).
       events: events
@@ -276,12 +329,9 @@ export async function missedClockOuts(
     .from(staff)
     .where(and(inArray(staff.id, [...byStaff.keys()]), isNull(staff.deletedAt)));
   const maxMs = settings.maxShiftHours * 3_600_000;
+  const zones = await facilityZoneMap(db, workspaceId);
   return people.flatMap((person) =>
-    buildShifts(
-      byStaff.get(person.id)!.map((e) => e.event),
-      settings,
-      now,
-    )
+    shiftsByFacility(byStaff.get(person.id)!, settings, now, zones)
       // `buildShifts` also flags a clock-in followed by another clock-in at once; the person may
       // still be in the middle of that shift, so wait for the maximum shift to pass either way.
       .filter(
@@ -292,12 +342,24 @@ export async function missedClockOuts(
           s.date >= since &&
           Date.parse(s.start) + maxMs <= now.getTime(),
       )
-      .map((s) => ({ staff: person, inEventId: s.inEventId!, start: s.start!, date: s.date })),
+      .map((s) => ({
+        staff: person,
+        facilityId: s.facilityId,
+        inEventId: s.inEventId!,
+        start: s.start!,
+        date: s.date,
+      })),
   );
 }
 
-export async function listShifts(db: Database, workspaceId: string, query: AttendanceShiftsQuery) {
+export async function listShifts(
+  db: Database,
+  workspaceId: string,
+  query: AttendanceShiftsQuery,
+  facilityId: string,
+) {
   const { settings, people } = await shiftsFor(db, workspaceId, {
+    facilityId,
     from: query.from,
     to: query.to,
     ...(query.staffId ? { staffIds: [query.staffId] } : {}),
@@ -305,10 +367,11 @@ export async function listShifts(db: Database, workspaceId: string, query: Atten
   });
   const rows = query.issues === "true" ? people.filter((p) => p.totals.issues > 0) : people;
   return {
+    facilityId,
     from: query.from,
     to: query.to,
     timeZone: settings.timeZone,
-    people: rows,
+    people: rows.map(({ staff: { payrollReference: _payroll, ...staff }, ...rest }) => ({ ...rest, staff })),
     issues: rows.reduce((n, p) => n + p.totals.issues, 0),
   };
 }
@@ -320,22 +383,40 @@ export async function myAttendance(
   userId: string,
   from: string,
   to: string,
+  facilityId?: string,
 ) {
   const [me] = await db
     .select({ id: staff.id })
     .from(staff)
     .where(and(eq(staff.workspaceId, workspaceId), eq(staff.userId, userId), isNull(staff.deletedAt)));
   if (!me) return { linked: false as const, from, to, shifts: [], totals: null };
-  const { people } = await shiftsFor(db, workspaceId, { from, to, staffIds: [me.id] });
+  const { people } = await shiftsFor(db, workspaceId, {
+    from,
+    to,
+    staffIds: [me.id],
+    ...(facilityId ? { facilityId } : {}),
+  });
   const mine = people[0];
-  return { linked: true as const, from, to, shifts: mine?.shifts ?? [], totals: mine?.totals ?? null };
+  const access = requestFacilityAccess(workspaceId);
+  const shifts = (mine?.shifts ?? []).map(({ facilityId, ...shift }) => ({
+    ...shift,
+    ...(atHome(access, facilityId) ? { facilityId } : {}),
+  }));
+  return { linked: true as const, from, to, shifts, totals: mine?.totals ?? null };
 }
 
 async function findStaffMember(db: Executor, workspaceId: string, staffId: string) {
   const [row] = await db
     .select()
     .from(staff)
-    .where(and(eq(staff.id, staffId), eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt)));
+    .where(
+      and(
+        eq(staff.id, staffId),
+        eq(staff.workspaceId, workspaceId),
+        isNull(staff.deletedAt),
+        visibleStaff(writableAccess(requestFacilityAccess(workspaceId))),
+      ),
+    );
   if (!row) throw notFound("Staff member");
   return row;
 }
@@ -395,6 +476,7 @@ export async function createManualEvent(
   actorId: string,
   active: readonly ModuleId[],
   input: AttendanceEventCreateInput,
+  facilityId: string,
 ) {
   const at = new Date(input.at);
   if (at.getTime() > Date.now() + 5 * 60_000) throw badRequest("A clock event can't be in the future");
@@ -412,6 +494,7 @@ export async function createManualEvent(
       .insert(attendanceEvents)
       .values({
         workspaceId,
+        facilityId,
         staffId: input.staffId,
         kind: input.kind,
         at,
@@ -610,7 +693,18 @@ const VISIT_STALE_HOURS = 24;
  * visitors signed in today. Older open clock-ins and visits are listed apart as `possiblyLeft`
  * (they forgot to clock or sign out): in an evacuation they are checked too.
  */
-export async function onSite(db: Executor, workspaceId: string, now = new Date()) {
+export async function onSite(db: Executor, workspaceId: string, facilityId: string, now = new Date()) {
+  const here = await siteRoster(db, workspaceId, facilityId, now);
+  const access = requestFacilityAccess(workspaceId);
+  const mask = ({ home, ...person }: (typeof here.staff)[number]) =>
+    atHome(access, home) ? person : { ...person, staffNumber: "", department: null };
+  return {
+    ...here,
+    staff: here.staff.map(mask),
+    possiblyLeft: { ...here.possiblyLeft, staff: here.possiblyLeft.staff.map(mask) },
+  };
+}
+async function siteRoster(db: Executor, workspaceId: string, facilityId: string, now: Date) {
   const settings = await getAttendanceSettings(db, workspaceId);
   const latest = await db
     .selectDistinctOn([attendanceEvents.staffId], {
@@ -619,12 +713,21 @@ export async function onSite(db: Executor, workspaceId: string, now = new Date()
       at: attendanceEvents.at,
     })
     .from(attendanceEvents)
-    .where(and(eq(attendanceEvents.workspaceId, workspaceId), isNull(attendanceEvents.voidedAt)))
+    .where(
+      and(
+        eq(attendanceEvents.workspaceId, workspaceId),
+        eq(attendanceEvents.facilityId, facilityId),
+        isNull(attendanceEvents.voidedAt),
+        eq(attendanceEvents.kind, "in"),
+        currentClockIn,
+      ),
+    )
     .orderBy(attendanceEvents.staffId, desc(attendanceEvents.at), desc(attendanceEvents.id));
   const inside = latest.filter((l) => l.kind === "in");
   const people = inside.length
     ? await db
         .select({
+          home: staff.homeFacilityId,
           id: staff.id,
           staffNumber: staff.staffNumber,
           firstName: staff.firstName,
@@ -646,12 +749,21 @@ export async function onSite(db: Executor, workspaceId: string, now = new Date()
   const since = new Map(inside.map((l) => [l.staffId, l.at]));
   const max = settings.maxShiftHours * 3_600_000;
   const staffRows = people
-    .map((p) => ({ ...p, since: since.get(p.id)! }))
+    .map((p) => ({
+      ...p,
+      since: since.get(p.id)!,
+    }))
     .sort((a, b) => a.lastName.localeCompare(b.lastName) || a.firstName.localeCompare(b.firstName));
   const visits = await db
     .select()
     .from(attendanceVisits)
-    .where(and(eq(attendanceVisits.workspaceId, workspaceId), isNull(attendanceVisits.signedOutAt)))
+    .where(
+      and(
+        eq(attendanceVisits.workspaceId, workspaceId),
+        eq(attendanceVisits.facilityId, facilityId),
+        isNull(attendanceVisits.signedOutAt),
+      ),
+    )
     .orderBy(asc(attendanceVisits.lastName), asc(attendanceVisits.firstName));
   const visitStale = VISIT_STALE_HOURS * 3_600_000;
   const visitView = (v: (typeof visits)[number]) => ({
@@ -666,6 +778,8 @@ export async function onSite(db: Executor, workspaceId: string, now = new Date()
     since: v.signedInAt,
   });
   return {
+    facilityId,
+    timeZone: await facilityZone(db, workspaceId, facilityId),
     at: now,
     staff: staffRows.filter((s) => now.getTime() - s.since.getTime() <= max),
     visitors: visits.filter((v) => now.getTime() - v.signedInAt.getTime() <= visitStale).map(visitView),
@@ -681,13 +795,15 @@ export async function onSite(db: Executor, workspaceId: string, now = new Date()
 const starter = alias(users, "starter");
 const ender = alias(users, "ender");
 
-export async function listRollCalls(db: Database, workspaceId: string) {
+export async function listRollCalls(db: Database, workspaceId: string, facilityId: string) {
   const calls = await db
     .select({ call: attendanceRollCalls, startedByName: starter.name, endedByName: ender.name })
     .from(attendanceRollCalls)
     .leftJoin(starter, eq(starter.id, attendanceRollCalls.startedBy))
     .leftJoin(ender, eq(ender.id, attendanceRollCalls.endedBy))
-    .where(eq(attendanceRollCalls.workspaceId, workspaceId))
+    .where(
+      and(eq(attendanceRollCalls.workspaceId, workspaceId), eq(attendanceRollCalls.facilityId, facilityId)),
+    )
     .orderBy(desc(attendanceRollCalls.startedAt))
     .limit(50);
   const ids = calls.map((c) => c.call.id);
@@ -715,6 +831,16 @@ export async function listRollCalls(db: Database, workspaceId: string) {
   });
 }
 
+/** Store a consistent snapshot, then mask staff numbers for each reader, including mark responses. */
+function rollDetail(
+  workspaceId: string,
+  entry: typeof attendanceRollCallEntries.$inferSelect,
+  home: string | null,
+) {
+  if (entry.visitId || (atHome(requestFacilityAccess(workspaceId), home) && entry.staffId))
+    return entry.detail;
+  return entry.detail?.replace(/^\d{6}(?: · )?/, "") || null;
+}
 export async function getRollCall(db: Executor, workspaceId: string, id: string) {
   const [found] = await db
     .select({ call: attendanceRollCalls, startedByName: starter.name, endedByName: ender.name })
@@ -725,8 +851,9 @@ export async function getRollCall(db: Executor, workspaceId: string, id: string)
   if (!found) throw notFound("Roll call");
   const marker = alias(users, "marker");
   const entries = await db
-    .select({ entry: attendanceRollCallEntries, markedByName: marker.name })
+    .select({ entry: attendanceRollCallEntries, home: staff.homeFacilityId, markedByName: marker.name })
     .from(attendanceRollCallEntries)
+    .leftJoin(staff, eq(staff.id, attendanceRollCallEntries.staffId))
     .leftJoin(marker, eq(marker.id, attendanceRollCallEntries.markedBy))
     .where(eq(attendanceRollCallEntries.rollCallId, id))
     .orderBy(asc(attendanceRollCallEntries.name));
@@ -735,9 +862,9 @@ export async function getRollCall(db: Executor, workspaceId: string, id: string)
     ...call,
     startedByName: found.startedByName,
     endedByName: found.endedByName,
-    entries: entries.map(({ entry, markedByName }) => {
+    entries: entries.map(({ entry, home, markedByName }) => {
       const { workspaceId: _w, deletedAt: _d, ...rest } = entry;
-      return { ...rest, markedByName };
+      return { ...rest, detail: rollDetail(workspaceId, entry, home), markedByName };
     }),
   };
 }
@@ -752,6 +879,7 @@ export async function startRollCall(
   actorId: string,
   kind: RollCallKind,
   notes: string | null | undefined,
+  facilityId: string,
 ) {
   const id = await db.transaction(async (tx) => {
     // Two marshals pressing at once: the second waits here, then sees the first one open.
@@ -759,11 +887,17 @@ export async function startRollCall(
     const [open] = await tx
       .select({ id: attendanceRollCalls.id })
       .from(attendanceRollCalls)
-      .where(and(eq(attendanceRollCalls.workspaceId, workspaceId), isNull(attendanceRollCalls.endedAt)))
+      .where(
+        and(
+          eq(attendanceRollCalls.workspaceId, workspaceId),
+          eq(attendanceRollCalls.facilityId, facilityId),
+          isNull(attendanceRollCalls.endedAt),
+        ),
+      )
       .for("update");
     if (open) throw new ApiError(409, "roll_call_open", "A roll call is already running", { id: open.id });
-    const here = await onSite(tx, workspaceId);
-    const { timeZone } = await getAttendanceSettings(tx, workspaceId);
+    const here = await siteRoster(tx, workspaceId, facilityId, new Date());
+    const { timeZone } = here;
     const sinceText = (at: Date) =>
       new Intl.DateTimeFormat("en-GB", {
         timeZone,
@@ -775,7 +909,7 @@ export async function startRollCall(
     const now = new Date();
     const [call] = await tx
       .insert(attendanceRollCalls)
-      .values({ workspaceId, kind, startedAt: now, startedBy: actorId, notes: notes ?? null })
+      .values({ workspaceId, facilityId, kind, startedAt: now, startedBy: actorId, notes: notes ?? null })
       .returning();
     const staffEntries = [...here.staff, ...here.possiblyLeft.staff].map((s) => ({
       workspaceId,
@@ -819,7 +953,10 @@ export async function markRollCallEntry(
       .returning();
     if (!entry) throw notFound("Roll call entry");
     const { workspaceId: _ws, deletedAt: _deleted, ...rest } = entry;
-    return rest;
+    const [person] = entry.staffId
+      ? await tx.select({ home: staff.homeFacilityId }).from(staff).where(eq(staff.id, entry.staffId))
+      : [];
+    return { ...rest, detail: rollDetail(workspaceId, entry, person?.home ?? null) };
   });
 }
 
@@ -911,6 +1048,7 @@ async function resolveVisitorHost(
 
 /** Where a sign-in or sign-out came from: a kiosk now, or a kiosk replaying what it queued offline. */
 export interface VisitOrigin {
+  facilityId: string;
   deviceId: string | null;
   /** The visitor's time; default now. Replays pass the (corrected) time it happened. */
   at?: Date;
@@ -953,8 +1091,15 @@ async function purgeOldVisits(db: Executor, workspaceId: string, months: number)
     );
 }
 
-export async function listVisits(db: Database, workspaceId: string, from: string, to: string) {
+export async function listVisits(
+  db: Database,
+  workspaceId: string,
+  from: string,
+  to: string,
+  facilityId: string,
+) {
   const settings = await getAttendanceSettings(db, workspaceId);
+  settings.timeZone = await facilityZone(db, workspaceId, facilityId);
   await purgeOldVisits(db, workspaceId, settings.visitorRetentionMonths);
   const window = periodWindow(from, to, { ...settings, maxShiftHours: 0 });
   const rows = await db
@@ -963,6 +1108,7 @@ export async function listVisits(db: Database, workspaceId: string, from: string
     .where(
       and(
         eq(attendanceVisits.workspaceId, workspaceId),
+        eq(attendanceVisits.facilityId, facilityId),
         gte(attendanceVisits.signedInAt, window.start),
         lte(attendanceVisits.signedInAt, window.end),
       ),
@@ -1026,6 +1172,8 @@ export async function signInVisitor(
         .where(
           and(eq(attendanceVisits.workspaceId, workspaceId), eq(attendanceVisits.clientId, input.clientId)),
         );
+      if (prior && prior.facilityId !== origin.facilityId)
+        throw new ApiError(409, "visit_id_conflict", "This visit request id was already used");
       if (prior) return { receipt: { ...visitReceipt(prior), repeated: true }, notified: [] };
     }
     let host: Awaited<ReturnType<typeof resolveVisitorHost>> & { hostMissing?: boolean };
@@ -1072,6 +1220,7 @@ export async function signInVisitor(
         ...hostColumns,
         ...record,
         signedInAt: at,
+        facilityId: origin.facilityId,
         deviceId: origin.deviceId,
         clientId: input.clientId ?? null,
         offline: origin.offline ?? false,
@@ -1107,6 +1256,7 @@ export async function signOutVisitorByName(
         .where(
           and(
             eq(attendanceVisits.workspaceId, workspaceId),
+            eq(attendanceVisits.facilityId, origin.facilityId),
             eq(attendanceVisits.signOutClientId, input.clientId),
           ),
         );
@@ -1119,6 +1269,7 @@ export async function signOutVisitorByName(
       .where(
         and(
           eq(attendanceVisits.workspaceId, workspaceId),
+          eq(attendanceVisits.facilityId, origin.facilityId),
           isNull(attendanceVisits.signedOutAt),
           lte(attendanceVisits.signedInAt, at),
           sql`lower(${attendanceVisits.firstName}) = lower(${input.firstName})`,
@@ -1164,6 +1315,7 @@ export async function signOutVisit(db: Database, workspaceId: string, actorId: s
 
 type DeviceRow = typeof attendanceDevices.$inferSelect;
 const deviceView = (d: DeviceRow) => ({
+  facilityId: d.facilityId,
   id: d.id,
   name: d.name,
   pairedAt: d.pairedAt,
@@ -1180,19 +1332,32 @@ export async function listDevices(db: Database, workspaceId: string) {
   const rows = await db
     .select()
     .from(attendanceDevices)
-    .where(and(eq(attendanceDevices.workspaceId, workspaceId), isNull(attendanceDevices.deletedAt)))
+    .where(
+      and(
+        eq(attendanceDevices.workspaceId, workspaceId),
+        facilityPredicate(requestFacilityAccess(workspaceId), attendanceDevices.facilityId),
+        isNull(attendanceDevices.deletedAt),
+      ),
+    )
     .orderBy(asc(attendanceDevices.revokedAt), asc(attendanceDevices.name));
   return rows.map(deviceView);
 }
 
 /** A new kiosk with a one-time pairing code (returned once, valid for `KIOSK_PAIRING_MINUTES`). */
-export async function createDevice(db: Database, workspaceId: string, actorId: string, name: string) {
+export async function createDevice(
+  db: Database,
+  workspaceId: string,
+  actorId: string,
+  name: string,
+  facilityId: string,
+) {
   const code = newPairingCode();
   const [row] = await db
     .insert(attendanceDevices)
     .values({
       workspaceId,
       name,
+      facilityId,
       createdBy: actorId,
       pairingCodeHash: sha256(code),
       pairingExpiresAt: new Date(Date.now() + KIOSK_PAIRING_MINUTES * 60_000),
@@ -1282,6 +1447,7 @@ export async function pairDevice(db: Database, code: string, available: readonly
 }
 
 export interface KioskDevice {
+  facilityId: string;
   id: string;
   name: string;
   workspaceId: string;
@@ -1313,6 +1479,7 @@ export async function authenticateDevice(db: Database, token: string): Promise<K
       .where(eq(attendanceDevices.id, row.device.id));
   }
   return {
+    facilityId: row.device.facilityId,
     id: row.device.id,
     name: row.device.name,
     workspaceId: row.device.workspaceId,
@@ -1323,20 +1490,26 @@ export async function authenticateDevice(db: Database, token: string): Promise<K
 // ─── Kiosk clocking ──────────────────────────────────────────────────────────
 
 /** A person's latest live clock event. */
-export async function lastClockEvent(db: Executor, staffId: string) {
+export async function lastClockEvent(db: Executor, staffId: string, facilityId: string) {
   const [row] = await db
     .select({ id: attendanceEvents.id, kind: attendanceEvents.kind, at: attendanceEvents.at })
     .from(attendanceEvents)
-    .where(and(eq(attendanceEvents.staffId, staffId), isNull(attendanceEvents.voidedAt)))
+    .where(
+      and(
+        eq(attendanceEvents.staffId, staffId),
+        eq(attendanceEvents.facilityId, facilityId),
+        isNull(attendanceEvents.voidedAt),
+      ),
+    )
     .orderBy(desc(attendanceEvents.at), desc(attendanceEvents.id))
     .limit(1);
   return row ?? null;
 }
 
-export async function kioskExpected(db: Executor, workspaceId: string, staffId: string) {
+export async function kioskExpected(db: Executor, workspaceId: string, staffId: string, facilityId: string) {
   const [settings, last] = await Promise.all([
     getAttendanceSettings(db, workspaceId),
-    lastClockEvent(db, staffId),
+    lastClockEvent(db, staffId, facilityId),
   ]);
   return { expected: expectedClockKind(last, settings.maxShiftHours), last };
 }
@@ -1360,13 +1533,13 @@ export async function kioskClock(
     if (clientId) {
       const prior = await eventByClientId(tx, device.workspaceId, clientId);
       if (prior) {
-        if (prior.staffId !== staffId || prior.kind !== kind) {
+        if (prior.facilityId !== device.facilityId || prior.staffId !== staffId || prior.kind !== kind) {
           throw new ApiError(409, "clock_id_conflict", "This clock request id was already used");
         }
         return { id: prior.id, kind: prior.kind, at: prior.at, repeated: true };
       }
     }
-    const last = await lastClockEvent(tx, staffId);
+    const last = await lastClockEvent(tx, staffId, device.facilityId);
     if (last && last.kind === kind && Date.now() - last.at.getTime() < 2 * 60_000) {
       return { id: last.id, kind, at: last.at, repeated: true };
     }
@@ -1378,6 +1551,7 @@ export async function kioskClock(
         kind,
         at: new Date(),
         source: "kiosk",
+        facilityId: device.facilityId,
         deviceId: device.id,
         clientId: clientId ?? null,
       })
@@ -1396,6 +1570,7 @@ export async function lockKioskClientId(tx: Executor, workspaceId: string, clien
 async function eventByClientId(db: Executor, workspaceId: string, clientId: string) {
   const [row] = await db
     .select({
+      facilityId: attendanceEvents.facilityId,
       id: attendanceEvents.id,
       staffId: attendanceEvents.staffId,
       kind: attendanceEvents.kind,
@@ -1447,8 +1622,14 @@ export async function addOfflineClockEvent(
   return db.transaction(async (tx) => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${staffId}, 1))`);
     const prior = await eventByClientId(tx, device.workspaceId, clientId);
+    if (prior && prior.facilityId !== device.facilityId)
+      throw new ApiError(409, "clock_id_conflict", "This clock request id was already used");
     if (prior) return { status: "duplicate", id: prior.id, at: prior.at };
-    const live = and(eq(attendanceEvents.staffId, staffId), isNull(attendanceEvents.voidedAt));
+    const live = and(
+      eq(attendanceEvents.facilityId, device.facilityId),
+      eq(attendanceEvents.staffId, staffId),
+      isNull(attendanceEvents.voidedAt),
+    );
     const pick = { id: attendanceEvents.id, kind: attendanceEvents.kind, at: attendanceEvents.at };
     const [prev] = await tx
       .select(pick)
@@ -1498,6 +1679,7 @@ export async function addOfflineClockEvent(
         kind,
         at,
         source: "kiosk",
+        facilityId: device.facilityId,
         deviceId: device.id,
         clientId,
         offline: true,

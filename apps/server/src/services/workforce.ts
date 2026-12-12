@@ -1,3 +1,5 @@
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { staffHome, assertStaffWrite } from "./staff-facilities";
 import {
   absenceCreateSchema,
   absenceHrCreateSchema,
@@ -32,7 +34,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { ApiError, notFound } from "../errors";
-import { executeLedgerCommand } from "./ledger-command";
+import { workforceCommand } from "./workforce-command";
 import { workspaceToday } from "./time-zone";
 type Absence = typeof absences.$inferSelect;
 const conflict = (message: string) => new ApiError(409, "workforce_conflict", message);
@@ -67,13 +69,26 @@ async function findPerson(db: Executor, ws: string, id: string) {
     .from(staff)
     .where(and(eq(staff.workspaceId, ws), eq(staff.id, id), isNull(staff.deletedAt)));
   if (!p) throw notFound("Staff member");
+  assertStaffWrite(requestFacilityAccess(ws), p.homeFacilityId, "Staff member");
   return p;
 }
 async function findAbsence(db: Executor, ws: string, id: string) {
   const [row] = await db
     .select()
     .from(absences)
-    .where(and(eq(absences.workspaceId, ws), eq(absences.id, id)));
+    .where(
+      and(
+        eq(absences.workspaceId, ws),
+        eq(absences.id, id),
+        inArray(
+          absences.staffId,
+          db
+            .select({ id: staff.id })
+            .from(staff)
+            .where(and(eq(staff.workspaceId, ws), staffHome(requestFacilityAccess(ws)))),
+        ),
+      ),
+    );
   if (!row) throw notFound("Absence");
   return row;
 }
@@ -168,7 +183,7 @@ async function create(
   requestedBy: string | null,
   input: z.infer<typeof absenceCreateSchema> & { hrNote?: string },
 ) {
-  const p = await findPerson(tx, ws, staffId);
+  const p = requestedBy ? await ownStaff(tx, ws, actor) : await findPerson(tx, ws, staffId);
   await validDates(tx, ws, p, input);
   await noOverlap(tx, ws, staffId, input.startOn, input.endOn, undefined, input.kind === "sickness");
   const [row] = await tx
@@ -214,7 +229,7 @@ export async function submitMyAbsence(
   input: z.infer<typeof absenceCreateSchema>,
 ) {
   await ownStaff(db, ws, actor); // Also recheck before replaying a receipt.
-  return executeLedgerCommand(db, ws, actor, "workforce.self.submit", input, input, async (tx) => {
+  return workforceCommand(db, ws, actor, "workforce.self.submit", input, input, async (tx) => {
     const p = await ownStaff(tx, ws, actor);
     return ownView(await create(tx, ws, actor, p.id, actor, input));
   });
@@ -233,29 +248,21 @@ export async function withdrawMyAbsence(
     return row;
   }
   await owned(db);
-  return executeLedgerCommand(
-    db,
-    ws,
-    actor,
-    "workforce.self.withdraw",
-    input,
-    { id, ...input },
-    async (tx) => {
-      const row = await owned(tx);
-      reviewed(row, input.expectedRevision);
-      if (row.state !== "pending" || row.kind === "sickness")
-        throw conflict(
-          "Only pending leave can be withdrawn. Ask HR to correct an approved or sickness record.",
-        );
-      const [updated] = await tx
-        .update(absences)
-        .set({ state: "cancelled", revision: row.revision + 1, updatedAt: new Date() })
-        .where(eq(absences.id, id))
-        .returning();
-      await audit(tx, ws, actor, updated!, "withdrawn", input.reason);
-      return ownView(updated!);
-    },
-  );
+  return workforceCommand(db, ws, actor, "workforce.self.withdraw", input, { id, ...input }, async (tx) => {
+    const row = await owned(tx);
+    reviewed(row, input.expectedRevision);
+    if (row.state !== "pending" || row.kind === "sickness")
+      throw conflict(
+        "Only pending leave can be withdrawn. Ask HR to correct an approved or sickness record.",
+      );
+    const [updated] = await tx
+      .update(absences)
+      .set({ state: "cancelled", revision: row.revision + 1, updatedAt: new Date() })
+      .where(eq(absences.id, id))
+      .returning();
+    await audit(tx, ws, actor, updated!, "withdrawn", input.reason);
+    return ownView(updated!);
+  });
 }
 export async function createHrAbsence(
   db: Database,
@@ -263,7 +270,7 @@ export async function createHrAbsence(
   actor: string,
   input: z.infer<typeof absenceHrCreateSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actor, "workforce.hr.submit", input, input, (tx) =>
+  return workforceCommand(db, ws, actor, "workforce.hr.submit", input, input, (tx) =>
     create(tx, ws, actor, input.staffId, null, input),
   );
 }
@@ -286,6 +293,7 @@ export async function listHrAbsences(
       and(
         eq(absences.workspaceId, ws),
         eq(staff.workspaceId, ws),
+        staffHome(requestFacilityAccess(ws)),
         query.state ? eq(absences.state, query.state) : undefined,
         query.staffId ? eq(absences.staffId, query.staffId) : undefined,
       ),
@@ -314,7 +322,7 @@ export async function decideAbsence(
   id: string,
   input: z.infer<typeof absenceDecisionSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actor, "workforce.hr.decide", input, { id, ...input }, async (tx) => {
+  return workforceCommand(db, ws, actor, "workforce.hr.decide", input, { id, ...input }, async (tx) => {
     const row = await findAbsence(tx, ws, id);
     reviewed(row, input.expectedRevision);
     const p = await findPerson(tx, ws, row.staffId);
@@ -357,7 +365,7 @@ export async function correctAbsence(
   id: string,
   input: z.infer<typeof absenceCorrectSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actor, "workforce.hr.correct", input, { id, ...input }, async (tx) => {
+  return workforceCommand(db, ws, actor, "workforce.hr.correct", input, { id, ...input }, async (tx) => {
     const row = await findAbsence(tx, ws, id);
     reviewed(row, input.expectedRevision);
     if (!activeStates.includes(row.state))
@@ -410,6 +418,7 @@ export async function workforceAvailability(
       and(
         eq(absences.workspaceId, ws),
         eq(staff.workspaceId, ws),
+        staffHome(requestFacilityAccess(ws)),
         isNull(staff.deletedAt),
         workforceUnavailableIn(query.from, query.to),
       ),
@@ -467,6 +476,7 @@ export async function workforceStaff(db: Database, ws: string, q: string) {
     .where(
       and(
         eq(staff.workspaceId, ws),
+        staffHome(requestFacilityAccess(ws)),
         isNull(staff.deletedAt),
         q
           ? or(

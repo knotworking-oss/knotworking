@@ -108,7 +108,7 @@ export function registerSopTools({ define, slugOf, workspaceParam }: ToolContext
       module: "sops",
       title: "List outstanding SOP reading",
       description:
-        "Who still has to read which SOP: each person who must read an SOP's current approved version and has not yet confirmed it, with the days outstanding since it took effect. Who must read an SOP is its targets (job roles and/or named members), or everyone with access to SOPs when none are set. Needs manage access to SOPs. Optionally narrow by `sop` (id) or `user_id`. Read-only: confirming is a person's act.",
+        "Who still has to read which SOP: each person who must read an SOP's current approved version and has not yet confirmed it, with the days outstanding since it took effect. Who must read an SOP is its targets (job roles, home facilities or named members), or everyone with access to SOPs when none are set. Needs manage access to SOPs. Optionally narrow by `sop` (id) or `user_id`. Read-only: confirming is a person's act.",
       annotations: READ,
       input: {
         workspace: workspaceParam,

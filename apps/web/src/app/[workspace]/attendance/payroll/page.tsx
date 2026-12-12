@@ -1,7 +1,7 @@
-import { lastFinishedPayPeriod, payrollFormatIds, todayInZone } from "@knotworking/core";
+import { hasModuleLevel, lastFinishedPayPeriod, payrollFormatIds, todayInZone } from "@knotworking/core";
 import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
-import { getAttendanceSettings, getPayrollPreview } from "@/lib/api";
+import { getBootstrap, getAttendanceSettings, getPayrollPreview } from "@/lib/api";
 import { PayrollView } from "./payroll-view";
 
 export const metadata: Metadata = { title: "Payroll export" };
@@ -16,6 +16,17 @@ export default async function PayrollPage({
   searchParams: Promise<{ from?: string; to?: string; format?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const boot = await getBootstrap(slug);
+  if (
+    !boot.viewerFacilities.all ||
+    !hasModuleLevel(boot.modules.find((m) => m.id === "attendance")?.access, "manage")
+  ) {
+    return (
+      <p className="p-6 text-sm text-muted-foreground">
+        Payroll exports need manage access to Attendance and access to every facility.
+      </p>
+    );
+  }
   const settings = await getAttendanceSettings(slug);
   // The last finished pay period (the setting), on the workspace's calendar.
   const period = lastFinishedPayPeriod(todayInZone(settings.timeZone), {

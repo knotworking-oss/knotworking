@@ -1,3 +1,12 @@
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import {
+  atHome,
+  checkHomeChange,
+  newStaffHome,
+  staffHome,
+  visibleStaff,
+  assertStaffWrite,
+} from "./staff-facilities";
 import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import {
   isWeakPin,
@@ -96,6 +105,7 @@ function staffData(row: StaffRow) {
 export const staffChange = (row: StaffRow): ChangeInput => ({
   entity: "staff",
   entityId: row.id,
+  facilityId: row.homeFacilityId,
   action: "upsert",
   data: staffData(row),
 });
@@ -129,27 +139,53 @@ async function staffExtras(db: Executor, rows: StaffRow[]) {
   return byStaff;
 }
 
-const serializeStaff = (row: StaffRow, extras: StaffExtras | undefined) => ({
-  ...staffData(row),
+const serializeStaff = (row: StaffRow, extras: StaffExtras | undefined, visiting = false) => ({
+  visiting,
+  ...(visiting
+    ? {
+        id: row.id,
+        firstName: row.firstName,
+        lastName: row.lastName,
+        jobTitle: row.jobTitle,
+        staffNumber: "",
+        homeFacilityId: null,
+        department: null,
+        payrollReference: null,
+        startDate: null,
+        endDate: null,
+        userId: null,
+        status: "active" as const,
+        hasPin: false,
+        pinSetAt: null,
+        pinSetBy: null,
+        pinLockedUntil: null,
+      }
+    : staffData(row)),
   jobRoles: extras?.jobRoles ?? [],
-  user: extras?.user ?? null,
+  user: visiting ? null : (extras?.user ?? null),
 });
 
 // ─── Staff ───────────────────────────────────────────────────────────────────
 
 export async function listStaff(db: Database, workspaceId: string, query: StaffListQuery) {
-  const where: (SQL | undefined)[] = [eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt)];
+  const access = requestFacilityAccess(workspaceId);
+  const home = staffHome(access);
+  const where: (SQL | undefined)[] = [
+    eq(staff.workspaceId, workspaceId),
+    isNull(staff.deletedAt),
+    visibleStaff(access),
+  ];
   if (query.status !== "all") where.push(eq(staff.status, query.status));
-  if (query.department) where.push(sql`lower(${staff.department}) = lower(${query.department})`);
+  if (query.department) where.push(home, sql`lower(${staff.department}) = lower(${query.department})`);
   if (query.q) {
     const q = like(query.q);
     where.push(
       or(
         sql`(${staff.firstName} || ' ' || ${staff.lastName}) ilike ${q} escape '!'`,
-        sql`${staff.staffNumber} ilike ${q} escape '!'`,
-        sql`${staff.payrollReference} ilike ${q} escape '!'`,
+        and(home, sql`${staff.staffNumber} ilike ${q} escape '!'`),
+        and(home, sql`${staff.payrollReference} ilike ${q} escape '!'`),
         sql`${staff.jobTitle} ilike ${q} escape '!'`,
-        sql`${staff.department} ilike ${q} escape '!'`,
+        and(home, sql`${staff.department} ilike ${q} escape '!'`),
       ),
     );
   }
@@ -174,25 +210,37 @@ export async function listStaff(db: Database, workspaceId: string, query: StaffL
   ]);
   const extras = await staffExtras(db, rows);
   return {
-    staff: rows.map((row) => serializeStaff(row, extras.get(row.id))),
+    staff: rows.map((row) => serializeStaff(row, extras.get(row.id), !atHome(access, row.homeFacilityId))),
     total: total?.n ?? 0,
     limit: query.limit,
     offset: query.offset,
   };
 }
 
-async function findStaff(db: Executor, workspaceId: string, id: string) {
+async function findStaff(db: Executor, workspaceId: string, id: string, write = true) {
   const [row] = await db
     .select()
     .from(staff)
-    .where(and(eq(staff.id, id), eq(staff.workspaceId, workspaceId), isNull(staff.deletedAt)));
+    .where(
+      and(
+        eq(staff.id, id),
+        eq(staff.workspaceId, workspaceId),
+        isNull(staff.deletedAt),
+        write ? undefined : visibleStaff(requestFacilityAccess(workspaceId)),
+      ),
+    );
   if (!row) throw notFound("Staff member");
+  if (write) assertStaffWrite(requestFacilityAccess(workspaceId), row.homeFacilityId, "Staff member");
   return row;
 }
 
 export async function getStaff(db: Executor, workspaceId: string, id: string) {
-  const row = await findStaff(db, workspaceId, id);
-  return serializeStaff(row, (await staffExtras(db, [row])).get(row.id));
+  const row = await findStaff(db, workspaceId, id, false);
+  return serializeStaff(
+    row,
+    (await staffExtras(db, [row])).get(row.id),
+    !atHome(requestFacilityAccess(workspaceId), row.homeFacilityId),
+  );
 }
 
 /** The staff number a new person would get (every number ever used counts, deleted rows included). */
@@ -329,6 +377,7 @@ export async function insertStaff(
   const { jobRoleIds, id, staffNumber: requested, ...fields } = input;
   // Check-then-insert on the staff number and user link: queue behind other writers.
   await lockWorkspaceLog(tx, workspaceId);
+  const homeFacilityId = await newStaffHome(tx, workspaceId, actorId, input.homeFacilityId);
   const staffNumber = requested ?? (await suggestStaffNumber(tx, workspaceId));
   if (!staffNumber)
     throw new ApiError(409, "staff_numbers_exhausted", "Every six-digit staff number is in use");
@@ -336,7 +385,7 @@ export async function insertStaff(
   if (fields.userId) await assertUserLinkable(tx, workspaceId, fields.userId);
   const [row] = await tx
     .insert(staff)
-    .values({ ...fields, staffNumber, ...(id ? { id } : {}), workspaceId })
+    .values({ ...fields, homeFacilityId, staffNumber, ...(id ? { id } : {}), workspaceId })
     .returning();
   const roleChanges = jobRoleIds ? await setStaffJobRoles(tx, workspaceId, row!.id, jobRoleIds) : [];
   await recordChanges(tx, workspaceId, actorId, [staffChange(row!), ...roleChanges]);
@@ -354,6 +403,8 @@ export async function updateStaff(
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const current = await findStaff(tx, workspaceId, id);
+    if (fields.homeFacilityId !== undefined)
+      await checkHomeChange(tx, workspaceId, current.homeFacilityId, fields.homeFacilityId);
     if (fields.staffNumber !== undefined && fields.staffNumber !== current.staffNumber) {
       // Payroll and training history refer to the number: once there is any, it is fixed.
       if (
@@ -385,7 +436,18 @@ export async function updateStaff(
       : // Job roles only: still bump the person so readers see it changed.
         await tx.update(staff).set({ updatedAt: new Date() }).where(eq(staff.id, id)).returning();
     const roleChanges = jobRoleIds ? await setStaffJobRoles(tx, workspaceId, id, jobRoleIds) : [];
-    await recordChanges(tx, workspaceId, actorId, [staffChange(row!), ...roleChanges]);
+    const changes = [staffChange(row!), ...roleChanges];
+    if (current.homeFacilityId !== row!.homeFacilityId) {
+      for (const site of [current.homeFacilityId, row!.homeFacilityId])
+        changes.push({
+          entity: "facility_scope",
+          entityId: site ?? workspaceId,
+          action: "upsert",
+          facilityId: site,
+          data: { reason: "reassigned" },
+        });
+    }
+    await recordChanges(tx, workspaceId, actorId, changes);
     return getStaff(tx, workspaceId, id);
   });
 }
@@ -397,7 +459,7 @@ export async function updateStaff(
 export async function deleteStaff(db: Database, workspaceId: string, actorId: string, id: string) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findStaff(tx, workspaceId, id);
+    const current = await findStaff(tx, workspaceId, id);
     if (
       (await hasTrainingRecords(tx, id)) ||
       (await hasAttendanceEvents(tx, id)) ||
@@ -417,7 +479,7 @@ export async function deleteStaff(db: Database, workspaceId: string, actorId: st
       .where(and(eq(staffJobRoles.staffId, id), isNull(staffJobRoles.deletedAt)))
       .returning({ id: staffJobRoles.id });
     await recordChanges(tx, workspaceId, actorId, [
-      { entity: "staff", entityId: id, action: "delete" },
+      { entity: "staff", entityId: id, action: "delete", facilityId: current.homeFacilityId },
       ...links.map((l): ChangeInput => ({ entity: "staff_job_role", entityId: l.id, action: "delete" })),
     ]);
   });
@@ -438,6 +500,7 @@ export async function setStaffPin(
   requested: string | undefined,
 ) {
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     const current = await findStaff(tx, workspaceId, id);
     if (requested && isWeakPin(requested, current.staffNumber)) {
       throw new ApiError(
@@ -466,6 +529,7 @@ export async function setStaffPin(
 /** Removes a person's PIN: they can't use the kiosk until a new one is set. */
 export async function clearStaffPin(db: Database, workspaceId: string, actorId: string, id: string) {
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     await findStaff(tx, workspaceId, id);
     const [row] = await tx
       .update(staff)
@@ -486,6 +550,7 @@ export async function clearStaffPin(db: Database, workspaceId: string, actorId: 
 /** Lifts a lock-out after too many wrong PINs. */
 export async function unlockStaffPin(db: Database, workspaceId: string, actorId: string, id: string) {
   return db.transaction(async (tx) => {
+    await lockWorkspaceLog(tx, workspaceId);
     await findStaff(tx, workspaceId, id);
     const [row] = await tx
       .update(staff)
@@ -600,7 +665,12 @@ export async function listJobRoles(db: Database, workspaceId: string, query: Job
     .from(staffJobRoles)
     .innerJoin(
       staff,
-      and(eq(staff.id, staffJobRoles.staffId), isNull(staff.deletedAt), eq(staff.status, "active")),
+      and(
+        eq(staff.id, staffJobRoles.staffId),
+        isNull(staff.deletedAt),
+        eq(staff.status, "active"),
+        visibleStaff(requestFacilityAccess(workspaceId)),
+      ),
     )
     .where(and(eq(staffJobRoles.workspaceId, workspaceId), isNull(staffJobRoles.deletedAt)))
     .groupBy(staffJobRoles.jobRoleId);

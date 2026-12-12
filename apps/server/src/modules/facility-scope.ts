@@ -19,6 +19,33 @@ export type RouteFacilityScope = "scoped" | "unscoped" | "all_facilities";
 type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "*";
 
 export const FACILITY_ROUTE_RULES: readonly [Method, RegExp, RouteFacilityScope][] = [
+  ["*", /^\/sops\/[^/]+\/targets$/, "scoped"],
+  ["DELETE", /^\/sops\/[^/]+$/, "scoped"],
+  ["*", /^\/sops(?:\/.*)?$/, "unscoped"],
+  ["*", /^\/people\/(staff-number|staff(?:\/[^/]+(?:\/(pin|unlock))?)?|job-roles(?:\/[^/]+)?)$/, "scoped"],
+  [
+    "*",
+    /^\/training\/(matrix|due|staff\/[^/]+|records(?:\/sign-off|\/[^/]+\/void)?|courses(?:\/[^/]+(?:\/(requirements|backfill))?)?)$/,
+    "scoped",
+  ],
+  ["*", /^\/attendance\/badges(?:\/[^/]+)?$/, "scoped"],
+  [
+    "*",
+    /^\/attendance\/(me|on-site|shifts|events(?:\/[^/]+\/void)?|roll-calls(?:\/[^/]+(?:\/end|\/entries\/[^/]+)?)?)$/,
+    "scoped",
+  ],
+  [
+    "*",
+    /^\/attendance\/(visits(?:\/[^/]+(?:\/sign-out)?)?|devices(?:\/[^/]+(?:\/pairing-code)?)?|kiosk-rejections(?:\/[^/]+\/dismiss)?)$/,
+    "scoped",
+  ],
+  // Payroll combines hours and absences across the whole employer.
+  ["*", /^\/attendance\/payroll(?:\.csv)?$/, "all_facilities"],
+  [
+    "*",
+    /^\/workforce\/hr\/payroll-runs(?:\/[^/]+(?:\/(approve|correct|export|withdraw))?)?$/,
+    "all_facilities",
+  ],
   // Food safety and site operations. Keep legacy maintenance paths under the same rules.
   ["*", /^\/assets(?:\/[^/]+(?:\/(archive|restore))?)?$/, "scoped"],
   ["*", /^\/(?:site\/)?maintenance\/(areas|calibration-instruments|(?:assets|tasks)(?:\/[^/]+)?)$/, "scoped"],

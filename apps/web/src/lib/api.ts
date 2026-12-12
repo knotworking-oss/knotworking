@@ -868,22 +868,30 @@ export const getStaffTraining = (slug: string, staffId: string) =>
 export const getAttendanceSettings = (slug: string) =>
   load((api) => unwrap(ws(api).attendance.settings.$get({ param: { slug } })));
 
-export const getOnSite = (slug: string) =>
-  load((api) => unwrap(ws(api).attendance["on-site"].$get({ param: { slug } })));
+export const getOnSite = (slug: string, facilityId?: string) =>
+  load((api) =>
+    unwrap(ws(api).attendance["on-site"].$get({ param: { slug }, query: facilityId ? { facilityId } : {} })),
+  );
 
-export const getRollCalls = (slug: string) =>
-  load((api) => unwrap(ws(api).attendance["roll-calls"].$get({ param: { slug } })));
+export const getRollCalls = (slug: string, facilityId?: string) =>
+  load((api) =>
+    unwrap(
+      ws(api).attendance["roll-calls"].$get({ param: { slug }, query: facilityId ? { facilityId } : {} }),
+    ),
+  );
 
 export const getRollCall = (slug: string, id: string) =>
   load((api) => unwrap(ws(api).attendance["roll-calls"][":id"].$get({ param: { slug, id } })));
 
-export const getShifts = (slug: string, query: { from: string; to: string; issues?: "true" }) =>
-  load((api) => unwrap(ws(api).attendance.shifts.$get({ param: { slug }, query })));
+export const getShifts = (
+  slug: string,
+  query: { facilityId?: string; from: string; to: string; issues?: "true" },
+) => load((api) => unwrap(ws(api).attendance.shifts.$get({ param: { slug }, query })));
 
 export const getPayrollPreview = (slug: string, query: { from?: string; to?: string; format?: string }) =>
   load((api) => unwrap(ws(api).attendance.payroll.$get({ param: { slug }, query })));
 
-export const getVisits = (slug: string, query: { from: string; to: string }) =>
+export const getVisits = (slug: string, query: { facilityId?: string; from: string; to: string }) =>
   load((api) => unwrap(ws(api).attendance.visits.$get({ param: { slug }, query })));
 
 export const getVisit = (slug: string, id: string) =>

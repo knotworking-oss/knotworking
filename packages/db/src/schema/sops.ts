@@ -4,9 +4,21 @@
  */
 import type { DocContent, SopCopyStatus, SopStatus, SopVersionStatus } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { check, date, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  foreignKey,
+  check,
+  date,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { jobRoles } from "./people";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 
 /**
@@ -106,6 +118,7 @@ export const sopAcknowledgements = pgTable(
 export const sopTargets = pgTable(
   "sop_targets",
   {
+    facilityId: uuid("facility_id"),
     id: pk(),
     workspaceId: workspaceRef(),
     sopId: uuid("sop_id")
@@ -120,7 +133,13 @@ export const sopTargets = pgTable(
     // Nulls are distinct, so each constrains only its own kind of target.
     uniqueIndex("sop_targets_role_key").on(t.sopId, t.jobRoleId),
     uniqueIndex("sop_targets_user_key").on(t.sopId, t.userId),
-    check("sop_targets_one_kind", sql`(${t.jobRoleId} is null) <> (${t.userId} is null)`),
+    foreignKey({
+      name: "sop_targets_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    uniqueIndex("sop_targets_facility_key").on(t.sopId, t.facilityId),
+    check("sop_targets_one_kind", sql`num_nonnulls(${t.jobRoleId},${t.userId},${t.facilityId}) = 1`),
   ],
 );
 

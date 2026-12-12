@@ -1,3 +1,8 @@
+import { requestFacilityAccess } from "../middleware/facility-recheck";
+import { assertFacilityAccess, facilityPredicate } from "../middleware/facilities";
+import { assertStaffWrite, staffHome, atHome } from "./staff-facilities";
+import { chooseNewFacility, writableAccess } from "./production-facilities";
+import { facilityToday } from "./facility-time";
 import {
   datesBetween,
   onWeekday,
@@ -34,7 +39,7 @@ import {
 import { and, asc, eq, gte, inArray, isNull, lte, ne, or, sql } from "drizzle-orm";
 import type { z } from "zod";
 import { ApiError, notFound } from "../errors";
-import { executeLedgerCommand } from "./ledger-command";
+import { workforceCommand } from "./workforce-command";
 
 /**
  * Rotas (Phase 3.4.4.2): shifts, working patterns, dated rota entries and agency engagements.
@@ -65,14 +70,17 @@ async function findShift(db: Executor, ws: string, id: string) {
     .from(shifts)
     .where(and(eq(shifts.workspaceId, ws), eq(shifts.id, id)));
   if (!row) throw notFound("Shift");
+  assertFacilityAccess(requestFacilityAccess(ws), row.facilityId, "write", "Shift");
   return row;
 }
-async function findStaff(db: Executor, ws: string, id: string) {
+async function findStaff(db: Executor, ws: string, id: string, admin = false) {
   const [row] = await db
     .select()
     .from(staff)
     .where(and(eq(staff.workspaceId, ws), eq(staff.id, id), isNull(staff.deletedAt)));
   if (!row) throw notFound("Staff member");
+  if (admin) assertStaffWrite(requestFacilityAccess(ws), row.homeFacilityId, "Staff member");
+  else assertFacilityAccess(requestFacilityAccess(ws), row.homeFacilityId, "write", "Staff member");
   return row;
 }
 async function assertJobRole(db: Executor, ws: string, id: string | null) {
@@ -86,12 +94,14 @@ async function assertJobRole(db: Executor, ws: string, id: string | null) {
 async function assertLine(db: Executor, ws: string, id: string | null) {
   if (!id) return;
   const [row] = await db
-    .select({ id: productionLines.id })
+    .select({ id: productionLines.id, facilityId: productionLines.facilityId })
     .from(productionLines)
     .where(
       and(eq(productionLines.workspaceId, ws), eq(productionLines.id, id), isNull(productionLines.deletedAt)),
     );
   if (!row) throw notFound("Production line");
+  assertFacilityAccess(requestFacilityAccess(ws), row.facilityId, "write", "Production line");
+  return row.facilityId;
 }
 const employedOn = (p: { status: string; startDate: string | null; endDate: string | null }, date: string) =>
   (!p.startDate || p.startDate <= date) &&
@@ -273,6 +283,7 @@ const skipMessages: Record<RotaSkipReason, string> = {
 // ─── Shifts ──────────────────────────────────────────────────────────────────
 
 const shiftView = (s: Shift, lineName: string | null = null) => ({
+  facilityId: s.facilityId,
   id: s.id,
   name: s.name,
   startTime: s.startTime,
@@ -289,18 +300,25 @@ export async function listShifts(db: Database, ws: string, options: { canReadPro
     .select({ shift: shifts, lineName: productionLines.name })
     .from(shifts)
     .leftJoin(productionLines, eq(productionLines.id, shifts.lineId))
-    .where(eq(shifts.workspaceId, ws))
+    .where(and(eq(shifts.workspaceId, ws), facilityPredicate(requestFacilityAccess(ws), shifts.facilityId)))
     .orderBy(sql`${shifts.active} desc`, asc(shifts.startTime), asc(shifts.name));
   return { shifts: rows.map((r) => shiftView(r.shift, options.canReadProduction ? r.lineName : null)) };
 }
 
-async function assertShiftNameFree(tx: Executor, ws: string, name: string, exceptId?: string) {
+async function assertShiftNameFree(
+  tx: Executor,
+  ws: string,
+  name: string,
+  facilityId: string,
+  exceptId?: string,
+) {
   const [dup] = await tx
     .select({ id: shifts.id })
     .from(shifts)
     .where(
       and(
         eq(shifts.workspaceId, ws),
+        eq(shifts.facilityId, facilityId),
         sql`lower(${shifts.name}) = lower(${name})`,
         exceptId ? ne(shifts.id, exceptId) : undefined,
       ),
@@ -314,13 +332,23 @@ export async function createShift(
   actorId: string,
   input: z.infer<typeof shiftCreateSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.shift.create", input, input, async (tx) => {
-    await assertShiftNameFree(tx, ws, input.name);
-    await assertLine(tx, ws, input.lineId);
+  return workforceCommand(db, ws, actorId, "workforce.shift.create", input, input, async (tx) => {
+    const line = await assertLine(tx, ws, input.lineId);
+    const facilityId = await chooseNewFacility(
+      tx,
+      ws,
+      actorId,
+      requestFacilityAccess(ws),
+      input.facilityId ?? line,
+      "shift",
+    );
+    if (line && line !== facilityId) throw conflict("Choose a production line at the shift’s facility");
+    await assertShiftNameFree(tx, ws, input.name, facilityId);
     const [row] = await tx
       .insert(shifts)
       .values({
         workspaceId: ws,
+        facilityId,
         name: input.name,
         startTime: input.startTime,
         endTime: input.endTime,
@@ -345,55 +373,49 @@ export async function updateShift(
   input: z.infer<typeof shiftUpdateSchema>,
   today: string,
 ) {
-  return executeLedgerCommand(
-    db,
-    ws,
-    actorId,
-    "workforce.shift.update",
-    input,
-    { id, ...input },
-    async (tx) => {
-      const row = await findShift(tx, ws, id);
-      if (row.revision !== input.expectedRevision) throw stale("shift");
-      await assertShiftNameFree(tx, ws, input.name, id);
-      await assertLine(tx, ws, input.lineId);
-      const timesChanged = row.startTime !== input.startTime || row.endTime !== input.endTime;
-      if (timesChanged || (row.active && !input.active)) {
-        const [used] = await tx
-          .select({ id: entries.id })
-          .from(entries)
-          .where(
-            and(
-              eq(entries.workspaceId, ws),
-              eq(entries.shiftId, id),
-              eq(entries.state, "active"),
-              timesChanged ? undefined : gte(entries.workDate, today),
-            ),
-          )
-          .limit(1);
-        if (used)
-          throw conflict(
-            timesChanged
-              ? "This shift has rota entries, so its times are fixed. Create a new shift for different times."
-              : "This shift has rota entries from today onwards. Cancel them before deactivating it.",
-          );
-      }
-      const [updated] = await tx
-        .update(shifts)
-        .set({
-          name: input.name,
-          startTime: input.startTime,
-          endTime: input.endTime,
-          lineId: input.lineId,
-          active: input.active,
-          revision: row.revision + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(shifts.id, id))
-        .returning();
-      return shiftView(updated!);
-    },
-  );
+  return workforceCommand(db, ws, actorId, "workforce.shift.update", input, { id, ...input }, async (tx) => {
+    const row = await findShift(tx, ws, id);
+    if (row.revision !== input.expectedRevision) throw stale("shift");
+    await assertShiftNameFree(tx, ws, input.name, row.facilityId, id);
+    const line = await assertLine(tx, ws, input.lineId);
+    if (line && line !== row.facilityId) throw conflict("Choose a production line at the shift’s facility");
+    today = await facilityToday(tx, ws, row.facilityId);
+    const timesChanged = row.startTime !== input.startTime || row.endTime !== input.endTime;
+    if (timesChanged || (row.active && !input.active)) {
+      const [used] = await tx
+        .select({ id: entries.id })
+        .from(entries)
+        .where(
+          and(
+            eq(entries.workspaceId, ws),
+            eq(entries.shiftId, id),
+            eq(entries.state, "active"),
+            timesChanged ? undefined : gte(entries.workDate, today),
+          ),
+        )
+        .limit(1);
+      if (used)
+        throw conflict(
+          timesChanged
+            ? "This shift has rota entries, so its times are fixed. Create a new shift for different times."
+            : "This shift has rota entries from today onwards. Cancel them before deactivating it.",
+        );
+    }
+    const [updated] = await tx
+      .update(shifts)
+      .set({
+        name: input.name,
+        startTime: input.startTime,
+        endTime: input.endTime,
+        lineId: input.lineId,
+        active: input.active,
+        revision: row.revision + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(shifts.id, id))
+      .returning();
+    return shiftView(updated!);
+  });
 }
 
 // ─── Working patterns ────────────────────────────────────────────────────────
@@ -403,6 +425,7 @@ export async function listPatterns(db: Database, ws: string, staffId?: string) {
     .select({
       pattern: patterns,
       shiftName: shifts.name,
+      home: staff.homeFacilityId,
       staffNumber: staff.staffNumber,
       firstName: staff.firstName,
       lastName: staff.lastName,
@@ -412,7 +435,13 @@ export async function listPatterns(db: Database, ws: string, staffId?: string) {
     .innerJoin(shifts, eq(shifts.id, patterns.shiftId))
     .innerJoin(staff, eq(staff.id, patterns.staffId))
     .leftJoin(jobRoles, eq(jobRoles.id, patterns.jobRoleId))
-    .where(and(eq(patterns.workspaceId, ws), staffId ? eq(patterns.staffId, staffId) : undefined))
+    .where(
+      and(
+        eq(patterns.workspaceId, ws),
+        facilityPredicate(requestFacilityAccess(ws), shifts.facilityId),
+        staffId ? eq(patterns.staffId, staffId) : undefined,
+      ),
+    )
     .orderBy(asc(staff.lastName), asc(staff.firstName), asc(patterns.validFrom))
     .limit(501);
   return {
@@ -421,7 +450,7 @@ export async function listPatterns(db: Database, ws: string, staffId?: string) {
       shiftName: r.shiftName,
       staff: {
         id: r.pattern.staffId,
-        staffNumber: r.staffNumber,
+        staffNumber: atHome(requestFacilityAccess(ws), r.home) ? r.staffNumber : "",
         firstName: r.firstName,
         lastName: r.lastName,
       },
@@ -437,7 +466,7 @@ export async function createPattern(
   actorId: string,
   input: z.infer<typeof workingPatternCreateSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.pattern.create", input, input, async (tx) => {
+  return workforceCommand(db, ws, actorId, "workforce.pattern.create", input, input, async (tx) => {
     const person = await findStaff(tx, ws, input.staffId);
     const shift = await findShift(tx, ws, input.shiftId);
     if (!shift.active) throw conflict("That shift is inactive");
@@ -480,36 +509,29 @@ export async function endPattern(
   id: string,
   input: z.infer<typeof workingPatternEndSchema>,
 ) {
-  return executeLedgerCommand(
-    db,
-    ws,
-    actorId,
-    "workforce.pattern.end",
-    input,
-    { id, ...input },
-    async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(patterns)
-        .where(and(eq(patterns.workspaceId, ws), eq(patterns.id, id)));
-      if (!row) throw notFound("Working pattern");
-      if (row.revision !== input.expectedRevision) throw stale("working pattern");
-      if (input.validTo < row.validFrom) throw conflict("A pattern can't end before it starts");
-      if (row.validTo && input.validTo > row.validTo)
-        throw conflict("A pattern can only be ended earlier, not extended");
-      const [updated] = await tx
-        .update(patterns)
-        .set({
-          validTo: input.validTo,
-          endReason: input.reason,
-          revision: row.revision + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(patterns.id, id))
-        .returning();
-      return updated!;
-    },
-  );
+  return workforceCommand(db, ws, actorId, "workforce.pattern.end", input, { id, ...input }, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(patterns)
+      .where(and(eq(patterns.workspaceId, ws), eq(patterns.id, id)));
+    if (!row) throw notFound("Working pattern");
+    await findShift(tx, ws, row.shiftId);
+    if (row.revision !== input.expectedRevision) throw stale("working pattern");
+    if (input.validTo < row.validFrom) throw conflict("A pattern can't end before it starts");
+    if (row.validTo && input.validTo > row.validTo)
+      throw conflict("A pattern can only be ended earlier, not extended");
+    const [updated] = await tx
+      .update(patterns)
+      .set({
+        validTo: input.validTo,
+        endReason: input.reason,
+        revision: row.revision + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(patterns.id, id))
+      .returning();
+    return updated!;
+  });
 }
 
 // ─── Rota entries ────────────────────────────────────────────────────────────
@@ -522,7 +544,12 @@ const entryView = (
   id: e.id,
   shiftId: e.shiftId,
   workDate: e.workDate,
-  staff: { id: e.staffId, ...person },
+  staff: {
+    id: e.staffId,
+    staffNumber: person.staffNumber,
+    firstName: person.firstName,
+    lastName: person.lastName,
+  },
   jobRole: e.jobRoleId ? { id: e.jobRoleId, name: jobRoleName ?? "" } : null,
   patternId: e.patternId,
   note: e.note,
@@ -533,17 +560,20 @@ async function entriesIn(db: Executor, ws: string, from: string, to: string, sta
   const rows = await db
     .select({
       entry: entries,
+      home: staff.homeFacilityId,
       staffNumber: staff.staffNumber,
       firstName: staff.firstName,
       lastName: staff.lastName,
       jobRoleName: jobRoles.name,
     })
     .from(entries)
+    .innerJoin(shifts, eq(entries.shiftId, shifts.id))
     .innerJoin(staff, eq(staff.id, entries.staffId))
     .leftJoin(jobRoles, eq(jobRoles.id, entries.jobRoleId))
     .where(
       and(
         eq(entries.workspaceId, ws),
+        facilityPredicate(requestFacilityAccess(ws), shifts.facilityId),
         eq(entries.state, "active"),
         gte(entries.workDate, from),
         lte(entries.workDate, to),
@@ -553,7 +583,10 @@ async function entriesIn(db: Executor, ws: string, from: string, to: string, sta
     .orderBy(asc(entries.workDate), asc(staff.lastName), asc(staff.firstName), asc(entries.id))
     .limit(MAX_ROWS + 1);
   if (rows.length > MAX_ROWS) throw conflict("This rota window has too many entries. Narrow the dates.");
-  return rows;
+  return rows.map((r) => ({
+    ...r,
+    staffNumber: atHome(requestFacilityAccess(ws), r.home) ? r.staffNumber : "",
+  }));
 }
 
 /**
@@ -580,8 +613,9 @@ export async function getRota(
     shifts: shiftList.shifts,
     entries: rows.map((r) => ({
       ...entryView(r.entry, r, r.jobRoleName),
-      agency: agencyOn(agencyMap, r.entry.staffId, r.entry.workDate),
-      unavailable: unavailable ? isUnavailable(unavailable, r.entry.staffId, r.entry.workDate) : null,
+      agency: !r.staffNumber ? null : agencyOn(agencyMap, r.entry.staffId, r.entry.workDate),
+      unavailable:
+        r.staffNumber && unavailable ? isUnavailable(unavailable, r.entry.staffId, r.entry.workDate) : null,
     })),
   };
 }
@@ -621,7 +655,7 @@ export async function createRotaEntry(
   input: z.infer<typeof rotaEntryCreateSchema>,
   options: RotaOptions,
 ) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.rota.create", input, input, async (tx) => {
+  return workforceCommand(db, ws, actorId, "workforce.rota.create", input, input, async (tx) => {
     await findStaff(tx, ws, input.staffId);
     await findShift(tx, ws, input.shiftId);
     await assertJobRole(tx, ws, input.jobRoleId);
@@ -651,36 +685,29 @@ export async function cancelRotaEntry(
   id: string,
   input: z.infer<typeof rotaEntryCancelSchema>,
 ) {
-  return executeLedgerCommand(
-    db,
-    ws,
-    actorId,
-    "workforce.rota.cancel",
-    input,
-    { id, ...input },
-    async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(entries)
-        .where(and(eq(entries.workspaceId, ws), eq(entries.id, id)));
-      if (!row) throw notFound("Rota entry");
-      if (row.revision !== input.expectedRevision) throw stale("rota entry");
-      if (row.state !== "active") throw conflict("This rota entry is already cancelled");
-      const [updated] = await tx
-        .update(entries)
-        .set({
-          state: "cancelled",
-          cancelledBy: actorId,
-          cancelledAt: new Date(),
-          cancelReason: input.reason,
-          revision: row.revision + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(entries.id, id))
-        .returning();
-      return updated!;
-    },
-  );
+  return workforceCommand(db, ws, actorId, "workforce.rota.cancel", input, { id, ...input }, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(entries)
+      .where(and(eq(entries.workspaceId, ws), eq(entries.id, id)));
+    if (!row) throw notFound("Rota entry");
+    await findShift(tx, ws, row.shiftId);
+    if (row.revision !== input.expectedRevision) throw stale("rota entry");
+    if (row.state !== "active") throw conflict("This rota entry is already cancelled");
+    const [updated] = await tx
+      .update(entries)
+      .set({
+        state: "cancelled",
+        cancelledBy: actorId,
+        cancelledAt: new Date(),
+        cancelReason: input.reason,
+        revision: row.revision + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(entries.id, id))
+      .returning();
+    return updated!;
+  });
 }
 
 /**
@@ -696,13 +723,34 @@ export async function generateRota(
   input: z.infer<typeof rotaGenerateSchema>,
   options: RotaOptions,
 ) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.rota.generate", input, input, async (tx) => {
+  return workforceCommand(db, ws, actorId, "workforce.rota.generate", input, input, async (tx) => {
+    const writable = writableAccess(requestFacilityAccess(ws));
     const active = await tx
       .select()
       .from(patterns)
       .where(
         and(
           eq(patterns.workspaceId, ws),
+          inArray(
+            patterns.staffId,
+            tx
+              .select({ id: staff.id })
+              .from(staff)
+              .where(and(eq(staff.workspaceId, ws), staffHome(writable))),
+          ),
+          inArray(
+            patterns.shiftId,
+            tx
+              .select({ id: shifts.id })
+              .from(shifts)
+              .where(
+                and(
+                  eq(shifts.workspaceId, ws),
+                  facilityPredicate(writable, shifts.facilityId),
+                  input.facilityIds ? inArray(shifts.facilityId, input.facilityIds) : undefined,
+                ),
+              ),
+          ),
           lte(patterns.validFrom, input.to),
           or(isNull(patterns.validTo), gte(patterns.validTo, input.from)),
           input.staffIds?.length ? inArray(patterns.staffId, input.staffIds) : undefined,
@@ -751,7 +799,7 @@ export async function listAgencies(db: Database, ws: string) {
     })
     .from(engagements)
     .innerJoin(staff, eq(staff.id, engagements.staffId))
-    .where(eq(engagements.workspaceId, ws))
+    .where(and(eq(engagements.workspaceId, ws), staffHome(requestFacilityAccess(ws))))
     .orderBy(sql`${engagements.endOn} is null desc`, asc(engagements.startOn))
     .limit(1001);
   return {
@@ -789,7 +837,7 @@ export async function createAgency(
   actorId: string,
   input: z.infer<typeof agencyCreateSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.agency.create", input, input, async (tx) => {
+  return workforceCommand(db, ws, actorId, "workforce.agency.create", input, input, async (tx) => {
     await assertAgencyNameFree(tx, ws, input.name);
     const [row] = await tx
       .insert(agencies)
@@ -806,35 +854,27 @@ export async function updateAgency(
   id: string,
   input: z.infer<typeof agencyUpdateSchema>,
 ) {
-  return executeLedgerCommand(
-    db,
-    ws,
-    actorId,
-    "workforce.agency.update",
-    input,
-    { id, ...input },
-    async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(agencies)
-        .where(and(eq(agencies.workspaceId, ws), eq(agencies.id, id)));
-      if (!row) throw notFound("Agency");
-      if (row.revision !== input.expectedRevision) throw stale("agency");
-      await assertAgencyNameFree(tx, ws, input.name, id);
-      const [updated] = await tx
-        .update(agencies)
-        .set({
-          name: input.name,
-          contact: input.contact,
-          active: input.active,
-          revision: row.revision + 1,
-          updatedAt: new Date(),
-        })
-        .where(eq(agencies.id, id))
-        .returning();
-      return updated!;
-    },
-  );
+  return workforceCommand(db, ws, actorId, "workforce.agency.update", input, { id, ...input }, async (tx) => {
+    const [row] = await tx
+      .select()
+      .from(agencies)
+      .where(and(eq(agencies.workspaceId, ws), eq(agencies.id, id)));
+    if (!row) throw notFound("Agency");
+    if (row.revision !== input.expectedRevision) throw stale("agency");
+    await assertAgencyNameFree(tx, ws, input.name, id);
+    const [updated] = await tx
+      .update(agencies)
+      .set({
+        name: input.name,
+        contact: input.contact,
+        active: input.active,
+        revision: row.revision + 1,
+        updatedAt: new Date(),
+      })
+      .where(eq(agencies.id, id))
+      .returning();
+    return updated!;
+  });
 }
 
 async function assertNoOverlappingEngagement(
@@ -866,14 +906,14 @@ export async function createEngagement(
   actorId: string,
   input: z.infer<typeof agencyEngagementCreateSchema>,
 ) {
-  return executeLedgerCommand(db, ws, actorId, "workforce.engagement.create", input, input, async (tx) => {
+  return workforceCommand(db, ws, actorId, "workforce.engagement.create", input, input, async (tx) => {
     const [agency] = await tx
       .select()
       .from(agencies)
       .where(and(eq(agencies.workspaceId, ws), eq(agencies.id, input.agencyId)));
     if (!agency) throw notFound("Agency");
     if (!agency.active) throw conflict("That agency is inactive");
-    const person = await findStaff(tx, ws, input.staffId);
+    const person = await findStaff(tx, ws, input.staffId, true);
     if (person.startDate && input.startOn < person.startDate)
       throw conflict("The engagement can't start before the person's start date in People");
     if (person.endDate && (!input.endOn || input.endOn > person.endDate))
@@ -903,7 +943,7 @@ export async function endEngagement(
   id: string,
   input: z.infer<typeof agencyEngagementEndSchema>,
 ) {
-  return executeLedgerCommand(
+  return workforceCommand(
     db,
     ws,
     actorId,
@@ -916,6 +956,7 @@ export async function endEngagement(
         .from(engagements)
         .where(and(eq(engagements.workspaceId, ws), eq(engagements.id, id)));
       if (!row) throw notFound("Agency engagement");
+      await findStaff(tx, ws, row.staffId, true);
       if (row.revision !== input.expectedRevision) throw stale("agency engagement");
       if (input.endOn < row.startOn) throw conflict("An engagement can't end before it starts");
       if (row.endOn && input.endOn > row.endOn)

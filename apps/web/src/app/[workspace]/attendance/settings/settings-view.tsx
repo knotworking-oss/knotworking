@@ -1,4 +1,7 @@
 "use client";
+import { useRecordFacility } from "@/components/record-facility";
+import { useWorkspace } from "@/lib/workspace-store";
+import { FacilityChip } from "@/components/facilities";
 
 import {
   OFFLINE_REPLAY_MAX_HOURS,
@@ -90,6 +93,8 @@ export function AttendanceSettingsView({
     setForm((f) => ({ ...f, [key]: e.target.value }));
   const [code, setCode] = useState<{ name: string; code: string } | null>(null);
   const [deviceName, setDeviceName] = useState("");
+  const { facilities, canInFacility } = useWorkspace();
+  const { facilityId, picker } = useRecordFacility("attendance");
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -163,7 +168,7 @@ export function AttendanceSettingsView({
                   <span className="flex items-center gap-2">
                     <Tablet className="size-4 text-muted-foreground" />
                     <span className={d.revokedAt ? "text-muted-foreground line-through" : "font-medium"}>
-                      {d.name}
+                      {d.name} <FacilityChip facilityId={d.facilityId} facilities={facilities} />
                     </span>
                     {d.revokedAt ? (
                       <Badge variant="outline">Removed {formatLongDate(d.revokedAt)}</Badge>
@@ -175,7 +180,7 @@ export function AttendanceSettingsView({
                       <Badge variant="outline">Waiting to pair</Badge>
                     )}
                   </span>
-                  {!d.revokedAt && (
+                  {!d.revokedAt && canInFacility("attendance", "manage", d.facilityId) && (
                     <span className="flex gap-2">
                       <Button
                         size="sm"
@@ -215,12 +220,18 @@ export function AttendanceSettingsView({
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!deviceName.trim()) return;
+            if (!facilityId || !deviceName.trim()) return;
             void run(() =>
-              unwrap(attendance().devices.$post({ param: { slug }, json: { name: deviceName.trim() } })),
+              unwrap(
+                attendance().devices.$post({
+                  param: { slug },
+                  json: { facilityId, name: deviceName.trim() },
+                }),
+              ),
             ).then(() => setDeviceName(""));
           }}
         >
+          {picker}
           <Input
             aria-label="Kiosk name"
             placeholder="Kiosk name, e.g. Staff entrance"
@@ -228,7 +239,7 @@ export function AttendanceSettingsView({
             value={deviceName}
             onChange={(e) => setDeviceName(e.target.value)}
           />
-          <Button type="submit" variant="outline" disabled={!deviceName.trim()}>
+          <Button type="submit" variant="outline" disabled={!facilityId || !deviceName.trim()}>
             Add kiosk
           </Button>
         </form>
@@ -292,8 +303,8 @@ export function AttendanceSettingsView({
                 <FieldLabel htmlFor="set-tz">Time zone</FieldLabel>
                 <Input id="set-tz" readOnly value={settings.timeZone} />
                 <FieldDescription>
-                  Shift days and pay periods use the workspace&apos;s time zone. Owners and admins change it
-                  in{" "}
+                  Shifts use the facility’s time zone. Payroll uses the workspace’s time zone. Owners and
+                  admins change it in{" "}
                   <Link href={`/${slug}/settings/general`} className="underline underline-offset-2">
                     workspace settings
                   </Link>

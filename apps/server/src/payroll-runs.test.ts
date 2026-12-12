@@ -401,6 +401,46 @@ describe("3.4.4.4 payroll runs and provider-neutral exports", () => {
     expect(preview.snapshot.warnings.join(" ")).toMatch(/open sickness counts only up to today/);
   });
 
+  it("requires all facilities for workspace payroll even with both manage grants", async () => {
+    const facilityId = (await ok(call("POST", "/facilities", { code: "YORK", name: "York" }), 201)).id;
+    const narrowed = await ok(
+      ctx.req("/v1/me/api-tokens", {
+        cookie: ada,
+        method: "POST",
+        json: { name: "York", scope: "write", facilities: [facilityId] },
+      }),
+      201,
+    );
+    const headers = { authorization: `Bearer ${narrowed.token}` };
+    const runId = newId(); // Access is checked before looking up a run.
+    const access = `/members/${marcusId}/facility-access`;
+    const runs = "/workforce/hr/payroll-runs";
+    const range = "?from=2026-03-01&to=2026-03-31";
+    for (const path of ["/attendance/payroll", "/attendance/payroll.csv"]) {
+      expect(await code(ctx.req(WS + path + range, { headers }), 403)).toBe("facility_scope_required");
+    }
+    await ok(call("PUT", access, { scope: "selected", facilities: [{ facilityId, cap: "full" }] }));
+    try {
+      for (const path of [
+        "/attendance/payroll" + range,
+        "/attendance/payroll.csv" + range,
+        runs,
+        runs + "/preview" + range,
+        `${runs}/${runId}`,
+      ]) {
+        expect(await code(call("GET", path, undefined, marcus), 403)).toBe("facility_scope_required");
+      }
+      for (const action of ["", "approve", "correct", "export", "withdraw"]) {
+        const path = action ? `${runs}/${runId}/${action}` : runs;
+        expect(await code(call("POST", path, {}, marcus), 403)).toBe("facility_scope_required");
+      }
+    } finally {
+      await ok(call("PUT", access, { scope: "all" }));
+    }
+    await ok(call("GET", runs, undefined, marcus));
+    await ok(call("GET", "/attendance/payroll" + range, undefined, marcus));
+  });
+
   it("is for signed-in people with Private HR and Attendance manage only", async () => {
     const viaToken = await ctx.req(`${WS}/workforce/hr/payroll-runs`, {
       headers: { authorization: `Bearer ${token}` },

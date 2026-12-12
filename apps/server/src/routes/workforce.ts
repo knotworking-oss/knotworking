@@ -1,5 +1,7 @@
+import { facilityReadSelection } from "../middleware/facility-recheck";
 import {
   absenceActionSchema,
+  facilityIdsQuery,
   absenceCreateSchema,
   absenceCorrectSchema,
   absenceDecisionSchema,
@@ -101,6 +103,7 @@ const rotaOptions = (c: Context<WorkspaceEnv>) => ({
   canReadProduction: canRead(c, "production"),
 });
 export const workforceRoutes = new Hono<WorkspaceEnv>()
+  .use("/workforce/*", facilityReadSelection)
   .get("/workforce/availability", validate("query", workforceAvailabilitySchema), async (c) => {
     const result: Awaited<ReturnType<typeof workforceAvailability>> & { sourceEnabled: boolean } = {
       availability: [],
@@ -243,8 +246,10 @@ export const workforceRoutes = new Hono<WorkspaceEnv>()
         ),
       ),
   )
-  .get("/workforce/patterns", validate("query", z.object({ staffId: z.uuid().optional() })), async (c) =>
-    c.json(await listPatterns(c.var.db, c.var.workspace.id, c.req.valid("query").staffId)),
+  .get(
+    "/workforce/patterns",
+    validate("query", z.object({ staffId: z.uuid().optional(), facilityIds: facilityIdsQuery })),
+    async (c) => c.json(await listPatterns(c.var.db, c.var.workspace.id, c.req.valid("query").staffId)),
   )
   .post("/workforce/patterns", validate("json", workingPatternCreateSchema), async (c) =>
     c.json(await createPattern(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),

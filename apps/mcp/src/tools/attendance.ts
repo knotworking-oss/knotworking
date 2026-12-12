@@ -19,10 +19,11 @@ export function registerAttendanceTools({ define, slugOf, workspaceParam }: Tool
       module: "attendance",
       title: "Shifts and hours",
       description:
-        "Shifts worked between two dates (local dates in the workspace's time zone, at most 93 days), per person: clock-in and clock-out, paid hours after rounding and breaks, basic and overtime hours, and issues (missing clock-in or clock-out, or longer than the maximum shift) that pay nothing until a manager fixes them. Needs write access to attendance. Set issues_only to list just the problems.",
+        "Shifts worked between two dates (local dates at one facility, at most 93 days), per person: clock-in and clock-out, paid hours after rounding and breaks, basic and overtime hours, and issues (missing clock-in or clock-out, or longer than the maximum shift) that pay nothing until a manager fixes them. Needs write access to attendance. Set issues_only to list just the problems.",
       annotations: READ,
       input: {
         workspace: workspaceParam,
+        facility_id: z.uuid().optional(),
         from: isoDate,
         to: isoDate,
         department: z.string().max(200).optional(),
@@ -36,6 +37,7 @@ export function registerAttendanceTools({ define, slugOf, workspaceParam }: Tool
           param: { slug },
           query: {
             from: a.from,
+            ...(a.facility_id ? { facilityId: a.facility_id } : {}),
             to: a.to,
             ...(a.department ? { department: a.department } : {}),
             ...(a.issues_only ? { issues: "true" } : {}),
@@ -44,6 +46,7 @@ export function registerAttendanceTools({ define, slugOf, workspaceParam }: Tool
       );
       return {
         from: res.from,
+        facilityId: res.facilityId,
         to: res.to,
         timeZone: res.timeZone,
         issues: res.issues,
@@ -74,11 +77,16 @@ export function registerAttendanceTools({ define, slugOf, workspaceParam }: Tool
       description:
         "Staff clocked in now and visitors signed in today, plus anyone who may have left without clocking or signing out. For a real emergency use the app's roll call, not this tool.",
       annotations: READ,
-      input: { workspace: workspaceParam },
+      input: { workspace: workspaceParam, facility_id: z.uuid().optional() },
     },
-    async ({ workspace }, api) => {
+    async ({ workspace, facility_id }, api) => {
       const slug = await slugOf(api, workspace);
-      const here = await api.call(ws(api).attendance["on-site"].$get({ param: { slug } }));
+      const here = await api.call(
+        ws(api).attendance["on-site"].$get({
+          param: { slug },
+          query: facility_id ? { facilityId: facility_id } : {},
+        }),
+      );
       const person = (s: { staffNumber: string; firstName: string; lastName: string; since: string }) => ({
         staffNumber: s.staffNumber,
         name: `${s.firstName} ${s.lastName}`,
@@ -98,6 +106,7 @@ export function registerAttendanceTools({ define, slugOf, workspaceParam }: Tool
       });
       return {
         at: here.at,
+        facilityId: here.facilityId,
         staff: here.staff.map(person),
         visitors: here.visitors.map(visitor),
         possiblyLeft: {

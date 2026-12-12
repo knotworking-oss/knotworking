@@ -781,7 +781,9 @@ async function validatePermitLinks(
       .where(
         and(
           eq(attendanceVisits.workspaceId, ws),
+          facilityPredicate(access, attendanceVisits.facilityId),
           eq(attendanceVisits.id, b.visitId),
+          asset.facilityId ? eq(attendanceVisits.facilityId, asset.facilityId) : undefined,
           isNull(attendanceVisits.deletedAt),
         ),
       );
@@ -973,6 +975,7 @@ async function issueEvidence(
         and(
           eq(attendanceVisits.workspaceId, ws),
           eq(attendanceVisits.id, b.visitId),
+          asset.facilityId ? eq(attendanceVisits.facilityId, asset.facilityId) : undefined,
           isNull(attendanceVisits.deletedAt),
         ),
       );

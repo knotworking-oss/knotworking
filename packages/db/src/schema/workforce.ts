@@ -6,8 +6,20 @@ import type {
   StaffingAppliesWhen,
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
-import { boolean, date, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import {
+  boolean,
+  date,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  text,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { jobRoles, staff } from "./people";
 import { productionLines } from "./production";
 import { pk, ts, workspaceRef } from "./helpers";
@@ -70,6 +82,7 @@ export const workforceShifts = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id").notNull(),
     name: text("name").notNull(),
     /** 24-hour HH:MM. An end at or before the start crosses midnight. */
     startTime: text("start_time").notNull(),
@@ -81,7 +94,14 @@ export const workforceShifts = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
     updatedAt: ts("updated_at").notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("workforce_shifts_name_key").on(t.workspaceId, sql`lower(${t.name})`)],
+  (t) => [
+    foreignKey({
+      name: "workforce_shifts_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    uniqueIndex("workforce_shifts_name_key").on(t.workspaceId, t.facilityId, sql`lower(${t.name})`),
+  ],
 );
 
 /** A staff member's recurring shift on chosen weekdays; generating a rota turns it into entries. */

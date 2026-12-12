@@ -13,6 +13,7 @@ import {
   purchaseOrders,
   recordChanges,
   productionLines,
+  workforceShifts,
   stockLocations,
   workspaceMembers,
   workspaces,
@@ -245,7 +246,15 @@ export const facilityRoutes = new Hono<WorkspaceEnv>()
             ),
           );
         if (!line) throw notFound("Production line");
-        if (line.facilityId !== facilityId) await refuseLineMoveWithCards(tx, workspace.id, id);
+        if (line.facilityId !== facilityId) {
+          await refuseLineMoveWithCards(tx, workspace.id, id);
+          const [shift] = await tx
+            .select({ id: workforceShifts.id })
+            .from(workforceShifts)
+            .where(and(eq(workforceShifts.workspaceId, workspace.id), eq(workforceShifts.lineId, id)))
+            .limit(1);
+          if (shift) throw badRequest("Unlink the production line from its shifts before moving it");
+        }
         // The line's batches follow it (a database trigger), and their records follow them.
         await tx
           .update(productionLines)

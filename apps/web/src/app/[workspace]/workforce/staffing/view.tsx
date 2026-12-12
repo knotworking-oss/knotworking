@@ -1,4 +1,7 @@
 "use client";
+import { useFacilityFilter } from "@/lib/facilities";
+import { useWorkspace } from "@/lib/workspace-store";
+import { FacilityChip } from "@/components/facilities";
 import {
   addDays,
   ALL_WEEKDAYS,
@@ -28,8 +31,10 @@ type Check = Awaited<ReturnType<typeof fetchCheck>>;
 type Requirements = Awaited<ReturnType<typeof fetchRequirements>>["requirements"];
 type Requirement = Requirements[number];
 type Option = { id: string; name: string };
-const fetchCheck = (slug: string, from: string, to: string) =>
-  unwrap(wf().staffing.$get({ param: { slug }, query: { from, to } }));
+const fetchCheck = (slug: string, from: string, to: string, facilityIds?: string) =>
+  unwrap(
+    wf().staffing.$get({ param: { slug }, query: { from, to, ...(facilityIds ? { facilityIds } : {}) } }),
+  );
 const fetchRequirements = (slug: string) => unwrap(wf().staffing.requirements.$get({ param: { slug } }));
 const shortDate = (date: string) =>
   new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", {
@@ -55,6 +60,9 @@ export function StaffingView({
   canManage: boolean;
   canReadTraining: boolean;
 }) {
+  const { facilities } = useWorkspace();
+  const { filter, selection } = useFacilityFilter();
+  const facilityIds = selection === "all" ? undefined : selection.join(",");
   const [from, setFrom] = useState(today);
   const [to, setTo] = useState(addDays(today, 6));
   const [shortOnly, setShortOnly] = useState(false);
@@ -79,17 +87,17 @@ export function StaffingView({
     () =>
       run(async () => {
         const request = ++latest.current;
-        const [c, r] = await Promise.all([fetchCheck(slug, from, to), fetchRequirements(slug)]);
+        const [c, r] = await Promise.all([fetchCheck(slug, from, to, facilityIds), fetchRequirements(slug)]);
         if (request !== latest.current) return;
         setCheck(c);
         setRequirements(r.requirements);
       }),
-    [run, slug, from, to],
+    [run, slug, from, to, facilityIds],
   );
   useEffect(() => {
     void refresh();
-    // First load only; later checks run when the form is submitted.
-  }, []);
+    // A changed site selection refreshes the summary as well as the rows.
+  }, [facilityIds]);
 
   const personName = (slot: Check["shifts"][number], staffId: string) => {
     const p = slot.people.find((x) => x.staff.id === staffId);
@@ -169,6 +177,9 @@ export function StaffingView({
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <h3 className="font-medium">
               {weekdayNames[isoWeekday(slot.date)]} {shortDate(slot.date)} · {slot.shift.name}{" "}
+              {facilities.length > 1 && (
+                <FacilityChip facilities={facilities} facilityId={slot.shift.facilityId} />
+              )}{" "}
               {slot.shift.startTime}–{slot.shift.endTime}
             </h3>
             {slot.production && (
@@ -257,7 +268,7 @@ export function StaffingView({
         today={today}
         canManage={canManage}
         canReadTraining={canReadTraining}
-        requirements={requirements}
+        requirements={filter(requirements, (r) => r.facilityId)}
         onSaved={refresh}
       />
     </div>
@@ -279,6 +290,8 @@ function RequirementsPanel({
   requirements: Requirements;
   onSaved: () => Promise<void>;
 }) {
+  const { facilities, canInFacility } = useWorkspace();
+  const { filter } = useFacilityFilter();
   const blank = {
     shiftId: "",
     name: "",
@@ -307,7 +320,16 @@ function RequirementsPanel({
           unwrap(ws().people["job-roles"].$get({ param: { slug }, query: {} })),
         ]);
         setShifts(
-          s.shifts.filter((x) => x.active).map((x) => ({ id: x.id, name: x.name, lineId: x.lineId })),
+          filter(s.shifts, (x) => x.facilityId)
+            .filter((x) => x.active && canInFacility("workforce", "manage", x.facilityId))
+            .map((x) => ({
+              id: x.id,
+              name:
+                facilities.length > 1
+                  ? x.name + " · " + facilities.find((f) => f.id === x.facilityId)?.name
+                  : x.name,
+              lineId: x.lineId,
+            })),
         );
         setRoles(r.jobRoles.filter((x) => x.status === "active"));
         if (canReadTraining) {
@@ -322,7 +344,7 @@ function RequirementsPanel({
         setError(errorMessage(e));
       }
     })();
-  }, [slug, canManage, canReadTraining]);
+  }, [slug, canManage, canReadTraining, facilities, canInFacility, filter]);
   function edit(r: Requirement | null) {
     setEditing(r);
     setForm(
@@ -398,7 +420,12 @@ function RequirementsPanel({
             <tbody>
               {requirements.map((r) => (
                 <tr key={r.id} className="border-t align-top">
-                  <td className="p-2">{r.shiftName}</td>
+                  <td className="p-2">
+                    {r.shiftName}{" "}
+                    {facilities.length > 1 && (
+                      <FacilityChip facilities={facilities} facilityId={r.facilityId} />
+                    )}
+                  </td>
                   <td className="p-2">
                     {r.name} {!r.active && <Badge variant="secondary">Inactive</Badge>}
                   </td>
@@ -424,7 +451,7 @@ function RequirementsPanel({
                     )}
                   </td>
                   <td className="p-2 text-right">
-                    {canManage && (
+                    {canManage && canInFacility("workforce", "manage", r.facilityId) && (
                       <Button size="sm" variant="outline" disabled={pending} onClick={() => edit(r)}>
                         Edit
                       </Button>

@@ -1,3 +1,4 @@
+import { facilityTimeZone } from "@knotworking/core";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { PrintHeading, PrintNotice, PrintPage } from "@/components/print-page";
@@ -18,7 +19,8 @@ export default async function PrintVisitorPassPage({
 }) {
   const { workspace: slug, id } = await params;
   const [visit, boot] = await Promise.all([getVisit(slug, id), getBootstrap(slug)]);
-  const timeZone = boot.workspace.timeZone;
+  const facility = boot.facilities.find((f) => f.id === visit.facilityId);
+  const timeZone = facilityTimeZone(facility, boot.workspace.timeZone);
   const name = `${visit.firstName} ${visit.lastName}`;
   const left = visit.signedOutAt !== null;
 
@@ -35,7 +37,7 @@ export default async function PrintVisitorPassPage({
       }
     >
       <PrintHeading
-        workspace={boot.workspace.name}
+        workspace={facility?.name ?? boot.workspace.name}
         timeZone={timeZone}
         title="Visitor pass"
         subtitle="Cut out along the line; wear it or keep it with you while you are on site."

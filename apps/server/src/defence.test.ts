@@ -344,4 +344,53 @@ describe("food defence module", () => {
     const checks = page.changes.filter((c: { entity: string }) => c.entity === "defence_check");
     for (const c of checks) expect(c.data.notes).toBeUndefined();
   });
+  it("keeps group records visible while narrowing site controls and exercises", async () => {
+    const owner = as(ada),
+      reader = as(marcus.cookie);
+    const outlet = async (code: string) =>
+      (await ok(await owner.send("POST", "/facilities", { code, name: code }), 201)).id;
+    const a = await outlet("EAST"),
+      b = await outlet("WEST");
+    const control = async (facilityId: string) =>
+      (
+        await ok(
+          await owner.send("POST", "/defence/controls", {
+            name: "Entrance",
+            kind: "access",
+            frequencyDays: 2,
+            facilityId,
+          }),
+          201,
+        )
+      ).id;
+    const east = await control(a),
+      west = await control(b);
+    const list = JSON.stringify(await ok(await owner.get("/defence/controls?facilityIds=" + a)));
+    expect(list).toContain(east);
+    expect(list).toContain(gate);
+    expect(list).not.toContain(west);
+    const drill = await ok(
+      await owner.send("POST", "/defence/exercises", {
+        facilityId: b,
+        assessmentId: assessment,
+        title: "West practice",
+        scenario: "Drill",
+        heldOn: today,
+        outcome: "effective",
+      }),
+      201,
+    );
+    await ok(
+      await owner.send("PUT", `/members/${marcus.userId}/facility-access`, {
+        scope: "selected",
+        facilities: [{ facilityId: a }],
+      }),
+    );
+    expect(JSON.stringify(await ok(await reader.get("/defence/assessments/" + assessment)))).not.toContain(
+      drill.id,
+    );
+    expect(JSON.stringify(await ok(await reader.get("/defence/overview")))).not.toContain(west);
+    expect((await reader.send("PATCH", "/defence/controls/" + west, { name: "Changed" })).status).toBe(404);
+    expect((await reader.send("PATCH", "/defence/controls/" + gate, { name: "Changed" })).status).toBe(403);
+  });
 });

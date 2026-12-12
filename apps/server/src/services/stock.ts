@@ -447,6 +447,8 @@ export async function listStockLevels(
 /** Lots in FEFO order (earliest expiry first, no expiry last, then received date), with balances. */
 function lotView(lot: LotRow, access: FacilityAccess) {
   const row = serializeLot(lot);
+  if (!access.all && row.statusNote?.startsWith("On hold: test sample "))
+    return { ...row, statusNote: "On hold after a failed test" };
   if (!access.all && row.statusNote?.startsWith("Customer return from ")) {
     return { ...row, statusNote: "Customer return awaiting QA disposition" };
   }

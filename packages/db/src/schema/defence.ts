@@ -17,6 +17,8 @@ import type {
 } from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import { date, index, integer, jsonb, pgTable, text, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { facilities } from "./facilities";
+import { foreignKey } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 
@@ -25,6 +27,7 @@ export const defenceAssessments = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id"),
     title: text("title").notNull(),
     scope: text("scope"),
     /** `active` or `archived`. */
@@ -32,7 +35,15 @@ export const defenceAssessments = pgTable(
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps(),
   },
-  (t) => [index("defence_assessments_workspace_idx").on(t.workspaceId, t.status)],
+  (t) => [
+    foreignKey({
+      name: "defence_assessments_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("defence_assessments_facility_idx").on(t.workspaceId, t.facilityId),
+    index("defence_assessments_workspace_idx").on(t.workspaceId, t.status),
+  ],
 );
 
 export const defenceAssessmentVersions = pgTable(
@@ -40,6 +51,7 @@ export const defenceAssessmentVersions = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id"),
     assessmentId: uuid("assessment_id")
       .notNull()
       .references(() => defenceAssessments.id, { onDelete: "cascade" }),
@@ -59,6 +71,12 @@ export const defenceAssessmentVersions = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "defence_assessment_versions_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("defence_assessment_versions_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("defence_assessment_versions_number_key").on(t.assessmentId, t.versionNumber),
     uniqueIndex("defence_assessment_versions_one_draft_key")
       .on(t.assessmentId)
@@ -74,6 +92,7 @@ export const defenceControls = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id"),
     name: text("name").notNull(),
     kind: text("kind").$type<DefenceControlKind>().notNull(),
     area: text("area"),
@@ -83,7 +102,15 @@ export const defenceControls = pgTable(
     createdBy: uuid("created_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps(),
   },
-  (t) => [index("defence_controls_workspace_idx").on(t.workspaceId, t.status)],
+  (t) => [
+    foreignKey({
+      name: "defence_controls_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("defence_controls_facility_idx").on(t.workspaceId, t.facilityId),
+    index("defence_controls_workspace_idx").on(t.workspaceId, t.status),
+  ],
 );
 
 /** A person's check of a control. A failure stays open until someone resolves it. */
@@ -92,6 +119,7 @@ export const defenceChecks = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id"),
     controlId: uuid("control_id")
       .notNull()
       .references(() => defenceControls.id, { onDelete: "cascade" }),
@@ -106,6 +134,12 @@ export const defenceChecks = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      name: "defence_checks_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("defence_checks_facility_idx").on(t.workspaceId, t.facilityId),
     index("defence_checks_control_idx").on(t.controlId, t.checkedOn),
     index("defence_checks_open_idx")
       .on(t.workspaceId)
@@ -118,6 +152,7 @@ export const defenceExercises = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    facilityId: uuid("facility_id"),
     title: text("title").notNull(),
     scenario: text("scenario").notNull(),
     heldOn: date("held_on").notNull(),
@@ -129,5 +164,13 @@ export const defenceExercises = pgTable(
     recordedBy: uuid("recorded_by").references(() => users.id, { onDelete: "set null" }),
     ...timestamps(),
   },
-  (t) => [index("defence_exercises_workspace_idx").on(t.workspaceId, t.heldOn)],
+  (t) => [
+    foreignKey({
+      name: "defence_exercises_workspace_facility_fk",
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+    }),
+    index("defence_exercises_facility_idx").on(t.workspaceId, t.facilityId),
+    index("defence_exercises_workspace_idx").on(t.workspaceId, t.heldOn),
+  ],
 );

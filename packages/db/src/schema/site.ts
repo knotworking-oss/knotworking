@@ -28,6 +28,7 @@ import { sql } from "drizzle-orm";
 import {
   boolean,
   date,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -39,6 +40,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { assets } from "./assets";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 
 const value = (name: string) => numeric(name, { precision: 14, scale: 4, mode: "number" });
@@ -53,6 +55,12 @@ export const sitePestDevices = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     kind: text("kind").$type<PestDeviceKind>().notNull(),
     /** The contractor's reference; unique among live devices. */
     code: text("code").notNull(),
@@ -62,6 +70,12 @@ export const sitePestDevices = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_pest_devices_workspace_facility_fk",
+    }),
+    index("site_pest_devices_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     uniqueIndex("site_pest_devices_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
       .where(sql`${t.deletedAt} is null`),
@@ -77,6 +91,12 @@ export const sitePestVisits = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     contractor: text("contractor").notNull(),
     technician: text("technician"),
     visitedOn: date("visited_on").notNull(),
@@ -92,6 +112,12 @@ export const sitePestVisits = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_pest_visits_workspace_facility_fk",
+    }),
+    index("site_pest_visits_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("site_pest_visits_workspace_idx").on(t.workspaceId, t.visitedOn),
     uniqueIndex("site_pest_visits_corrects_key")
       .on(t.correctsVisitId)
@@ -131,6 +157,12 @@ export const siteGlassItems = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     areaId: uuid("area_id")
       .notNull()
       .references(() => assets.id),
@@ -143,7 +175,15 @@ export const siteGlassItems = pgTable(
     status: text("status").$type<GlassItemStatus>().notNull().default("active"),
     ...timestamps(),
   },
-  (t) => [index("site_glass_items_workspace_idx").on(t.workspaceId, t.areaId)],
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_glass_items_workspace_facility_fk",
+    }),
+    index("site_glass_items_workspace_facility_idx").on(t.workspaceId, t.facilityId),
+    index("site_glass_items_workspace_idx").on(t.workspaceId, t.areaId),
+  ],
 );
 
 /** A periodic condition check of one item. **Append-only**; a correction points at the original. */
@@ -152,6 +192,12 @@ export const siteGlassChecks = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     itemId: uuid("item_id")
       .notNull()
       .references(() => siteGlassItems.id),
@@ -168,6 +214,12 @@ export const siteGlassChecks = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_glass_checks_workspace_facility_fk",
+    }),
+    index("site_glass_checks_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("site_glass_checks_item_idx").on(t.itemId, t.checkedAt),
     index("site_glass_checks_workspace_idx").on(t.workspaceId, t.checkedAt),
     uniqueIndex("site_glass_checks_corrects_key")
@@ -186,6 +238,12 @@ export const siteGlassBreakages = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     areaId: uuid("area_id")
       .notNull()
       .references(() => assets.id),
@@ -211,7 +269,15 @@ export const siteGlassBreakages = pgTable(
       .defaultNow()
       .$onUpdate(() => new Date()),
   },
-  (t) => [index("site_glass_breakages_workspace_idx").on(t.workspaceId, t.status, t.occurredAt)],
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_glass_breakages_workspace_facility_fk",
+    }),
+    index("site_glass_breakages_workspace_facility_idx").on(t.workspaceId, t.facilityId),
+    index("site_glass_breakages_workspace_idx").on(t.workspaceId, t.status, t.occurredAt),
+  ],
 );
 
 // ─── Storage temperatures ────────────────────────────────────────────────────
@@ -222,6 +288,12 @@ export const siteStorageUnits = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     code: text("code"),
     name: text("name").notNull(),
     kind: text("kind").$type<StorageUnitKind>().notNull(),
@@ -238,6 +310,12 @@ export const siteStorageUnits = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_storage_units_workspace_facility_fk",
+    }),
+    index("site_storage_units_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("site_storage_units_workspace_idx").on(t.workspaceId, t.name),
     uniqueIndex("site_storage_units_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)
@@ -255,6 +333,12 @@ export const siteStorageReadings = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     unitId: uuid("unit_id")
       .notNull()
       .references(() => siteStorageUnits.id),
@@ -277,6 +361,12 @@ export const siteStorageReadings = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_storage_readings_workspace_facility_fk",
+    }),
+    index("site_storage_readings_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("site_storage_readings_unit_idx").on(t.unitId, t.checkedAt),
     index("site_storage_readings_workspace_idx").on(t.workspaceId, t.checkedAt),
     index("site_storage_readings_pending_idx")
@@ -297,6 +387,12 @@ export const siteCorrectiveActions = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     title: text("title").notNull(),
     readingId: uuid("reading_id").references(() => siteStorageReadings.id),
     actionTaken: text("action_taken"),
@@ -313,6 +409,12 @@ export const siteCorrectiveActions = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_corrective_actions_workspace_facility_fk",
+    }),
+    index("site_corrective_actions_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("site_corrective_actions_workspace_idx").on(t.workspaceId, t.status, t.createdAt),
     index("site_corrective_actions_reading_idx").on(t.readingId),
   ],

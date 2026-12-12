@@ -1259,7 +1259,7 @@ export function createFakeApi() {
     stock: stockModule,
     demand: demandModule,
   });
-  const haccpModule = mountFakeHaccp(app, ws, { batches: productionModule.batches });
+  const haccpModule = mountFakeHaccp(app, ws, { batches: productionModule.batches, facilities });
   const routingsModule = mountFakeRoutings(app, ws, facilities);
   const peopleModule = mountFakePeople(app, ws);
   const trainingModule = mountFakeTraining(app, ws, peopleModule);

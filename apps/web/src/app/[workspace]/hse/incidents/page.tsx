@@ -1,23 +1,34 @@
 import Link from "next/link";
-import { hasModuleLevel } from "@knotworking/core";
+import { hasModuleLevel, parseFacilityParam } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { hseIncidentKindLabels, hseIncidentKinds } from "@knotworking/core";
-import { getHseIncidentOverview, getHseIncidents, getBootstrap } from "@/lib/api";
+import { getHseIncidentOverview, getHseIncidents, getBootstrap, getFacilities } from "@/lib/api";
 export default async function Page({
   params,
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ offset?: string }>;
+  searchParams: Promise<{ offset?: string; facility?: string }>;
 }) {
   const [{ workspace: slug }, q] = await Promise.all([params, searchParams]);
   const offset = /^\d{1,8}$/.test(q.offset ?? "") ? Number(q.offset) : 0;
+  const register = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      q.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const multiFacility = register.facilities.length > 1;
   const [page, boot, overview] = await Promise.all([
-    getHseIncidents(slug, String(offset)),
+    getHseIncidents(slug, String(offset), facilityIds),
     getBootstrap(slug),
-    getHseIncidentOverview(slug),
+    getHseIncidentOverview(slug, facilityIds),
   ]);
+  const href = (o: number) =>
+    `?${new URLSearchParams({ ...(q.facility ? { facility: q.facility } : {}), offset: String(o) })}`;
   const stat = (label: string, value: string | number, warn = false) => (
     <div className="rounded-md border p-3">
       <div className="text-xs text-muted-foreground">{label}</div>
@@ -26,6 +37,7 @@ export default async function Page({
   );
   return (
     <>
+      <SyncFacilityUrl facility={q.facility} />
       <PageHeader>
         <h1 className="font-medium">Restricted HSE incidents</h1>
       </PageHeader>
@@ -70,9 +82,14 @@ export default async function Page({
         </section>
         {page.incidents.map((r) => (
           <article key={r.id} className="space-y-2 rounded-md border p-4 text-sm">
-            <Link href={`/${slug}/hse/incidents/${r.id}`} className="font-medium underline">
-              {r.reference} · {r.summary}
-            </Link>
+            <div className="flex flex-wrap items-center gap-2">
+              <Link href={`/${slug}/hse/incidents/${r.id}`} className="font-medium underline">
+                {r.reference} · {r.summary}
+              </Link>
+              {multiFacility && (
+                <FacilityChip facilityId={r.facilityId} facilities={register.facilities} showGroup />
+              )}
+            </div>
             <p>
               {hseIncidentKindLabels[r.kind as keyof typeof hseIncidentKindLabels] ?? r.kind} · {r.occurredOn}{" "}
               · {r.status}
@@ -82,10 +99,8 @@ export default async function Page({
         {!page.total && <p className="text-sm text-muted-foreground">No restricted incidents recorded.</p>}
         <nav aria-label="Restricted incident pages" className="flex gap-4 text-sm">
           <span>{page.total} incidents</span>
-          {offset > 0 && <Link href={`?offset=${Math.max(0, offset - page.limit)}`}>Previous</Link>}
-          {offset + page.incidents.length < page.total && (
-            <Link href={`?offset=${offset + page.limit}`}>Next</Link>
-          )}
+          {offset > 0 && <Link href={href(Math.max(0, offset - page.limit))}>Previous</Link>}
+          {offset + page.incidents.length < page.total && <Link href={href(offset + page.limit)}>Next</Link>}
         </nav>
       </div>
     </>

@@ -1,7 +1,10 @@
 import { assertNoHseIsolation } from "./ports/hse";
 import {
+  ALL_FACILITIES,
   addFrequencyToDate,
+  canSeeFacility,
   dateDueState,
+  facilityTimeZone,
   workOrderIsOpen,
   workOrderTotalCost,
   defaultNextMaintenanceOn,
@@ -13,6 +16,7 @@ import {
   maintenanceDueOn,
   maintenanceDueState,
   type DueState,
+  type FacilityAccess,
   type WorkOrderCancelInput,
   type WorkOrderCompleteInput,
   type WorkOrderCreateInput,
@@ -34,6 +38,7 @@ import {
 } from "@knotworking/core";
 import {
   assets as assetRegister,
+  facilities,
   haccpAssets,
   haccpCalibrationRecords,
   lockWorkspaceLog,
@@ -48,6 +53,9 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { facilityZone, facilityZones } from "./facility-time";
+import { assertActiveFacility } from "./production-facilities";
 import { workspaceTimeZone } from "./time-zone";
 import { userNames } from "./ports/production";
 
@@ -72,6 +80,7 @@ import {
 const maintainedColumns = {
   id: assetRegister.id,
   workspaceId: assetRegister.workspaceId,
+  facilityId: assetRegister.facilityId,
   kind: assetRegister.kind,
   code: assetRegister.code,
   name: assetRegister.name,
@@ -90,7 +99,13 @@ type TaskRow = typeof siteMaintenanceTasks.$inferSelect;
 type MaintenanceRow = typeof siteMaintenanceRecords.$inferSelect;
 // ─── Planned maintenance ─────────────────────────────────────────────────────
 
-async function findMaintainedAsset(db: Executor, workspaceId: string, id: string) {
+async function findMaintainedAsset(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await maintainedAssets(db).where(
     and(
       eq(assetRegister.id, id),
@@ -99,6 +114,7 @@ async function findMaintainedAsset(db: Executor, workspaceId: string, id: string
     ),
   );
   if (!row) throw notFound("Asset");
+  assertFacilityAccess(access, row.facilityId, needed, "Asset");
   return row;
 }
 
@@ -107,16 +123,23 @@ async function findMaintainedAsset(db: Executor, workspaceId: string, id: string
  * rule as HACCP's what's-due (the next due date the last calibration set, else its date plus the
  * frequency; a failed one stays overdue; none yet is due).
  */
-async function instrumentsById(db: Executor, workspaceId: string, ids: (string | null)[]) {
+async function instrumentsById(
+  db: Executor,
+  workspaceId: string,
+  ids: (string | null)[],
+  access: FacilityAccess = ALL_FACILITIES,
+  now: Date = new Date(),
+) {
   const wanted = [...new Set(ids.filter((i): i is string => !!i))];
   const out = new Map<string, InstrumentView>();
   if (wanted.length === 0) return out;
-  const timeZone = await workspaceTimeZone(db, workspaceId);
-  const today = todayInZone(timeZone);
-  const [instruments, latest] = await Promise.all([
+  const [wsZone, zones, instruments, latest] = await Promise.all([
+    workspaceTimeZone(db, workspaceId),
+    facilityZones(db, workspaceId),
     db
       .select({
         id: assetRegister.id,
+        facilityId: assetRegister.facilityId,
         code: assetRegister.code,
         name: assetRegister.name,
         status: assetRegister.status,
@@ -127,20 +150,29 @@ async function instrumentsById(db: Executor, workspaceId: string, ids: (string |
       })
       .from(assetRegister)
       .leftJoin(haccpAssets, eq(haccpAssets.id, assetRegister.id))
-      .where(inArray(assetRegister.id, wanted)),
+      .where(
+        and(
+          inArray(assetRegister.id, wanted),
+          facilityPredicate(access, assetRegister.facilityId, "optional"),
+        ),
+      ),
     db
       .selectDistinctOn([haccpCalibrationRecords.assetId])
       .from(haccpCalibrationRecords)
       .where(
         and(
           inArray(haccpCalibrationRecords.assetId, wanted),
+          facilityPredicate(access, haccpCalibrationRecords.facilityId),
           sql`not exists (select 1 from ${haccpCalibrationRecords} c where c.corrects_record_id = ${haccpCalibrationRecords.id})`,
         ),
       )
       .orderBy(haccpCalibrationRecords.assetId, desc(haccpCalibrationRecords.calibratedAt)),
   ]);
+  const zoneByFacility = new Map(zones.map((z) => [z.id, z.timeZone]));
   const latestOf = new Map(latest.map((r) => [r.assetId, r]));
   for (const asset of instruments) {
+    const timeZone = (asset.facilityId ? zoneByFacility.get(asset.facilityId) : undefined) ?? wsZone;
+    const today = todayInZone(timeZone, now);
     const frequency = frequencyOf(asset.calibrationEvery, asset.calibrationUnit);
     const record = latestOf.get(asset.id) ?? null;
     const dueOn =
@@ -149,6 +181,7 @@ async function instrumentsById(db: Executor, workspaceId: string, ids: (string |
         : null;
     out.set(asset.id, {
       id: asset.id,
+      facilityId: asset.facilityId,
       code: asset.code,
       name: asset.name,
       status: asset.status,
@@ -172,6 +205,7 @@ async function instrumentsById(db: Executor, workspaceId: string, ids: (string |
 
 interface InstrumentView {
   id: string;
+  facilityId: string | null;
   code: string | null;
   name: string;
   status: string;
@@ -185,7 +219,12 @@ interface InstrumentView {
  * Maintained assets as the API shows them. The calibration instrument (HACCP's record) is only
  * looked up when the caller can read HACCP (`withCalibration`); otherwise it is `null`.
  */
-async function describeMaintainedAssets(db: Executor, rows: AssetRow[], withCalibration: boolean) {
+async function describeMaintainedAssets(
+  db: Executor,
+  rows: AssetRow[],
+  withCalibration: boolean,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   if (rows.length === 0) return [];
   const [areas, instruments] = await Promise.all([
     areasById(
@@ -198,19 +237,23 @@ async function describeMaintainedAssets(db: Executor, rows: AssetRow[], withCali
           db,
           rows[0]!.workspaceId,
           rows.map((r) => r.calibrationInstrumentId),
+          access,
         )
       : new Map<string, InstrumentView>(),
   ]);
-  return rows.map((row) => ({
-    ...stripSoft(row),
-    calibrationInstrumentId: withCalibration ? row.calibrationInstrumentId : null,
-    area: areaOf(areas, row.areaId),
-    /** The linked HACCP calibration instrument (read-only here), or `null`. */
-    calibrationInstrument:
+  return rows.map((row) => {
+    const instrument =
       withCalibration && row.calibrationInstrumentId
         ? (instruments.get(row.calibrationInstrumentId) ?? null)
-        : null,
-  }));
+        : null;
+    return {
+      ...stripSoft(row),
+      calibrationInstrumentId: instrument ? row.calibrationInstrumentId : null,
+      area: areaOf(areas, row.areaId),
+      /** The linked HACCP calibration instrument (read-only here), or `null`. */
+      calibrationInstrument: instrument,
+    };
+  });
 }
 
 /**
@@ -218,7 +261,13 @@ async function describeMaintainedAssets(db: Executor, rows: AssetRow[], withCali
  * Cleaning & calibration, read here (the route needs HACCP). `linkedAssetId` is the asset that
  * already points at it.
  */
-export async function listCalibrationInstruments(db: Database, workspaceId: string) {
+export async function listCalibrationInstruments(
+  db: Database,
+  workspaceId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  facilityIds?: readonly string[],
+) {
+  const effective = narrowFacilityAccess(access, facilityIds);
   const rows = await db
     .select({ id: assetRegister.id })
     .from(assetRegister)
@@ -230,6 +279,7 @@ export async function listCalibrationInstruments(db: Database, workspaceId: stri
         isNull(assetRegister.deletedAt),
         eq(assetRegister.status, "active"),
         sql`${haccpAssets.calibrationEvery} is not null`,
+        facilityPredicate(effective, assetRegister.facilityId, "optional"),
       ),
     )
     .orderBy(asc(assetRegister.name), asc(assetRegister.id));
@@ -243,12 +293,14 @@ export async function listCalibrationInstruments(db: Database, workspaceId: stri
           eq(siteAssets.workspaceId, workspaceId),
           isNull(assetRegister.deletedAt),
           sql`${siteAssets.calibrationInstrumentId} is not null`,
+          facilityPredicate(access, assetRegister.facilityId, "optional"),
         ),
       ),
     instrumentsById(
       db,
       workspaceId,
       rows.map((r) => r.id),
+      effective,
     ),
   ]);
   const assetOf = new Map(linked.map((l) => [l.instrumentId!, l.id]));
@@ -261,10 +313,21 @@ export async function listCalibrationInstruments(db: Database, workspaceId: stri
  * A calibration instrument must be equipment of the HACCP register with a calibration frequency,
  * and one asset at most points at it. HACCP's records are never written from here.
  */
-async function assertInstrument(tx: Executor, workspaceId: string, instrumentId: string, assetId: string) {
+async function assertInstrument(
+  tx: Executor,
+  workspaceId: string,
+  instrumentId: string,
+  assetId: string,
+  assetFacilityId: string | null,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   if (instrumentId === assetId) throw badRequest("An asset can't be its own calibration instrument");
   const [row] = await tx
-    .select({ name: assetRegister.name, calibrationEvery: haccpAssets.calibrationEvery })
+    .select({
+      name: assetRegister.name,
+      facilityId: assetRegister.facilityId,
+      calibrationEvery: haccpAssets.calibrationEvery,
+    })
     .from(assetRegister)
     .leftJoin(haccpAssets, eq(haccpAssets.id, assetRegister.id))
     .where(
@@ -276,13 +339,21 @@ async function assertInstrument(tx: Executor, workspaceId: string, instrumentId:
       ),
     );
   if (!row) throw notFound("Calibration instrument");
+  assertFacilityAccess(access, row.facilityId, "read", "Calibration instrument");
+  if (row.facilityId !== null && row.facilityId !== assetFacilityId) {
+    throw new ApiError(
+      400,
+      "facility_mismatch",
+      "A calibration instrument must be in the same facility as the asset (or group-owned)",
+    );
+  }
   if (row.calibrationEvery === null) {
     throw badRequest(
       `${row.name} isn't in the calibration register: give it a calibration frequency under Cleaning & calibration first`,
     );
   }
   const [taken] = await tx
-    .select({ id: assetRegister.id, name: assetRegister.name })
+    .select({ id: assetRegister.id, name: assetRegister.name, facilityId: assetRegister.facilityId })
     .from(siteAssets)
     .innerJoin(assetRegister, eq(assetRegister.id, siteAssets.id))
     .where(
@@ -294,7 +365,8 @@ async function assertInstrument(tx: Executor, workspaceId: string, instrumentId:
       ),
     );
   if (taken) {
-    throw new ApiError(409, "instrument_linked", `${row.name} is already linked to ${taken.name}`);
+    const label = canSeeFacility(access, taken.facilityId) ? taken.name : "another asset";
+    throw new ApiError(409, "instrument_linked", `${row.name} is already linked to ${label}`);
   }
 }
 
@@ -303,17 +375,19 @@ export async function listMaintainedAssets(
   db: Database,
   workspaceId: string,
   query: SiteAssetListQuery,
-  options: { withCalibration: boolean },
+  options: { withCalibration: boolean; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const where: (SQL | undefined)[] = [
     eq(assetRegister.workspaceId, workspaceId),
     isNull(assetRegister.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), assetRegister.facilityId, "optional"),
   ];
   if (query.status !== "all") where.push(eq(assetRegister.status, query.status));
   const rows = await maintainedAssets(db)
     .where(and(...where))
     .orderBy(asc(assetRegister.name), asc(assetRegister.id));
-  return { assets: await describeMaintainedAssets(db, rows, options.withCalibration) };
+  return { assets: await describeMaintainedAssets(db, rows, options.withCalibration, access) };
 }
 
 /**
@@ -326,12 +400,13 @@ export async function updateCalibrationLink(
   actorId: string,
   id: string,
   patch: SiteAssetUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    await findMaintainedAsset(tx, workspaceId, id);
+    const asset = await findMaintainedAsset(tx, workspaceId, id, access, "write");
     if (patch.calibrationInstrumentId) {
-      await assertInstrument(tx, workspaceId, patch.calibrationInstrumentId, id);
+      await assertInstrument(tx, workspaceId, patch.calibrationInstrumentId, id, asset.facilityId, access);
     }
     const [row] = await tx
       .insert(siteAssets)
@@ -341,16 +416,23 @@ export async function updateCalibrationLink(
         set: { calibrationInstrumentId: patch.calibrationInstrumentId, updatedAt: new Date() },
       })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_asset", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_asset", row!, asset.facilityId)]);
   });
-  const row = await findMaintainedAsset(db, workspaceId, id);
-  return (await describeMaintainedAssets(db, [row], true))[0]!;
+  const row = await findMaintainedAsset(db, workspaceId, id, access);
+  return (await describeMaintainedAssets(db, [row], true, access))[0]!;
 }
 
-async function findTask(db: Executor, workspaceId: string, id: string) {
+async function findTask(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
-    .select()
+    .select({ task: siteMaintenanceTasks, facilityId: assetRegister.facilityId })
     .from(siteMaintenanceTasks)
+    .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceTasks.assetId))
     .where(
       and(
         eq(siteMaintenanceTasks.id, id),
@@ -359,6 +441,7 @@ async function findTask(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Maintenance task");
+  assertFacilityAccess(access, row.facilityId, needed, "Maintenance task");
   return row;
 }
 
@@ -401,11 +484,11 @@ function taskDue(task: TaskRow, last: MaintenanceRow | null, today: string, time
   return maintenanceDueState({ dueOn, hasRecord: !!last, today });
 }
 
-async function describeTasks(db: Executor, workspaceId: string, rows: TaskRow[]) {
+async function describeTasks(db: Executor, workspaceId: string, rows: TaskRow[], now: Date = new Date()) {
   if (rows.length === 0) return [];
-  const timeZone = await workspaceTimeZone(db, workspaceId);
-  const today = todayInZone(timeZone);
-  const [assets, last] = await Promise.all([
+  const [wsZone, zones, assets, last] = await Promise.all([
+    workspaceTimeZone(db, workspaceId),
+    facilityZones(db, workspaceId),
     maintainedAssets(db).where(inArray(assetRegister.id, [...new Set(rows.map((r) => r.assetId))])),
     lastMaintenance(
       db,
@@ -413,6 +496,7 @@ async function describeTasks(db: Executor, workspaceId: string, rows: TaskRow[])
       rows.map((r) => r.id),
     ),
   ]);
+  const zoneByFacility = new Map(zones.map((z) => [z.id, z.timeZone]));
   const areas = await areasById(
     db,
     assets.map((a) => a.areaId),
@@ -421,13 +505,17 @@ async function describeTasks(db: Executor, workspaceId: string, rows: TaskRow[])
   return rows.map((row) => {
     const asset = assetById.get(row.assetId);
     const lastRecord = last.get(row.id) ?? null;
+    const zone = (asset?.facilityId ? zoneByFacility.get(asset.facilityId) : undefined) ?? wsZone;
+    const today = todayInZone(zone, now);
     return {
       ...stripSoft(row),
+      facilityId: asset?.facilityId ?? null,
       frequency: taskFrequency(row),
       frequencyText: describeFrequency(taskFrequency(row)),
       asset: asset
         ? {
             id: asset.id,
+            facilityId: asset.facilityId,
             code: asset.code,
             name: asset.name,
             location: asset.location,
@@ -438,7 +526,7 @@ async function describeTasks(db: Executor, workspaceId: string, rows: TaskRow[])
       lastRecord: lastRecord
         ? { id: lastRecord.id, completedAt: lastRecord.completedAt, nextDueOn: lastRecord.nextDueOn }
         : null,
-      due: row.status === "active" ? taskDue(row, lastRecord, today, timeZone) : null,
+      due: row.status === "active" ? taskDue(row, lastRecord, today, zone) : null,
     };
   });
 }
@@ -447,18 +535,23 @@ export async function listMaintenanceTasks(
   db: Database,
   workspaceId: string,
   query: MaintenanceTaskListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const where: (SQL | undefined)[] = [
     eq(siteMaintenanceTasks.workspaceId, workspaceId),
     isNull(siteMaintenanceTasks.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), assetRegister.facilityId, "optional"),
   ];
   if (query.assetId) where.push(eq(siteMaintenanceTasks.assetId, query.assetId));
   if (query.status !== "all") where.push(eq(siteMaintenanceTasks.status, query.status));
-  const rows = await db
-    .select()
-    .from(siteMaintenanceTasks)
-    .where(and(...where))
-    .orderBy(asc(siteMaintenanceTasks.title), asc(siteMaintenanceTasks.id));
+  const rows = (
+    await db
+      .select({ task: siteMaintenanceTasks })
+      .from(siteMaintenanceTasks)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceTasks.assetId))
+      .where(and(...where))
+      .orderBy(asc(siteMaintenanceTasks.title), asc(siteMaintenanceTasks.id))
+  ).map((r) => r.task);
   return { tasks: await describeTasks(db, workspaceId, rows) };
 }
 
@@ -470,10 +563,12 @@ export async function createMaintenanceTask(
   workspaceId: string,
   actorId: string,
   input: MaintenanceTaskCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const asset = await findMaintainedAsset(tx, workspaceId, input.assetId);
+    const asset = await findMaintainedAsset(tx, workspaceId, input.assetId, access, "write");
+    if (asset.facilityId) await assertActiveFacility(tx, workspaceId, asset.facilityId);
     if (asset.status === "archived") {
       throw new ApiError(409, "asset_archived", `${asset.name} is archived`);
     }
@@ -490,7 +585,9 @@ export async function createMaintenanceTask(
         workspaceId,
       } as typeof siteMaintenanceTasks.$inferInsert)
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_maintenance_task", created!)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      change("site_maintenance_task", created!, asset.facilityId),
+    ]);
     return created!;
   });
   return (await describeTasks(db, workspaceId, [row]))[0]!;
@@ -502,12 +599,14 @@ export async function updateMaintenanceTask(
   actorId: string,
   id: string,
   patch: MaintenanceTaskUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const row = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const task = await findTask(tx, workspaceId, id);
+    const { task, facilityId } = await findTask(tx, workspaceId, id, access, "write");
+    if (patch.status === "active" && facilityId) await assertActiveFacility(tx, workspaceId, facilityId);
     if (patch.clearanceRequired) {
-      const asset = await findMaintainedAsset(tx, workspaceId, task.assetId);
+      const asset = await findMaintainedAsset(tx, workspaceId, task.assetId, access, "write");
       if (!asset.areaId) {
         throw badRequest(
           "A return-to-service clearance needs the asset's area: give the asset an area first",
@@ -520,7 +619,7 @@ export async function updateMaintenanceTask(
       .set({ ...fields, ...taskFrequencyColumns(frequency) })
       .where(eq(siteMaintenanceTasks.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_maintenance_task", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_maintenance_task", updated!, facilityId)]);
     return updated!;
   });
   return (await describeTasks(db, workspaceId, [row]))[0]!;
@@ -557,8 +656,11 @@ async function describeMaintenance(db: Executor, rows: MaintenanceRow[]) {
     const correctedByRecordId = correctedBy.get(row.id) ?? null;
     return {
       ...strip(row),
+      facilityId: asset?.facilityId ?? null,
       task: task ? { id: task.id, title: task.title } : null,
-      asset: asset ? { id: asset.id, code: asset.code, name: asset.name } : null,
+      asset: asset
+        ? { id: asset.id, facilityId: asset.facilityId, code: asset.code, name: asset.name }
+        : null,
       area: areaOf(areas, row.areaId),
       doneByName: nameOf(names, row.doneBy),
       recordedByName: nameOf(names, row.recordedBy),
@@ -570,25 +672,46 @@ async function describeMaintenance(db: Executor, rows: MaintenanceRow[]) {
   });
 }
 
-export async function getMaintenanceRecord(db: Executor, workspaceId: string, id: string) {
+export async function getMaintenanceRecord(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
-    .select()
+    .select({ record: siteMaintenanceRecords, facilityId: assetRegister.facilityId })
     .from(siteMaintenanceRecords)
+    .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceRecords.assetId))
     .where(and(eq(siteMaintenanceRecords.id, id), eq(siteMaintenanceRecords.workspaceId, workspaceId)));
   if (!row) throw notFound("Maintenance record");
-  return (await describeMaintenance(db, [row]))[0]!;
+  assertFacilityAccess(access, row.facilityId, "read", "Maintenance record");
+  return (await describeMaintenance(db, [row.record]))[0]!;
 }
 
 export async function listMaintenanceRecords(
   db: Database,
   workspaceId: string,
   query: MaintenanceRecordListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const where: (SQL | undefined)[] = [eq(siteMaintenanceRecords.workspaceId, workspaceId)];
+  const effective = narrowFacilityAccess(access, query.facilityIds);
+  const where: (SQL | undefined)[] = [
+    eq(siteMaintenanceRecords.workspaceId, workspaceId),
+    facilityPredicate(effective, assetRegister.facilityId, "optional"),
+  ];
   if (query.taskId) where.push(eq(siteMaintenanceRecords.taskId, query.taskId));
   if (query.assetId) where.push(eq(siteMaintenanceRecords.assetId, query.assetId));
-  // `from` and `to` are inclusive local dates in the workspace's time zone.
-  const zone = query.from || query.to ? await workspaceTimeZone(db, workspaceId) : null;
+  // `from` and `to` are inclusive local dates in the selected facility's zone (or workspace zone).
+  const singleFacility =
+    query.facilityIds?.length === 1 && canSeeFacility(access, query.facilityIds[0]!)
+      ? query.facilityIds[0]!
+      : null;
+  const zone =
+    query.from || query.to
+      ? singleFacility
+        ? await facilityZone(db, workspaceId, singleFacility)
+        : await workspaceTimeZone(db, workspaceId)
+      : null;
   if (query.from) where.push(gte(siteMaintenanceRecords.completedAt, startOfDayInZone(query.from, zone!)));
   if (query.to) where.push(lt(siteMaintenanceRecords.completedAt, endOfDayInZone(query.to, zone!)));
   if (query.awaitingClearance) {
@@ -601,8 +724,9 @@ export async function listMaintenanceRecords(
   if (!query.includeCorrected) where.push(notCorrectedMaintenance);
   const [rows, [total]] = await Promise.all([
     db
-      .select()
+      .select({ record: siteMaintenanceRecords })
       .from(siteMaintenanceRecords)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceRecords.assetId))
       .where(and(...where))
       .orderBy(
         desc(siteMaintenanceRecords.completedAt),
@@ -614,9 +738,17 @@ export async function listMaintenanceRecords(
     db
       .select({ n: count() })
       .from(siteMaintenanceRecords)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceRecords.assetId))
       .where(and(...where)),
   ]);
-  const p = page(await describeMaintenance(db, rows), total?.n, query);
+  const p = page(
+    await describeMaintenance(
+      db,
+      rows.map((r) => r.record),
+    ),
+    total?.n,
+    query,
+  );
   return { records: p.rows, total: p.total, limit: p.limit, offset: p.offset };
 }
 
@@ -628,13 +760,17 @@ async function insertMaintenance(
   actorId: string,
   task: TaskRow,
   input: MaintenanceFields & { id?: string | undefined },
+  access: FacilityAccess,
   correction?: { original: MaintenanceRow; reason: string },
 ) {
   const original = correction?.original;
-  const asset = await findMaintainedAsset(tx, workspaceId, task.assetId);
-  // A correction fixes a record of work already done, so retired equipment doesn't block it.
-  if (!original && asset.status === "archived") {
-    throw new ApiError(409, "asset_archived", `${asset.name} is archived`);
+  const asset = await findMaintainedAsset(tx, workspaceId, task.assetId, access, "write");
+  // A correction fixes a record of work already done, so retired equipment or archived sites don't block it.
+  if (!original) {
+    if (asset.facilityId) await assertActiveFacility(tx, workspaceId, asset.facilityId);
+    if (asset.status === "archived") {
+      throw new ApiError(409, "asset_archived", `${asset.name} is archived`);
+    }
   }
   // A correction keeps the clearance its original needed: changing the task later can't drop it.
   const clearanceRequired = task.clearanceRequired || (original?.clearanceRequired ?? false);
@@ -648,7 +784,10 @@ async function insertMaintenance(
   const completedAt = input.completedAt
     ? momentOf(input.completedAt, new Date())
     : (original?.completedAt ?? new Date());
-  const completedOn = dateInZone(completedAt, await workspaceTimeZone(tx, workspaceId));
+  const zone = asset.facilityId
+    ? await facilityZone(tx, workspaceId, asset.facilityId)
+    : await workspaceTimeZone(tx, workspaceId);
+  const completedOn = dateInZone(completedAt, zone);
   const nextDueOn =
     input.nextDueOn ??
     (original && !input.completedAt
@@ -675,7 +814,7 @@ async function insertMaintenance(
       correctionReason: correction?.reason ?? null,
     })
     .returning();
-  await recordChanges(tx, workspaceId, actorId, [change("site_maintenance_record", row!)]);
+  await recordChanges(tx, workspaceId, actorId, [change("site_maintenance_record", row!, asset.facilityId)]);
   return row!.id;
 }
 
@@ -685,15 +824,16 @@ export async function recordMaintenance(
   workspaceId: string,
   actorId: string,
   input: MaintenanceRecordCreateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const task = await findTask(tx, workspaceId, input.taskId);
+    const { task } = await findTask(tx, workspaceId, input.taskId, access, "write");
     if (task.status === "archived") throw new ApiError(409, "task_archived", `${task.title} is archived`);
     const { taskId: _task, ...fields } = input;
-    return insertMaintenance(tx, workspaceId, actorId, task, fields);
+    return insertMaintenance(tx, workspaceId, actorId, task, fields, access);
   });
-  return getMaintenanceRecord(db, workspaceId, id);
+  return getMaintenanceRecord(db, workspaceId, id, access);
 }
 
 /** Corrects a record: a new row, pointing at the old one. A cleared record's correction needs its own clearance. */
@@ -703,24 +843,28 @@ export async function correctMaintenance(
   actorId: string,
   id: string,
   input: MaintenanceRecordCorrectInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const [original] = await tx
-      .select()
+    const [found] = await tx
+      .select({ record: siteMaintenanceRecords, facilityId: assetRegister.facilityId })
       .from(siteMaintenanceRecords)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceRecords.assetId))
       .where(and(eq(siteMaintenanceRecords.id, id), eq(siteMaintenanceRecords.workspaceId, workspaceId)));
-    if (!original) throw notFound("Maintenance record");
+    if (!found) throw notFound("Maintenance record");
+    assertFacilityAccess(access, found.facilityId, "write", "Maintenance record");
+    const original = found.record;
     const [already] = await tx
       .select({ id: siteMaintenanceRecords.id })
       .from(siteMaintenanceRecords)
       .where(eq(siteMaintenanceRecords.correctsRecordId, id));
     if (already) throw new ApiError(409, "already_corrected", "This record has already been corrected");
-    const task = await findTask(tx, workspaceId, original.taskId);
+    const { task } = await findTask(tx, workspaceId, original.taskId, access, "write");
     const { reason, ...fields } = input;
-    return insertMaintenance(tx, workspaceId, actorId, task, fields, { original, reason });
+    return insertMaintenance(tx, workspaceId, actorId, task, fields, access, { original, reason });
   });
-  return getMaintenanceRecord(db, workspaceId, newId);
+  return getMaintenanceRecord(db, workspaceId, newId, access);
 }
 
 /**
@@ -735,14 +879,18 @@ export async function clearMaintenance(
   active: readonly ModuleId[],
   id: string,
   input: HygieneClearanceInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const [record] = await tx
-      .select()
+    const [found] = await tx
+      .select({ record: siteMaintenanceRecords, facilityId: assetRegister.facilityId })
       .from(siteMaintenanceRecords)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceRecords.assetId))
       .where(and(eq(siteMaintenanceRecords.id, id), eq(siteMaintenanceRecords.workspaceId, workspaceId)));
-    if (!record) throw notFound("Maintenance record");
+    if (!found) throw notFound("Maintenance record");
+    assertFacilityAccess(access, found.facilityId, "write", "Maintenance record");
+    const record = found.record;
     await assertNoHseIsolation(tx, workspaceId, record.assetId);
     if (!record.clearanceRequired) {
       throw new ApiError(409, "clearance_not_required", "This work didn't need return-to-service clearance");
@@ -759,7 +907,7 @@ export async function clearMaintenance(
       );
     }
     if (record.clearedAt) throw new ApiError(409, "already_cleared", "This area has already been cleared");
-    // Four-eyes: not whoever did the work or recorded it, unless the only manager.
+    // Four-eyes: not whoever did the work or recorded it, unless the only manager for this facility.
     await assertFourEyes(
       tx,
       workspaceId,
@@ -768,6 +916,7 @@ export async function clearMaintenance(
       [record.doneBy, record.recordedBy],
       "did or recorded this work",
       "maintenance",
+      found.facilityId,
     );
     const [updated] = await tx
       .update(siteMaintenanceRecords)
@@ -775,9 +924,11 @@ export async function clearMaintenance(
       .where(and(eq(siteMaintenanceRecords.id, id), isNull(siteMaintenanceRecords.clearedAt)))
       .returning();
     if (!updated) throw new ApiError(409, "already_cleared", "This area has already been cleared");
-    await recordChanges(tx, workspaceId, actorId, [change("site_maintenance_record", updated)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      change("site_maintenance_record", updated, found.facilityId),
+    ]);
   });
-  return getMaintenanceRecord(db, workspaceId, id);
+  return getMaintenanceRecord(db, workspaceId, id, access);
 }
 
 // ─── Breakdowns and work orders ──────────────────────────────────────────────
@@ -810,7 +961,10 @@ async function describeWorkOrders(db: Executor, rows: WorkOrderRow[]) {
     const asset = assetById.get(row.assetId);
     return {
       ...stripSoft(row),
-      asset: asset ? { id: asset.id, code: asset.code, name: asset.name } : null,
+      facilityId: asset?.facilityId ?? null,
+      asset: asset
+        ? { id: asset.id, facilityId: asset.facilityId, code: asset.code, name: asset.name }
+        : null,
       task: row.taskId ? (taskById.get(row.taskId) ?? null) : null,
       area: areaOf(areas, row.areaId),
       requestedByName: nameOf(names, row.requestedBy),
@@ -824,10 +978,17 @@ async function describeWorkOrders(db: Executor, rows: WorkOrderRow[]) {
   });
 }
 
-async function findWorkOrder(db: Executor, workspaceId: string, id: string) {
+async function findWorkOrder(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
-    .select()
+    .select({ order: siteWorkOrders, facilityId: assetRegister.facilityId })
     .from(siteWorkOrders)
+    .innerJoin(assetRegister, eq(assetRegister.id, siteWorkOrders.assetId))
     .where(
       and(
         eq(siteWorkOrders.id, id),
@@ -836,6 +997,7 @@ async function findWorkOrder(db: Executor, workspaceId: string, id: string) {
       ),
     );
   if (!row) throw notFound("Work order");
+  assertFacilityAccess(access, row.facilityId, needed, "Work order");
   return row;
 }
 
@@ -845,15 +1007,27 @@ function assertWorkOrderOpen(row: WorkOrderRow) {
   }
 }
 
-export async function getWorkOrder(db: Executor, workspaceId: string, id: string) {
-  return (await describeWorkOrders(db, [await findWorkOrder(db, workspaceId, id)]))[0]!;
+export async function getWorkOrder(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
+  const { order } = await findWorkOrder(db, workspaceId, id, access);
+  return (await describeWorkOrders(db, [order]))[0]!;
 }
 
 /** Open work orders first (most urgent, newest), then the closed ones, newest first. */
-export async function listWorkOrders(db: Database, workspaceId: string, query: WorkOrderListQuery) {
+export async function listWorkOrders(
+  db: Database,
+  workspaceId: string,
+  query: WorkOrderListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const where: (SQL | undefined)[] = [
     eq(siteWorkOrders.workspaceId, workspaceId),
     isNull(siteWorkOrders.deletedAt),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), assetRegister.facilityId, "optional"),
   ];
   if (query.status === "open") where.push(inArray(siteWorkOrders.status, ["requested", "in_progress"]));
   else if (query.status !== "all") where.push(eq(siteWorkOrders.status, query.status));
@@ -863,8 +1037,9 @@ export async function listWorkOrders(db: Database, workspaceId: string, query: W
   const priorityRank = sql`case ${siteWorkOrders.priority} when 'urgent' then 0 when 'high' then 1 when 'medium' then 2 else 3 end`;
   const [rows, [total]] = await Promise.all([
     db
-      .select()
+      .select({ order: siteWorkOrders })
       .from(siteWorkOrders)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteWorkOrders.assetId))
       .where(and(...where))
       .orderBy(
         sql`(${siteWorkOrders.status} in ('requested', 'in_progress')) desc`,
@@ -877,9 +1052,17 @@ export async function listWorkOrders(db: Database, workspaceId: string, query: W
     db
       .select({ n: count() })
       .from(siteWorkOrders)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteWorkOrders.assetId))
       .where(and(...where)),
   ]);
-  const p = page(await describeWorkOrders(db, rows), total?.n, query);
+  const p = page(
+    await describeWorkOrders(
+      db,
+      rows.map((r) => r.order),
+    ),
+    total?.n,
+    query,
+  );
   return { workOrders: p.rows, total: p.total, limit: p.limit, offset: p.offset };
 }
 
@@ -889,14 +1072,16 @@ export async function createWorkOrder(
   workspaceId: string,
   actorId: string,
   input: WorkOrderCreateInput,
-  options: { source: SiteSource },
+  options: { source: SiteSource; access?: FacilityAccess },
 ) {
+  const access = options.access ?? ALL_FACILITIES;
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const asset = await findMaintainedAsset(tx, workspaceId, input.assetId);
+    const asset = await findMaintainedAsset(tx, workspaceId, input.assetId, access, "write");
+    if (asset.facilityId) await assertActiveFacility(tx, workspaceId, asset.facilityId);
     if (asset.status === "archived") throw new ApiError(409, "asset_archived", `${asset.name} is archived`);
     if (input.taskId) {
-      const task = await findTask(tx, workspaceId, input.taskId);
+      const { task } = await findTask(tx, workspaceId, input.taskId, access, "read");
       if (task.assetId !== asset.id) throw badRequest("That task is on a different asset");
     }
     if (input.assignedTo) await assertMember(tx, workspaceId, input.assignedTo);
@@ -920,10 +1105,10 @@ export async function createWorkOrder(
         updatedBy: actorId,
       })
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", row!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", row!, asset.facilityId)]);
     return row!.id;
   });
-  return getWorkOrder(db, workspaceId, id);
+  return getWorkOrder(db, workspaceId, id, access);
 }
 
 /** Edits an open work order, or starts it (`status: in_progress`). Closed ones never change. */
@@ -933,10 +1118,11 @@ export async function updateWorkOrder(
   actorId: string,
   id: string,
   patch: WorkOrderUpdateInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const row = await findWorkOrder(tx, workspaceId, id);
+    const { order: row, facilityId } = await findWorkOrder(tx, workspaceId, id, access, "write");
     assertWorkOrderOpen(row);
     if (patch.assignedTo) await assertMember(tx, workspaceId, patch.assignedTo);
     const starting = patch.status === "in_progress" && row.status !== "in_progress";
@@ -945,9 +1131,9 @@ export async function updateWorkOrder(
       .set({ ...patch, ...(starting ? { startedAt: new Date() } : {}), updatedBy: actorId })
       .where(eq(siteWorkOrders.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", updated!, facilityId)]);
   });
-  return getWorkOrder(db, workspaceId, id);
+  return getWorkOrder(db, workspaceId, id, access);
 }
 
 /**
@@ -960,10 +1146,11 @@ export async function completeWorkOrder(
   actorId: string,
   id: string,
   input: WorkOrderCompleteInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const row = await findWorkOrder(tx, workspaceId, id);
+    const { order: row, facilityId } = await findWorkOrder(tx, workspaceId, id, access, "write");
     assertWorkOrderOpen(row);
     const doneBy = input.doneBy ?? actorId;
     if (doneBy !== actorId) await assertMember(tx, workspaceId, doneBy);
@@ -987,9 +1174,9 @@ export async function completeWorkOrder(
       .where(and(eq(siteWorkOrders.id, id), inArray(siteWorkOrders.status, ["requested", "in_progress"])))
       .returning();
     if (!updated) throw new ApiError(409, "work_order_closed", "This work order has already been closed");
-    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", updated)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", updated, facilityId)]);
   });
-  return getWorkOrder(db, workspaceId, id);
+  return getWorkOrder(db, workspaceId, id, access);
 }
 
 export async function cancelWorkOrder(
@@ -998,10 +1185,11 @@ export async function cancelWorkOrder(
   actorId: string,
   id: string,
   input: WorkOrderCancelInput,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const row = await findWorkOrder(tx, workspaceId, id);
+    const { order: row, facilityId } = await findWorkOrder(tx, workspaceId, id, access, "write");
     assertWorkOrderOpen(row);
     const [updated] = await tx
       .update(siteWorkOrders)
@@ -1014,55 +1202,70 @@ export async function cancelWorkOrder(
       })
       .where(eq(siteWorkOrders.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("site_work_order", updated!, facilityId)]);
   });
-  return getWorkOrder(db, workspaceId, id);
+  return getWorkOrder(db, workspaceId, id, access);
 }
 
-/** Active scheduled tasks for the Maintenance board, Site overview and reminders. */
+/** Active scheduled tasks for the Maintenance board, Site overview and reminders, in each asset's facility zone. */
 export async function maintenanceDueItems(
   db: Database,
   workspaceId: string,
   today: string,
   timeZone: string,
+  access: FacilityAccess = ALL_FACILITIES,
+  now: Date = new Date(),
 ): Promise<SiteDueItem[]> {
   const items: SiteDueItem[] = [];
-  const tasks = await db
-    .select()
-    .from(siteMaintenanceTasks)
-    .where(
-      and(
-        eq(siteMaintenanceTasks.workspaceId, workspaceId),
-        isNull(siteMaintenanceTasks.deletedAt),
-        eq(siteMaintenanceTasks.status, "active"),
-      ),
-    );
-  const [last, assets] = await Promise.all([
+  const tasks = (
+    await db
+      .select({ task: siteMaintenanceTasks })
+      .from(siteMaintenanceTasks)
+      .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceTasks.assetId))
+      .where(
+        and(
+          eq(siteMaintenanceTasks.workspaceId, workspaceId),
+          isNull(siteMaintenanceTasks.deletedAt),
+          eq(siteMaintenanceTasks.status, "active"),
+          eq(assetRegister.status, "active"),
+          isNull(assetRegister.deletedAt),
+          facilityPredicate(access, assetRegister.facilityId, "optional"),
+        ),
+      )
+  ).map((r) => r.task);
+  if (tasks.length === 0) return items;
+  const [last, assets, facilityRows] = await Promise.all([
     lastMaintenance(
       db,
       workspaceId,
       tasks.map((t) => t.id),
     ),
-    tasks.length
-      ? maintainedAssets(db).where(
-          and(
-            inArray(assetRegister.id, [...new Set(tasks.map((t) => t.assetId))]),
-            eq(assetRegister.status, "active"),
-            isNull(assetRegister.deletedAt),
-          ),
-        )
-      : Promise.resolve([] as AssetRow[]),
+    maintainedAssets(db).where(
+      and(
+        inArray(assetRegister.id, [...new Set(tasks.map((t) => t.assetId))]),
+        eq(assetRegister.status, "active"),
+        isNull(assetRegister.deletedAt),
+      ),
+    ),
+    db
+      .select({ id: facilities.id, timeZone: facilities.timeZone })
+      .from(facilities)
+      .where(eq(facilities.workspaceId, workspaceId)),
   ]);
   const areas = await areasById(
     db,
     assets.map((a) => a.areaId),
   );
   const assetById = new Map(assets.map((a) => [a.id, a]));
+  const rawZoneByFacility = new Map(facilityRows.map((f) => [f.id, f.timeZone]));
   for (const task of tasks) {
     const asset = assetById.get(task.assetId);
     if (!asset) continue; // an archived asset isn't maintained
+    const ownZone = asset.facilityId ? rawZoneByFacility.get(asset.facilityId) : null;
+    const itemZone = ownZone ? facilityTimeZone({ timeZone: ownZone }, timeZone) : timeZone;
+    const itemToday = ownZone ? todayInZone(itemZone, now) : today;
     const record = last.get(task.id) ?? null;
-    const due = taskDue(task, record, today, timeZone);
+    const due = taskDue(task, record, itemToday, itemZone);
     items.push({
       programme: "maintenance",
       subjectId: task.id,
@@ -1073,24 +1276,31 @@ export async function maintenanceDueItems(
       dueAt: null,
       lastAt: record?.completedAt.toISOString() ?? null,
       note: describeFrequency(taskFrequency(task)),
+      facilityId: asset.facilityId,
     });
   }
   return items;
 }
 
-export async function maintenanceCounts(db: Database, workspaceId: string) {
+export async function maintenanceCounts(
+  db: Database,
+  workspaceId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const one = async (q: Promise<{ n: number }[]>) => (await q)[0]?.n ?? 0;
   const [awaitingClearance, openWorkOrders] = await Promise.all([
     one(
       db
         .select({ n: count() })
         .from(siteMaintenanceRecords)
+        .innerJoin(assetRegister, eq(assetRegister.id, siteMaintenanceRecords.assetId))
         .where(
           and(
             eq(siteMaintenanceRecords.workspaceId, workspaceId),
             eq(siteMaintenanceRecords.clearanceRequired, true),
             isNull(siteMaintenanceRecords.clearedAt),
             notCorrectedMaintenance,
+            facilityPredicate(access, assetRegister.facilityId, "optional"),
           ),
         ),
     ),
@@ -1098,11 +1308,13 @@ export async function maintenanceCounts(db: Database, workspaceId: string) {
       db
         .select({ n: count() })
         .from(siteWorkOrders)
+        .innerJoin(assetRegister, eq(assetRegister.id, siteWorkOrders.assetId))
         .where(
           and(
             eq(siteWorkOrders.workspaceId, workspaceId),
             inArray(siteWorkOrders.status, ["requested", "in_progress"]),
             isNull(siteWorkOrders.deletedAt),
+            facilityPredicate(access, assetRegister.facilityId, "optional"),
           ),
         ),
     ),

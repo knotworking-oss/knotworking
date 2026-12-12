@@ -12,7 +12,10 @@
 import type { AssetKind, AssetStatus } from "@knotworking/core";
 import { sql } from "drizzle-orm";
 import {
+  boolean,
+  check,
   date,
+  foreignKey,
   index,
   integer,
   numeric,
@@ -23,6 +26,7 @@ import {
   type AnyPgColumn,
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
+import { facilities } from "./facilities";
 import { pk, timestamps, workspaceRef } from "./helpers";
 
 export const assets = pgTable(
@@ -30,6 +34,14 @@ export const assets = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /**
+     * Facility this asset belongs to: required for areas (`kind = 'area'`), optional for other
+     * assets (`null` = group-owned). Any asset inside an area matches its parent area's facility.
+     * A BEFORE INSERT trigger fills an omitted area facility from the parent area or workspace primary.
+     */
+    facilityId: uuid("facility_id"),
+    /** Assigned to the primary during the 0171 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     kind: text("kind").$type<AssetKind>().notNull(),
     /** Short reference or asset tag; unique (case-insensitive) among live assets when set. */
     code: text("code"),
@@ -52,8 +64,15 @@ export const assets = pgTable(
     ...timestamps(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "assets_workspace_facility_fk",
+    }),
+    check("assets_area_facility_chk", sql`${t.kind} <> 'area' or ${t.facilityId} is not null`),
     index("assets_workspace_idx").on(t.workspaceId, t.name),
     index("assets_workspace_kind_idx").on(t.workspaceId, t.kind, t.status),
+    index("assets_workspace_facility_idx").on(t.workspaceId, t.facilityId, t.kind, t.status),
     index("assets_parent_area_idx").on(t.parentAreaId),
     uniqueIndex("assets_workspace_code_key")
       .on(t.workspaceId, sql`lower(${t.code})`)

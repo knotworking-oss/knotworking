@@ -8,6 +8,7 @@ import { useRouter } from "next/navigation";
 import { useRef, useState, type FormEvent, type ReactNode } from "react";
 import type { getMenu } from "@/lib/api";
 import { browserApi, unwrap } from "@/lib/auth-client";
+import { useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 
 type Option = MenuSource & { label: string };
@@ -110,6 +111,8 @@ function SourcePicker({ slug, onAdd }: { slug: string; onAdd: (option: Option) =
 export function MenuEditor({ slug, data }: { slug: string; data?: Awaited<ReturnType<typeof getMenu>> }) {
   const router = useRouter();
   const menu = data?.menu;
+  const offered = useWritableFacilities("menus");
+  const retained = menu?.outlets.filter((o) => !offered.some((f) => f.id === o.id)) ?? [];
   const nextKey = useRef(menu?.dishes.length ?? 1);
   const [dishes, setDishes] = useState<Dish[]>(
     () =>
@@ -135,6 +138,9 @@ export function MenuEditor({ slug, data }: { slug: string; data?: Awaited<Return
     const fields = new FormData(event.currentTarget);
     const parsed = menuDraftSchema.safeParse({
       name: fields.get("name"),
+      facilityIds: offered.length
+        ? [...fields.getAll("facilityId"), ...retained.map((o) => o.id)]
+        : undefined,
       archived: fields.has("archived"),
       dishes,
     });
@@ -178,6 +184,27 @@ export function MenuEditor({ slug, data }: { slug: string; data?: Awaited<Return
           <label className="flex items-center gap-2">
             <input type="checkbox" name="archived" defaultChecked={menu.archived} /> Archive menu
           </label>
+        )}
+        {offered.length > 0 && (
+          <fieldset className="space-y-1">
+            <legend>Served at</legend>
+            {retained.map((o) => (
+              <p key={o.id} className="text-muted-foreground">
+                {o.name} (read only)
+              </p>
+            ))}
+            {offered.map((f) => (
+              <label key={f.id} className="flex items-center gap-2">
+                <input
+                  type="checkbox"
+                  name="facilityId"
+                  value={f.id}
+                  defaultChecked={menu?.outlets.some((o) => o.id === f.id)}
+                />
+                {f.name}
+              </label>
+            ))}
+          </fieldset>
         )}
         {dishes.map((dish) => (
           <section key={dish.key} className="space-y-3 rounded-md border p-4">

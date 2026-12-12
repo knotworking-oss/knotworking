@@ -164,6 +164,7 @@ describe("haccp tools", () => {
       expect.objectContaining({ code: "HACCP-01", currentVersion: 1, ccps: 2, hasDraft: false }),
     ]);
     const plan = await call("get_haccp_plan", { plan: "haccp-01" });
+    expect(plan.data.facilities).toEqual([expect.objectContaining({ code: "MAIN", validatedAt: null })]);
     expect(plan.data.currentVersion.ccps).toEqual([
       expect.objectContaining({ code: "CCP1", criticalLimit: "≥ 75 °C", frequency: "Every batch" }),
       expect.objectContaining({ code: "CCP2", criticalLimit: "≤ 5 °C", frequency: "Every 2 hours" }),
@@ -293,6 +294,7 @@ describe("haccp tools", () => {
   it("says what is due", async () => {
     const { call } = await session();
     const due = await call("get_haccp_due");
+    expect(due.data.facilities).toEqual([{ code: "MAIN", today: "2026-11-11" }]);
     expect(due.data.checks.map((c: { label: string }) => c.label)).toEqual(["CCP2 Chilling", "Clean Line 1"]);
     expect(due.data.batchesInProgress).toEqual(["B261111-001"]);
     const all = await call("get_haccp_due", { include: "all", kind: "calibration" });

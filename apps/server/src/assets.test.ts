@@ -238,7 +238,17 @@ describe("assets module", () => {
     expect(seen.length).toBeGreaterThan(0);
     for (const c of seen) {
       expect(Object.keys(c.data).sort()).toEqual(
-        ["code", "id", "kind", "name", "parentAreaId", "revision", "status", "updatedAt"].sort(),
+        [
+          "code",
+          "facilityId",
+          "id",
+          "kind",
+          "name",
+          "parentAreaId",
+          "revision",
+          "status",
+          "updatedAt",
+        ].sort(),
       );
     }
     await grant("assets", null);

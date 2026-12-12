@@ -1,3 +1,4 @@
+import { facilityReadSelection } from "../middleware/facility-recheck";
 import {
   defenceApproveSchema,
   defenceAssessmentCreateSchema,
@@ -46,6 +47,7 @@ const controlListQuery = z.object({ status: z.enum(["active", "all"]).default("a
  * check, resolving a failure and recording an exercise are a person's acts: never an API token.
  */
 export const defenceRoutes = new Hono<WorkspaceEnv>()
+  .use("/defence/*", facilityReadSelection)
   .get("/defence/overview", async (c) =>
     c.json(
       await defenceOverview(

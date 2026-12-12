@@ -1,5 +1,6 @@
 import {
   type SiteSource,
+  facilityIdsQuery,
   hygieneClearanceSchema,
   maintenanceRecordCorrectSchema,
   maintenanceRecordCreateSchema,
@@ -26,6 +27,7 @@ import * as maintenance from "../services/maintenance";
 import { validate } from "../validate";
 
 const idParam = z.object({ id: z.uuid() });
+const facilityFilterQuery = z.object({ facilityIds: facilityIdsQuery });
 
 /**
  * `api` when an API token made the request: it follows the credential, so it can't be claimed.
@@ -35,11 +37,31 @@ const sourceOf = (c: Context<WorkspaceEnv>): SiteSource =>
 
 /** Maintenance routes, mounted at the current and legacy paths. */
 export const maintenanceRoutes = new Hono<WorkspaceEnv>()
-  .get("/areas", async (c) => c.json({ areas: await listAreas(c.var.db, c.var.workspace.id) }))
+  .get("/areas", validate("query", facilityFilterQuery), async (c) =>
+    c.json({
+      areas: await listAreas(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.facilities,
+        c.req.valid("query").facilityIds,
+      ),
+    }),
+  )
   // Equipment of the HACCP calibration register a maintained asset can be linked to (read-only).
   // HACCP is a soft dependency: inactive is 404 `module_inactive`, unreadable 403 `module_forbidden`.
-  .get("/calibration-instruments", requireModuleLevel("haccp", "read"), async (c) =>
-    c.json(await maintenance.listCalibrationInstruments(c.var.db, c.var.workspace.id)),
+  .get(
+    "/calibration-instruments",
+    requireModuleLevel("haccp", "read"),
+    validate("query", facilityFilterQuery),
+    async (c) =>
+      c.json(
+        await maintenance.listCalibrationInstruments(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.facilities,
+          c.req.valid("query").facilityIds,
+        ),
+      ),
   )
 
   // ── Planned maintenance ──
@@ -47,6 +69,7 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
     c.json(
       await maintenance.listMaintainedAssets(c.var.db, c.var.workspace.id, c.req.valid("query"), {
         withCalibration: canRead(c, "haccp"),
+        access: c.var.facilities,
       }),
     ),
   )
@@ -65,11 +88,19 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
   .get("/tasks", validate("query", maintenanceTaskListQuerySchema), async (c) =>
-    c.json(await maintenance.listMaintenanceTasks(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await maintenance.listMaintenanceTasks(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        c.var.facilities,
+      ),
+    ),
   )
   .post("/tasks", validate("json", maintenanceTaskCreateSchema), async (c) =>
     c.json(
@@ -78,6 +109,7 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
         c.var.workspace.id,
         c.var.user.id,
         c.req.valid("json"),
+        c.var.facilities,
       ),
       201,
     ),
@@ -90,19 +122,40 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
         c.var.user.id,
         c.req.valid("param").id,
         c.req.valid("json"),
+        c.var.facilities,
       ),
     ),
   )
   .get("/records", validate("query", maintenanceRecordListQuerySchema), async (c) =>
-    c.json(await maintenance.listMaintenanceRecords(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await maintenance.listMaintenanceRecords(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        c.var.facilities,
+      ),
+    ),
   )
   .get("/records/:id", validate("param", idParam), async (c) =>
-    c.json(await maintenance.getMaintenanceRecord(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(
+      await maintenance.getMaintenanceRecord(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("param").id,
+        c.var.facilities,
+      ),
+    ),
   )
   // Completed maintenance attests that a person did the work: tokens are refused.
   .post("/records", forbidTokens, validate("json", maintenanceRecordCreateSchema), async (c) =>
     c.json(
-      await maintenance.recordMaintenance(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")),
+      await maintenance.recordMaintenance(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
       201,
     ),
   )
@@ -119,6 +172,7 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
         201,
       ),
@@ -139,22 +193,28 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
           c.var.activeModules,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
 
   // ── Breakdowns and work orders ──
   .get("/work-orders", validate("query", workOrderListQuerySchema), async (c) =>
-    c.json(await maintenance.listWorkOrders(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await maintenance.listWorkOrders(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities),
+    ),
   )
   .get("/work-orders/:id", validate("param", idParam), async (c) =>
-    c.json(await maintenance.getWorkOrder(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(
+      await maintenance.getWorkOrder(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+    ),
   )
   // Raising one is data entry: an agent may report a breakdown.
   .post("/work-orders", validate("json", workOrderCreateSchema), async (c) =>
     c.json(
       await maintenance.createWorkOrder(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
         source: sourceOf(c),
+        access: c.var.facilities,
       }),
       201,
     ),
@@ -167,6 +227,7 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
         c.var.user.id,
         c.req.valid("param").id,
         c.req.valid("json"),
+        c.var.facilities,
       ),
     ),
   )
@@ -184,6 +245,7 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -200,6 +262,7 @@ export const maintenanceRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   );

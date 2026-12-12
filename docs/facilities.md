@@ -70,7 +70,16 @@ A team can carry an optional facility label (team settings, or the new-team dial
 
 A facility's `timeZone` overrides the workspace zone for that facility's business dates; null follows the workspace. `facilityTimeZone(facility, workspaceZone)` in core resolves it (an invalid stored value falls back too).
 
-Phase 1 stores the zone but nothing reads it yet: every module still decides "today" in the workspace zone, so setting a zone changes nothing today. Each later phase switches its own "today" and daily-record logic to the facility's zone, with two-zone tests for its surfaces (decision 4 in the plan).
+Kitchen days, checklist due dates, testing dates and site-specific defence checks use the facility zone. Group records use the workspace zone. Two outlets can have different local business dates at the same instant.
+
+## Food safety and site operations
+
+- An area belongs to one facility. Equipment in an area follows that area. Maintenance history and permits follow the asset. Equipment outside an area can be shared.
+- Moving an area also moves its subareas, pest devices, glass items, storage units and checklist templates. Existing checks, visits and readings keep the outlet where they were recorded.
+- A shared checklist has a separate due date and completion history at each active facility. A shared HACCP plan can cover several outlets. Each outlet records monitoring and signs off its own day. Kitchen diaries are separate by facility and date.
+- A sampling point belongs to one facility. A sample from a point inherits its facility. For a stock lot, choose the sampling facility when logging the sample. Laboratories and sampling plans are shared. The sample list, trends and analyte names use only visible samples.
+- Food defence assessments, controls and exercises can be shared or assigned to one facility. A control's checks follow that control. An assessment can refer to shared controls and controls at its own facility.
+- The **Served at** field on a menu labels the outlets that serve it. The allergen matrix stays shared. Editors see only outlet names they can access, and editing those labels preserves assignments at other outlets.
 
 ## Read the reports
 
@@ -147,3 +156,9 @@ MCP offers `list_facilities` and `get_facility`, lists the visible facilities in
 `0169_demand_facility_labels` adds nullable `facility_id` (composite workspace FK) to `demand_lines` and `demand_history`, extending `demand_lines_key` to include `coalesce(facility_id, '00000000-0000-0000-0000-000000000000'::uuid)` so products can carry per-facility and unlabelled demand side by side. Existing rows remain `null` and valid, and `sync_changes` remains unstamped.
 
 `0170_retail_record_facilities` adds `facility_id` (NOT NULL, composite workspace FK) and `facility_defaulted` to `retail_records`, backfilling from `review->>'locationId'`, else the first linked stock movement's location, else the workspace primary (flagging `facility_defaulted = true` in multi-facility workspaces, where those defaulted rows require all-facilities access), with a `BEFORE INSERT` trigger defaulting an omitted facility to the workspace primary.
+
+`0171_assets_hse_facilities` assigns existing areas to the primary facility, follows parent areas for equipment, and adds optional facility references to HSE registers and incidents.
+
+`0172_food_safety_facilities` adds facilities to HACCP monitoring, site programmes, checklists and kitchen records. Each kitchen day is unique within a facility. A plan can have a separate sign-off for each facility on the same day.
+
+`0173_testing_defence_menu_facilities` assigns existing sampling points and samples to the workspace primary. Existing defence records remain shared. The new `menu_facilities` table starts empty. Its foreign keys enforce that a menu and each linked outlet belong to the same workspace.

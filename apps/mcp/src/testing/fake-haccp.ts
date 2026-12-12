@@ -17,6 +17,7 @@ import {
   type CcpInput,
 } from "@knotworking/core";
 import type { Hono } from "hono";
+import type { FakeFacilities } from "./fake-facilities";
 
 /**
  * In-memory stand-in for the HACCP module's routes (apps/server/src/routes/haccp.ts) that the MCP
@@ -29,7 +30,11 @@ import type { Hono } from "hono";
  * checks of which one is out of limits with its open corrective action, a cleaning and a
  * calibration record. Batches are looked up in the fake production module's list.
  */
-export function mountFakeHaccp(app: Hono, ws: string, deps: { batches: Record<string, any>[] }) {
+export function mountFakeHaccp(
+  app: Hono,
+  ws: string,
+  deps: { batches: Record<string, any>[]; facilities: FakeFacilities },
+) {
   const err = (code: string, message: string) => ({ error: { code, message } });
   const now = "2026-11-11T09:00:00.000Z";
 
@@ -152,6 +157,18 @@ export function mountFakeHaccp(app: Hono, ws: string, deps: { batches: Record<st
     const { versions: _v, ...header } = p;
     return {
       ...header,
+      facilityId: null,
+      coveredFacilityIds: deps.facilities.visible().map((f) => f.id),
+      facilities: deps.facilities
+        .visible()
+        .map(({ id, code, name }) => ({
+          id,
+          code,
+          name,
+          validation: null,
+          verification: null,
+          review: null,
+        })),
       reviewState: approved ? "ok" : null,
       currentVersion: approved ? fullVersion(approved) : null,
       upcomingVersion: null,
@@ -323,6 +340,18 @@ export function mountFakeHaccp(app: Hono, ws: string, deps: { batches: Record<st
         const { versions: _v, ...header } = p;
         return {
           ...header,
+          facilityId: null,
+          coveredFacilityIds: deps.facilities.visible().map((f) => f.id),
+          facilities: deps.facilities
+            .visible()
+            .map(({ id, code, name }) => ({
+              id,
+              code,
+              name,
+              validation: null,
+              verification: null,
+              review: null,
+            })),
           currentVersion: approved
             ? {
                 id: approved.id,
@@ -687,6 +716,10 @@ export function mountFakeHaccp(app: Hono, ws: string, deps: { batches: Record<st
     );
     return c.json({
       today: "2026-11-11",
+      facilities: deps.facilities
+        .visible()
+        .filter((f) => !q.facilityIds || q.facilityIds.split(",").includes(f.id))
+        .map(({ id, code }) => ({ id, code, today: "2026-11-11" })),
       now,
       checks,
       counts: {

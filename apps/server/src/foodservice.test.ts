@@ -307,4 +307,28 @@ describe("optional kitchen diary and menus", () => {
       dishes: [...others, { ...main, name: "Main course" }],
     });
   });
+
+  it("shares one matrix while preserving outlet labels outside an editor's scope", async () => {
+    for (const module of ["items", "food_items", "recipes", "menus"]) await grant(module, "write");
+    const outlet = async (code: string) =>
+      (await body(await req("/facilities", "POST", { code, name: code }), 201)).id;
+    const a = await outlet("CAFE"),
+      b = await outlet("KIOSK");
+    await body(
+      await req(`/members/${staffId}/facility-access`, "PUT", {
+        scope: "selected",
+        facilities: [{ facilityId: a }],
+      }),
+    );
+    const draft = { name: "Breakfast", dishes: [{ name: "Special", sources: [] }] };
+    const { id } = await body(await req("/menus", "POST", { ...draft, facilityIds: [a, b] }), 201);
+    const path = "/menus/" + id;
+    const visible = await body(await req(path, "GET", undefined, staff));
+    expect(visible.menu.outlets).toEqual([{ id: a, name: "CAFE" }]);
+    expect(JSON.stringify(await body(await req("/menus", "GET", undefined, staff)))).not.toContain(b);
+    await body(await req(path, "PUT", { ...draft, revision: 1, facilityIds: [b] }, staff), 404);
+    await body(await req(path, "PUT", { ...draft, revision: 1, facilityIds: [] }, staff));
+    expect((await body(await req(path))).menu.outlets).toEqual([{ id: b, name: "KIOSK" }]);
+    expect((await body(await req(path, "GET", undefined, staff))).matrix).toEqual(visible.matrix);
+  });
 });

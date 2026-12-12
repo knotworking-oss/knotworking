@@ -1,3 +1,5 @@
+import { selectedFacilityIds } from "@/lib/selected-facilities";
+import { SyncFacilityUrl } from "@/components/facilities";
 import { formatUkDate, samplingPointKindLabels } from "@knotworking/core";
 import { Card } from "@knotworking/ui/components/card";
 import {
@@ -17,12 +19,23 @@ import { TestingNav } from "../testing-nav";
 export const metadata: Metadata = { title: "Testing due" };
 
 /** Testing → due: every active sampling plan with when its next sample is due, soonest first. */
-export default async function TestingDuePage({ params }: { params: Promise<{ workspace: string }> }) {
-  const { workspace: slug } = await params;
-  const [{ plans }, { points }] = await Promise.all([getTestPlans(slug), getSamplingPoints(slug)]);
+export default async function TestingDuePage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ workspace: string }>;
+  searchParams: Promise<{ facility?: string }>;
+}) {
+  const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const facilityIds = await selectedFacilityIds(slug, search.facility);
+  const [{ plans }, { points }] = await Promise.all([
+    getTestPlans(slug, "active", facilityIds),
+    getSamplingPoints(slug, "active", facilityIds),
+  ]);
   const kindOf = new Map(points.map((p) => [p.id, p.kind]));
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Testing</h1>
       </PageHeader>

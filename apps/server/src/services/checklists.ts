@@ -1,4 +1,5 @@
 import {
+  ALL_FACILITIES,
   changeoverAllergenRisk,
   checkOutcome,
   checkSignOffLabels,
@@ -18,6 +19,7 @@ import {
   type ChangeoverRiskQuery,
   type ChecklistKind,
   type ChecklistActionListQuery,
+  type FacilityAccess,
   type SiteDueItem,
   type SiteFrequency,
 } from "@knotworking/core";
@@ -40,6 +42,14 @@ import {
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { assertArea } from "./ports/assets";
 import { ApiError, badRequest, notFound } from "../errors";
+import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
+import { visibleActiveFacilities, type FacilityZone } from "./facility-time";
+import {
+  assertOptionalWrite,
+  assetFacilityId,
+  facilityNames,
+  newRecordFacility,
+} from "./food-safety-facilities";
 import { workspaceTimeZone } from "./time-zone";
 import { findBatch, userNames } from "./ports/production";
 
@@ -90,7 +100,13 @@ function checklistEntities(scope: ChecklistScope) {
 
 // ─── Pre-start and allergen changeover checks ────────────────────────────────
 
-async function findTemplate(db: Executor, workspaceId: string, id: string, scope: ChecklistScope) {
+async function findTemplate(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  scope: ChecklistScope,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select()
     .from(siteChecklistTemplates)
@@ -103,6 +119,8 @@ async function findTemplate(db: Executor, workspaceId: string, id: string, scope
       ),
     );
   if (!row) throw notFound("Checklist");
+  // A facility's checklist is visible at that facility; a group checklist (null) everywhere.
+  assertFacilityAccess(access, row.facilityId, "read", "Checklist");
   return row;
 }
 
@@ -123,34 +141,57 @@ const countsAsDoneCheck = and(
   eq(siteChecklistChecks.outcome, "passed"),
 );
 
-/** The latest check of each template that counts as done. */
-async function lastDoneChecks(db: Executor, workspaceId: string, templateIds: string[]) {
+/** Key of a template's due state at one facility. */
+const dueKey = (templateId: string, facilityId: string) => `${templateId}:${facilityId}`;
+
+/**
+ * The latest check of each template at each facility that counts as done, by `dueKey`. A group
+ * checklist is due at every active facility, each on its own record (docs/plans/multi-site.md).
+ */
+async function lastDoneChecks(
+  db: Executor,
+  workspaceId: string,
+  templateIds: string[],
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   if (templateIds.length === 0) return new Map<string, CheckRow>();
   const rows = await db
-    .selectDistinctOn([siteChecklistChecks.templateId])
+    .selectDistinctOn([siteChecklistChecks.templateId, siteChecklistChecks.facilityId])
     .from(siteChecklistChecks)
     .where(
       and(
         eq(siteChecklistChecks.workspaceId, workspaceId),
         inArray(siteChecklistChecks.templateId, templateIds),
+        facilityPredicate(access, siteChecklistChecks.facilityId),
         countsAsDoneCheck,
       ),
     )
     .orderBy(
       siteChecklistChecks.templateId,
+      siteChecklistChecks.facilityId,
       desc(siteChecklistChecks.performedAt),
       desc(siteChecklistChecks.createdAt),
       desc(siteChecklistChecks.id),
     );
-  return new Map(rows.map((r) => [r.templateId, r]));
+  return new Map(rows.map((r) => [dueKey(r.templateId, r.facilityId), r]));
 }
+
+/** The facilities a template is due at: its own, or every given active facility for a group one. */
+const templateFacilities = (template: TemplateRow, active: readonly FacilityZone[]) =>
+  template.facilityId ? active.filter((f) => f.id === template.facilityId) : active;
+
+/** How urgent a due state is (lower first), for picking a group checklist's headline state. */
+const urgency = { overdue: 0, due: 1, soon: 2, ok: 3, idle: 4 } as const;
 
 const templateFrequency = (t: TemplateRow) => frequencyOf(t.frequencyEvery, t.frequencyUnit);
 
-/** Whether any production batch is in progress (checks made only during production are idle otherwise). */
-async function isProducing(db: Executor, workspaceId: string) {
-  const [row] = await db
-    .select({ id: productionBatches.id })
+/**
+ * The facilities where a production batch is in progress (checks made only during production are
+ * idle elsewhere).
+ */
+async function producingFacilities(db: Executor, workspaceId: string) {
+  const rows = await db
+    .selectDistinct({ facilityId: productionBatches.facilityId })
     .from(productionBatches)
     .where(
       and(
@@ -158,9 +199,8 @@ async function isProducing(db: Executor, workspaceId: string) {
         isNull(productionBatches.deletedAt),
         eq(productionBatches.status, "in_progress"),
       ),
-    )
-    .limit(1);
-  return !!row;
+    );
+  return new Set(rows.map((r) => r.facilityId));
 }
 
 async function describeTemplates(
@@ -168,43 +208,70 @@ async function describeTemplates(
   workspaceId: string,
   rows: TemplateRow[],
   withProduction: boolean,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   if (rows.length === 0) return [];
-  const timeZone = await workspaceTimeZone(db, workspaceId);
   const ids = rows.map((r) => r.id);
-  const [items, areas, last, producing] = await Promise.all([
+  const [items, areas, last, producing, active, names] = await Promise.all([
     liveItemsOf(db, ids),
     areasById(
       db,
       rows.map((r) => r.areaId),
     ),
-    lastDoneChecks(db, workspaceId, ids),
-    withProduction && rows.some((row) => row.duringProduction) ? isProducing(db, workspaceId) : false,
+    lastDoneChecks(db, workspaceId, ids, access),
+    withProduction && rows.some((row) => row.duringProduction)
+      ? producingFacilities(db, workspaceId)
+      : new Set<string>(),
+    visibleActiveFacilities(db, workspaceId, access),
+    facilityNames(
+      db,
+      workspaceId,
+      rows.map((r) => r.facilityId),
+    ),
   ]);
   return rows.map((row) => {
     const frequency = templateFrequency(row);
-    const lastCheck = last.get(row.id) ?? null;
+    // Due per facility, in each facility's zone: a group checklist at every visible active one.
+    const dueAt = templateFacilities(row, active).map((facility) => {
+      const lastCheck = last.get(dueKey(row.id, facility.id)) ?? null;
+      return {
+        facilityId: facility.id,
+        facilityName: facility.name,
+        lastCheck: lastCheck
+          ? { id: lastCheck.id, performedAt: lastCheck.performedAt, signOffStatus: lastCheck.signOffStatus }
+          : null,
+        due:
+          row.status === "active" && frequency
+            ? siteCheckDueState({
+                frequency,
+                lastAt: lastCheck?.performedAt ?? null,
+                timeZone: facility.timeZone,
+                duringProduction: row.duringProduction,
+                producing: producing.has(facility.id),
+              })
+            : null,
+      };
+    });
+    // The headline: the most urgent facility (the latest check when none is due).
+    const headline =
+      [...dueAt].sort(
+        (a, b) =>
+          (a.due ? urgency[a.due.state] : 9) - (b.due ? urgency[b.due.state] : 9) ||
+          (b.lastCheck?.performedAt.getTime() ?? 0) - (a.lastCheck?.performedAt.getTime() ?? 0),
+      )[0] ?? null;
     return {
       ...stripSoft(row),
+      facility: row.facilityId ? (names.get(row.facilityId) ?? null) : null,
       frequency,
       frequencyText: frequency ? describeFrequency(frequency) : null,
       area: areaOf(areas, row.areaId),
       items: items
         .filter((i) => i.templateId === row.id)
         .map((i) => ({ id: i.id, sortOrder: i.sortOrder, prompt: i.prompt, guidance: i.guidance })),
-      lastCheck: lastCheck
-        ? { id: lastCheck.id, performedAt: lastCheck.performedAt, signOffStatus: lastCheck.signOffStatus }
-        : null,
-      due:
-        row.status === "active" && frequency
-          ? siteCheckDueState({
-              frequency,
-              lastAt: lastCheck?.performedAt ?? null,
-              timeZone,
-              duringProduction: row.duringProduction,
-              producing,
-            })
-          : null,
+      lastCheck: headline?.lastCheck ?? null,
+      due: headline?.due ?? null,
+      /** Due state at each facility the checklist applies to (the caller's visible ones). */
+      facilities: dueAt,
     };
   });
 }
@@ -215,11 +282,14 @@ export async function listChecklistTemplates(
   query: ChecklistTemplateListQuery,
   scope: ChecklistScope,
   withProduction = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
+  const effective = narrowFacilityAccess(access, query.facilityIds);
   const where: (SQL | undefined)[] = [
     eq(siteChecklistTemplates.workspaceId, workspaceId),
     matchesScope(siteChecklistTemplates.kind, scope),
     isNull(siteChecklistTemplates.deletedAt),
+    facilityPredicate(effective, siteChecklistTemplates.facilityId, "optional"),
   ];
   if (query.kind) where.push(eq(siteChecklistTemplates.kind, query.kind));
   if (query.status !== "all") where.push(eq(siteChecklistTemplates.status, query.status));
@@ -228,7 +298,7 @@ export async function listChecklistTemplates(
     .from(siteChecklistTemplates)
     .where(and(...where))
     .orderBy(asc(siteChecklistTemplates.name), asc(siteChecklistTemplates.id));
-  return { templates: await describeTemplates(db, workspaceId, rows, withProduction) };
+  return { templates: await describeTemplates(db, workspaceId, rows, withProduction, effective) };
 }
 
 export async function getChecklistTemplate(
@@ -237,10 +307,30 @@ export async function getChecklistTemplate(
   id: string,
   scope: ChecklistScope,
   withProduction = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  return (
-    await describeTemplates(db, workspaceId, [await findTemplate(db, workspaceId, id, scope)], withProduction)
-  )[0]!;
+  const template = await findTemplate(db, workspaceId, id, scope, access);
+  return (await describeTemplates(db, workspaceId, [template], withProduction, access))[0]!;
+}
+
+/**
+ * A checklist's facility: its area's when it has one at a facility (a different one asked for is
+ * refused), else the one asked for, or `null` for a group checklist.
+ */
+async function templateFacility(
+  tx: Executor,
+  workspaceId: string,
+  areaId: string | null | undefined,
+  requested: string | null | undefined,
+): Promise<string | null> {
+  const areaFacility = await assetFacilityId(tx, workspaceId, areaId);
+  if (areaFacility) {
+    if (requested && requested !== areaFacility) {
+      throw new ApiError(409, "facility_mismatch", "A checklist on an area is at the area's facility");
+    }
+    return areaFacility;
+  }
+  return requested ?? null;
 }
 
 const templateFrequencyColumns = (f: SiteFrequency | null | undefined) =>
@@ -253,6 +343,7 @@ export async function createChecklistTemplate(
   input: ChecklistTemplateCreateInput,
   scope: ChecklistScope,
   withProduction = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   assertKind(scope, input.kind);
   const entities = checklistEntities(scope);
@@ -262,13 +353,21 @@ export async function createChecklistTemplate(
     if (input.duringProduction && !input.frequency) {
       throw badRequest("A check made only during production needs a frequency");
     }
-    const { id, items: itemInputs, frequency, ...fields } = input;
+    const { id, items: itemInputs, frequency, facilityId: requested, ...fields } = input;
+    // Default for a member restricted to some facilities: their own facility, not a group checklist.
+    const wanted =
+      requested === undefined && !access.all
+        ? await newRecordFacility(tx, workspaceId, actorId, access, null, undefined, "checklist")
+        : requested;
+    const facilityId = await templateFacility(tx, workspaceId, input.areaId, wanted);
+    assertOptionalWrite(access, facilityId, "checklist");
     const [template] = await tx
       .insert(siteChecklistTemplates)
       .values({
         ...(id ? { id } : {}),
         ...fields,
         ...templateFrequencyColumns(frequency),
+        facilityId,
         workspaceId,
       } as typeof siteChecklistTemplates.$inferInsert)
       .returning();
@@ -285,12 +384,12 @@ export async function createChecklistTemplate(
       )
       .returning();
     await recordChanges(tx, workspaceId, actorId, [
-      change(entities.template, template!),
-      ...items.map((i) => change(entities.item, i)),
+      change(entities.template, template!, template!.facilityId),
+      ...items.map((i) => change(entities.item, i, template!.facilityId)),
     ]);
     return template!.id;
   });
-  return getChecklistTemplate(db, workspaceId, id, scope, withProduction);
+  return getChecklistTemplate(db, workspaceId, id, scope, withProduction, access);
 }
 
 /**
@@ -306,24 +405,52 @@ export async function updateChecklistTemplate(
   patch: ChecklistTemplateUpdateInput,
   scope: ChecklistScope,
   withProduction = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   if (patch.kind !== undefined) assertKind(scope, patch.kind);
   const entities = checklistEntities(scope);
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const template = await findTemplate(tx, workspaceId, id, scope);
+    const template = await findTemplate(tx, workspaceId, id, scope, access);
+    assertOptionalWrite(access, template.facilityId, "checklist");
     if (patch.areaId) await assertArea(tx, workspaceId, patch.areaId);
+    // Moving it (another area or facility, or to or from the group) needs write at the new place too.
+    let facilityId = template.facilityId;
+    if (patch.areaId !== undefined || patch.facilityId !== undefined) {
+      facilityId = await templateFacility(
+        tx,
+        workspaceId,
+        patch.areaId !== undefined ? patch.areaId : template.areaId,
+        patch.facilityId !== undefined ? patch.facilityId : template.facilityId,
+      );
+      if (facilityId !== template.facilityId) assertOptionalWrite(access, facilityId, "checklist");
+    }
     const frequency = patch.frequency !== undefined ? patch.frequency : templateFrequency(template);
     const during = patch.duringProduction ?? template.duringProduction;
     if (during && !frequency) throw badRequest("A check made only during production needs a frequency");
-    const { items: itemInputs, frequency: freqPatch, ...fields } = patch;
+    const { items: itemInputs, frequency: freqPatch, facilityId: _facility, ...fields } = patch;
     const changes: ChangeInput[] = [];
     const [updated] = await tx
       .update(siteChecklistTemplates)
-      .set({ ...fields, ...templateFrequencyColumns(freqPatch), updatedAt: new Date() })
+      .set({ ...fields, ...templateFrequencyColumns(freqPatch), facilityId, updatedAt: new Date() })
       .where(eq(siteChecklistTemplates.id, id))
       .returning();
-    changes.push(change(entities.template, updated!));
+    if (facilityId !== template.facilityId) {
+      // A move: members who saw it at the old facility drop it (first, so members who see both
+      // keep it), and the new facility gets it with its items.
+      changes.push({
+        entity: entities.template,
+        entityId: id,
+        action: "delete",
+        facilityId: template.facilityId,
+      });
+      changes.push(change(entities.template, updated!, facilityId));
+      if (!itemInputs) {
+        for (const item of await liveItemsOf(tx, [id])) changes.push(change(entities.item, item, facilityId));
+      }
+    } else {
+      changes.push(change(entities.template, updated!, facilityId));
+    }
     if (itemInputs) {
       const existing = (await liveItemsOf(tx, [id])).filter((i) => i.templateId === id);
       const byId = new Map(existing.map((i) => [i.id, i]));
@@ -337,7 +464,7 @@ export async function updateChecklistTemplate(
           .set({ deletedAt: new Date() })
           .where(eq(siteChecklistItems.id, gone.id))
           .returning();
-        changes.push({ entity: entities.item, entityId: row!.id, action: "delete" });
+        changes.push({ entity: entities.item, entityId: row!.id, action: "delete", facilityId });
       }
       for (const [index, item] of itemInputs.entries()) {
         if (item.id) {
@@ -346,7 +473,7 @@ export async function updateChecklistTemplate(
             .set({ sortOrder: index, prompt: item.prompt, guidance: item.guidance ?? null })
             .where(eq(siteChecklistItems.id, item.id))
             .returning();
-          changes.push(change(entities.item, row!));
+          changes.push(change(entities.item, row!, facilityId));
         } else {
           const [row] = await tx
             .insert(siteChecklistItems)
@@ -358,13 +485,13 @@ export async function updateChecklistTemplate(
               guidance: item.guidance ?? null,
             })
             .returning();
-          changes.push(change(entities.item, row!));
+          changes.push(change(entities.item, row!, facilityId));
         }
       }
     }
     await recordChanges(tx, workspaceId, actorId, changes);
   });
-  return getChecklistTemplate(db, workspaceId, id, scope, withProduction);
+  return getChecklistTemplate(db, workspaceId, id, scope, withProduction, access);
 }
 
 // Checks --------------------------------------------------------------------
@@ -417,6 +544,11 @@ export async function getChangeoverRisk(db: Database, workspaceId: string, query
 async function describeChecks(db: Executor, rows: CheckRow[], withProduction: boolean, withFood: boolean) {
   if (rows.length === 0) return [];
   const ids = rows.map((r) => r.id);
+  const facilityById = await facilityNames(
+    db,
+    rows[0]!.workspaceId,
+    rows.map((r) => r.facilityId),
+  );
   const batchIds = withProduction
     ? [...new Set(rows.flatMap((r) => [r.previousBatchId, r.nextBatchId]).filter((b): b is string => !!b))]
     : [];
@@ -469,6 +601,7 @@ async function describeChecks(db: Executor, rows: CheckRow[], withProduction: bo
           : null,
       performedByName: nameOf(names, row.performedBy),
       signedOffByName: nameOf(names, row.signedOffBy),
+      facility: facilityById.get(row.facilityId) ?? null,
       area: areaOf(areas, row.areaId),
       previousBatch: row.previousBatchId ? (batchById.get(row.previousBatchId) ?? null) : null,
       nextBatch: row.nextBatchId ? (batchById.get(row.nextBatchId) ?? null) : null,
@@ -486,7 +619,14 @@ async function describeChecks(db: Executor, rows: CheckRow[], withProduction: bo
   });
 }
 
-async function findCheck(db: Executor, workspaceId: string, id: string, scope: ChecklistScope) {
+async function findCheck(
+  db: Executor,
+  workspaceId: string,
+  id: string,
+  scope: ChecklistScope,
+  access: FacilityAccess = ALL_FACILITIES,
+  needed: "read" | "write" = "read",
+) {
   const [row] = await db
     .select()
     .from(siteChecklistChecks)
@@ -498,6 +638,7 @@ async function findCheck(db: Executor, workspaceId: string, id: string, scope: C
       ),
     );
   if (!row) throw notFound("Check");
+  assertFacilityAccess(access, row.facilityId, needed, "Check");
   return row;
 }
 
@@ -508,8 +649,9 @@ export async function getChecklistCheck(
   scope: ChecklistScope,
   withProduction = false,
   withFood = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
-  const row = await findCheck(db, workspaceId, id, scope);
+  const row = await findCheck(db, workspaceId, id, scope, access);
   return (await describeChecks(db, [row], withProduction, withFood))[0]!;
 }
 
@@ -521,10 +663,12 @@ export async function listChecklistChecks(
   scope: ChecklistScope,
   withProduction = false,
   withFood = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const where: (SQL | undefined)[] = [
     eq(siteChecklistChecks.workspaceId, workspaceId),
     matchesScope(siteChecklistChecks.kind, scope),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteChecklistChecks.facilityId),
   ];
   if (query.templateId) where.push(eq(siteChecklistChecks.templateId, query.templateId));
   if (query.kind) where.push(eq(siteChecklistChecks.kind, query.kind));
@@ -575,8 +719,18 @@ function assertCovers(expected: string[], results: { itemId: string }[]) {
   }
 }
 
-async function assertBatchRef(tx: Executor, workspaceId: string, id: string | null | undefined) {
-  if (id) await findBatch(tx, workspaceId, id);
+/** A changeover's batch must exist and, when the check names a facility, be made there. */
+async function assertBatchRef(
+  tx: Executor,
+  workspaceId: string,
+  id: string | null | undefined,
+  facilityId?: string,
+) {
+  if (!id) return;
+  const batch = await findBatch(tx, workspaceId, id);
+  if (facilityId && batch.facilityId !== facilityId) {
+    throw new ApiError(409, "facility_mismatch", "Choose a batch made at the check's facility");
+  }
 }
 
 /**
@@ -592,13 +746,24 @@ export async function recordChecklistCheck(
   scope: ChecklistScope,
   withProduction = false,
   withFood = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const id = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const template = await findTemplate(tx, workspaceId, input.templateId, scope);
+    const template = await findTemplate(tx, workspaceId, input.templateId, scope, access);
     if (template.status === "archived") {
       throw new ApiError(409, "checklist_archived", `${template.name} is archived`);
     }
+    // A facility's checklist is done there; a group checklist where the caller says (or their own).
+    const facilityId = await newRecordFacility(
+      tx,
+      workspaceId,
+      actorId,
+      access,
+      template.facilityId,
+      input.facilityId,
+      "check",
+    );
     const items = (await liveItemsOf(tx, [template.id])).filter((i) => i.templateId === template.id);
     assertCovers(
       items.map((i) => i.id),
@@ -610,11 +775,12 @@ export async function recordChecklistCheck(
     if (input.previousBatchId && input.previousBatchId === input.nextBatchId) {
       throw badRequest("The batch before and the batch after are the same");
     }
-    await assertBatchRef(tx, workspaceId, input.previousBatchId);
-    await assertBatchRef(tx, workspaceId, input.nextBatchId);
+    await assertBatchRef(tx, workspaceId, input.previousBatchId, facilityId);
+    await assertBatchRef(tx, workspaceId, input.nextBatchId, facilityId);
     const itemById = new Map(items.map((i) => [i.id, i]));
     return insertCheck(tx, workspaceId, actorId, {
       id: input.id,
+      facilityId,
       templateId: template.id,
       templateName: template.name,
       kind: template.kind,
@@ -633,11 +799,12 @@ export async function recordChecklistCheck(
       })),
     });
   });
-  return getChecklistCheck(db, workspaceId, id, scope, withProduction, withFood);
+  return getChecklistCheck(db, workspaceId, id, scope, withProduction, withFood, access);
 }
 
 interface CheckToInsert {
   id?: string | undefined;
+  facilityId: string;
   templateId: string;
   templateName: string;
   kind: CheckRow["kind"];
@@ -666,6 +833,7 @@ async function insertCheck(tx: Transaction, workspaceId: string, actorId: string
     .values({
       ...(check.id ? { id: check.id } : {}),
       workspaceId,
+      facilityId: check.facilityId,
       templateId: check.templateId,
       templateName: check.templateName,
       kind: check.kind,
@@ -686,7 +854,10 @@ async function insertCheck(tx: Transaction, workspaceId: string, actorId: string
     .insert(siteChecklistCheckItems)
     .values(check.results.map((r) => ({ workspaceId, checkId: row!.id, ...r })))
     .returning();
-  const changes = [change(entities.check, row!), ...results.map((r) => change(entities.result, r))];
+  const changes = [
+    change(entities.check, row!, row!.facilityId),
+    ...results.map((r) => change(entities.result, r, row!.facilityId)),
+  ];
   if (general && check.correction) {
     const [superseded] = await tx
       .update(checklistActions)
@@ -699,11 +870,11 @@ async function insertCheck(tx: Transaction, workspaceId: string, actorId: string
         ),
       )
       .returning();
-    if (superseded) changes.push(change("checklist_action", superseded));
+    if (superseded) changes.push(change("checklist_action", superseded, row!.facilityId));
   }
   if (general && outcome === "failed") {
     const [action] = await tx.insert(checklistActions).values({ workspaceId, checkId: row!.id }).returning();
-    changes.push(change("checklist_action", action!));
+    changes.push(change("checklist_action", action!, row!.facilityId));
   }
   await recordChanges(tx, workspaceId, actorId, changes);
   return row!.id;
@@ -723,10 +894,11 @@ export async function correctChecklistCheck(
   scope: ChecklistScope,
   withProduction = false,
   withFood = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   const newId = await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const original = await findCheck(tx, workspaceId, id, scope);
+    const original = await findCheck(tx, workspaceId, id, scope, access, "write");
     const [already] = await tx
       .select({ id: siteChecklistChecks.id })
       .from(siteChecklistChecks)
@@ -740,6 +912,7 @@ export async function correctChecklistCheck(
     assertCovers(originalItems.map(itemKey), input.results);
     const byKey = new Map(originalItems.map((i) => [itemKey(i), i]));
     return insertCheck(tx, workspaceId, actorId, {
+      facilityId: original.facilityId,
       templateId: original.templateId,
       templateName: original.templateName,
       kind: original.kind,
@@ -762,7 +935,7 @@ export async function correctChecklistCheck(
       correction: { originalId: id, reason: input.reason },
     });
   });
-  return getChecklistCheck(db, workspaceId, newId, scope, withProduction, withFood);
+  return getChecklistCheck(db, workspaceId, newId, scope, withProduction, withFood, access);
 }
 
 /**
@@ -779,10 +952,11 @@ export async function signOffChecklistCheck(
   input: CheckSignOffInput,
   withProduction = false,
   withFood = false,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const check = await findCheck(tx, workspaceId, id, "site");
+    const check = await findCheck(tx, workspaceId, id, "site", access, "write");
     if (check.signOffStatus !== "pending") {
       throw new ApiError(409, "already_signed_off", "This check has already been signed off or held");
     }
@@ -826,20 +1000,29 @@ export async function signOffChecklistCheck(
       .where(and(eq(siteChecklistChecks.id, id), eq(siteChecklistChecks.signOffStatus, "pending")))
       .returning();
     if (!updated) throw new ApiError(409, "already_signed_off", "Someone else signed this check off first");
-    await recordChanges(tx, workspaceId, actorId, [change("site_checklist_check", updated)]);
+    await recordChanges(tx, workspaceId, actorId, [
+      change("site_checklist_check", updated, updated.facilityId),
+    ]);
   });
-  return getChecklistCheck(db, workspaceId, id, "site", withProduction, withFood);
+  return getChecklistCheck(db, workspaceId, id, "site", withProduction, withFood, access);
 }
 
+/**
+ * What's due, per facility (docs/plans/multi-site.md, phase 3): a facility's checklist at its
+ * facility, a group checklist at every active facility the caller can see, each in its own time zone
+ * (`timeZone` is the workspace's and is used only for a facility that can't be found). Items name
+ * their facility (`facilityId`), and a group checklist's subject is the checklist at that facility.
+ */
 export async function checklistDueItems(
   db: Database,
   workspaceId: string,
   scope: ChecklistScope,
   now: Date,
-  timeZone: string,
+  _timeZone: string,
   withProduction = false,
-): Promise<SiteDueItem[]> {
-  const items: SiteDueItem[] = [];
+  access: FacilityAccess = ALL_FACILITIES,
+): Promise<(SiteDueItem & { facilityId: string })[]> {
+  const items: (SiteDueItem & { facilityId: string })[] = [];
   const templates = await db
     .select()
     .from(siteChecklistTemplates)
@@ -850,48 +1033,62 @@ export async function checklistDueItems(
         isNull(siteChecklistTemplates.deletedAt),
         eq(siteChecklistTemplates.status, "active"),
         sql`${siteChecklistTemplates.frequencyEvery} is not null`,
+        facilityPredicate(access, siteChecklistTemplates.facilityId, "optional"),
       ),
     );
-  const [last, producing, areas] = await Promise.all([
+  const [last, producing, areas, active] = await Promise.all([
     lastDoneChecks(
       db,
       workspaceId,
       templates.map((t) => t.id),
+      access,
     ),
-    withProduction && templates.some((row) => row.duringProduction) ? isProducing(db, workspaceId) : false,
+    withProduction && templates.some((row) => row.duringProduction)
+      ? producingFacilities(db, workspaceId)
+      : new Set<string>(),
     areasById(
       db,
       templates.map((t) => t.areaId),
     ),
+    visibleActiveFacilities(db, workspaceId, access),
   ]);
   for (const template of templates) {
     const frequency = templateFrequency(template)!;
-    const check = last.get(template.id) ?? null;
-    const due = siteCheckDueState({
-      frequency,
-      lastAt: check?.performedAt ?? null,
-      now,
-      timeZone,
-      duringProduction: template.duringProduction,
-      producing,
-    });
-    items.push({
-      programme: "checklist",
-      subjectId: template.id,
-      title: template.name,
-      where: template.line ?? areaOf(areas, template.areaId)?.name ?? null,
-      state: due.state,
-      dueOn: due.dueOn,
-      dueAt: due.dueAt,
-      lastAt: check?.performedAt.toISOString() ?? null,
-      note: describeFrequency(frequency),
-      ...(template.duringProduction ? { duringProduction: true as const } : {}),
-    });
+    for (const facility of templateFacilities(template, active)) {
+      const check = last.get(dueKey(template.id, facility.id)) ?? null;
+      const due = siteCheckDueState({
+        frequency,
+        lastAt: check?.performedAt ?? null,
+        now,
+        timeZone: facility.timeZone,
+        duringProduction: template.duringProduction,
+        producing: producing.has(facility.id),
+      });
+      const place = template.line ?? areaOf(areas, template.areaId)?.name ?? null;
+      items.push({
+        programme: "checklist",
+        subjectId: template.id,
+        facilityId: facility.id,
+        title: template.name,
+        // A group checklist says which facility each entry is for.
+        where: template.facilityId ? place : [facility.name, place].filter(Boolean).join(" · "),
+        state: due.state,
+        dueOn: due.dueOn,
+        dueAt: due.dueAt,
+        lastAt: check?.performedAt.toISOString() ?? null,
+        note: describeFrequency(frequency),
+        ...(template.duringProduction ? { duringProduction: true as const } : {}),
+      });
+    }
   }
   return items;
 }
 
-export async function pendingSiteChecks(db: Database, workspaceId: string) {
+export async function pendingSiteChecks(
+  db: Database,
+  workspaceId: string,
+  access: FacilityAccess = ALL_FACILITIES,
+) {
   const [row] = await db
     .select({ n: count() })
     .from(siteChecklistChecks)
@@ -900,6 +1097,7 @@ export async function pendingSiteChecks(db: Database, workspaceId: string) {
         eq(siteChecklistChecks.workspaceId, workspaceId),
         matchesScope(siteChecklistChecks.kind, "site"),
         eq(siteChecklistChecks.signOffStatus, "pending"),
+        facilityPredicate(access, siteChecklistChecks.facilityId),
         notCorrectedCheck,
       ),
     );
@@ -910,10 +1108,13 @@ export async function listChecklistActions(
   db: Database,
   workspaceId: string,
   query: ChecklistActionListQuery,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
+  // An action follows its check's facility.
   const where = and(
     eq(checklistActions.workspaceId, workspaceId),
     query.status === "all" ? undefined : eq(checklistActions.status, query.status),
+    facilityPredicate(narrowFacilityAccess(access, query.facilityIds), siteChecklistChecks.facilityId),
   );
   const [actions, [total]] = await Promise.all([
     db
@@ -921,6 +1122,7 @@ export async function listChecklistActions(
         action: checklistActions,
         templateName: siteChecklistChecks.templateName,
         performedAt: siteChecklistChecks.performedAt,
+        facilityId: siteChecklistChecks.facilityId,
       })
       .from(checklistActions)
       .innerJoin(
@@ -934,7 +1136,17 @@ export async function listChecklistActions(
       .orderBy(desc(checklistActions.createdAt), desc(checklistActions.id))
       .limit(query.limit)
       .offset(query.offset),
-    db.select({ n: count() }).from(checklistActions).where(where),
+    db
+      .select({ n: count() })
+      .from(checklistActions)
+      .innerJoin(
+        siteChecklistChecks,
+        and(
+          eq(siteChecklistChecks.id, checklistActions.checkId),
+          eq(siteChecklistChecks.workspaceId, checklistActions.workspaceId),
+        ),
+      )
+      .where(where),
   ]);
   const checkIds = actions.map(({ action }) => action.checkId);
   const failures = checkIds.length
@@ -956,10 +1168,11 @@ export async function listChecklistActions(
         .orderBy(asc(siteChecklistCheckItems.sortOrder))
     : [];
   return {
-    actions: actions.map(({ action, templateName, performedAt }) => ({
+    actions: actions.map(({ action, templateName, performedAt, facilityId }) => ({
       ...strip(action),
       templateName,
       performedAt,
+      facilityId,
       failures: failures.filter(({ checkId }) => checkId === action.checkId),
     })),
     total: total?.n ?? 0,
@@ -974,14 +1187,18 @@ export async function resolveChecklistAction(
   actorId: string,
   id: string,
   note: string,
+  access: FacilityAccess = ALL_FACILITIES,
 ) {
   return db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
-    const [action] = await tx
-      .select()
+    const [found] = await tx
+      .select({ action: checklistActions, facilityId: siteChecklistChecks.facilityId })
       .from(checklistActions)
+      .innerJoin(siteChecklistChecks, eq(siteChecklistChecks.id, checklistActions.checkId))
       .where(and(eq(checklistActions.workspaceId, workspaceId), eq(checklistActions.id, id)));
-    if (!action) throw notFound("Checklist action");
+    if (!found) throw notFound("Checklist action");
+    const { action, facilityId } = found;
+    assertFacilityAccess(access, facilityId, "write", "Checklist action");
     if (action.status !== "open")
       throw new ApiError(409, "action_not_open", "This action is already resolved or superseded");
     const [updated] = await tx
@@ -989,7 +1206,7 @@ export async function resolveChecklistAction(
       .set({ status: "resolved", resolution: note, resolvedBy: actorId, resolvedAt: new Date() })
       .where(eq(checklistActions.id, id))
       .returning();
-    await recordChanges(tx, workspaceId, actorId, [change("checklist_action", updated!)]);
+    await recordChanges(tx, workspaceId, actorId, [change("checklist_action", updated!, facilityId)]);
     return strip(updated!);
   });
 }

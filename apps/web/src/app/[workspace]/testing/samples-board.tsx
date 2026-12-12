@@ -1,4 +1,5 @@
 "use client";
+import { useRecordFacility } from "@/components/record-facility";
 
 import {
   todayInZone,
@@ -241,6 +242,7 @@ function LogSampleDialog({
   today: string;
   onClose: () => void;
 }) {
+  const { facilityId, picker } = useRecordFacility("testing");
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [subject, setSubject] = useState<TestSubject>("lot");
@@ -265,7 +267,9 @@ function LogSampleDialog({
           param: { slug },
           json: {
             subject,
-            ...(subject === "lot" ? { lotId } : { samplingPointId: pointId }),
+            ...(subject === "lot"
+              ? { lotId, facilityId: facilityId ?? undefined }
+              : { samplingPointId: pointId }),
             planId: planId === NONE ? null : planId,
             laboratoryId: labId === NONE ? null : labId,
             sampledOn,
@@ -293,6 +297,7 @@ function LogSampleDialog({
             </DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
+            {subject === "lot" && picker}
             <ToggleGroup
               type="single"
               variant="outline"

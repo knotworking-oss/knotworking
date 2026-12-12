@@ -15,6 +15,7 @@ import {
 } from "./haccp";
 import { allergens, roundQuantity, sortAllergens, type AllergenCode } from "./items";
 import type { AllergenRollup } from "./recipes";
+import { facilityIdsQuery } from "./stock";
 
 /**
  * Site programmes module (`site`): the prerequisite programmes BRCGS treats apart from the HACCP
@@ -444,6 +445,8 @@ export interface SiteDueItem {
   reason?: SiteDueReason | null;
   /** This checklist is scheduled only while production is running. */
   duringProduction?: true;
+  /** The facility this due item belongs to, or null for group-owned assets. */
+  facilityId?: string | null;
 }
 
 export const siteDueReasons = ["no_next_visit", "no_visit_recorded"] as const;
@@ -639,17 +642,20 @@ export const pestDeviceCreateSchema = z.object({
   code: deviceFields.code,
   location: deviceFields.location,
   areaId: deviceFields.areaId.optional(),
+  /** Where it is: the area's facility when an area is given; otherwise chosen (default: the caller's). */
+  facilityId: z.uuid().optional(),
 });
 export type PestDeviceCreateInput = z.infer<typeof pestDeviceCreateSchema>;
 
 export const pestDeviceUpdateSchema = z
-  .object({ ...deviceFields, status: z.enum(siteStatuses) })
+  .object({ ...deviceFields, facilityId: z.uuid(), status: z.enum(siteStatuses) })
   .partial()
   .refine(nonEmptyPatch, "Nothing to update");
 export type PestDeviceUpdateInput = z.infer<typeof pestDeviceUpdateSchema>;
 
 export const pestDeviceListQuerySchema = z.object({
   status: z.enum([...siteStatuses, "all"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export type PestDeviceListQuery = z.infer<typeof pestDeviceListQuerySchema>;
 
@@ -713,6 +719,11 @@ export const pestVisitCreateSchema = z
     actionsTaken: visitFields.actionsTaken.optional(),
     nextVisitOn: visitFields.nextVisitOn.optional(),
     findings: visitFields.findings.default([]),
+    /**
+     * The facility visited. Default: the facility of the devices in the findings (they must all be
+     * at one facility), else the caller's.
+     */
+    facilityId: z.uuid().optional(),
   })
   .refine(nextVisitAfterVisit, nextVisitMessage)
   .refine(distinctDevices, distinctDevicesMessage);
@@ -742,6 +753,7 @@ export const pestVisitListQuerySchema = z
     /** Only visits with moderate or high activity. */
     activity: booleanQuery.optional(),
     includeCorrected: booleanQuery.default(true),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine(dateRange, dateRangeMessage);
@@ -770,6 +782,8 @@ export const glassItemCreateSchema = z.object({
   location: glassItemFields.location.optional(),
   /** Default: monthly. */
   checkFrequency: glassItemFields.checkFrequency.default({ every: 1, unit: "month" }),
+  /** Only for an area with no facility (a group area): where the item is. */
+  facilityId: z.uuid().optional(),
 });
 export type GlassItemCreateInput = z.infer<typeof glassItemCreateSchema>;
 
@@ -782,6 +796,7 @@ export type GlassItemUpdateInput = z.infer<typeof glassItemUpdateSchema>;
 export const glassItemListQuerySchema = z.object({
   areaId: z.uuid().optional(),
   status: z.enum([...glassItemStatuses, "all"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export type GlassItemListQuery = z.infer<typeof glassItemListQuerySchema>;
 
@@ -830,6 +845,7 @@ export const glassCheckListQuerySchema = z
     /** Only damaged or missing results. */
     problems: booleanQuery.optional(),
     includeCorrected: booleanQuery.default(true),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine(dateRange, dateRangeMessage);
@@ -857,6 +873,8 @@ export const glassBreakageCreateSchema = z.object({
   quarantined: breakageFields.quarantined,
   /** What was cleaned down, if already done. */
   cleanDown: optionalText(2000).optional(),
+  /** Only for an area with no facility (a group area) and no item: where it happened. */
+  facilityId: z.uuid().optional(),
 });
 export type GlassBreakageCreateInput = z.infer<typeof glassBreakageCreateSchema>;
 
@@ -881,6 +899,7 @@ export const glassBreakageListQuerySchema = z
     areaId: z.uuid().optional(),
     /** Inclusive local dates of when the breakage happened. */
     ...recordRange,
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine(dateRange, dateRangeMessage);
@@ -897,6 +916,7 @@ export type SiteAssetUpdateInput = z.infer<typeof siteAssetUpdateSchema>;
 
 export const siteAssetListQuerySchema = z.object({
   status: z.enum([...siteStatuses, "all"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export type SiteAssetListQuery = z.infer<typeof siteAssetListQuerySchema>;
 
@@ -932,6 +952,7 @@ export type MaintenanceTaskUpdateInput = z.infer<typeof maintenanceTaskUpdateSch
 export const maintenanceTaskListQuerySchema = z.object({
   assetId: z.uuid().optional(),
   status: z.enum([...siteStatuses, "all"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export type MaintenanceTaskListQuery = z.infer<typeof maintenanceTaskListQuerySchema>;
 
@@ -963,6 +984,7 @@ export const maintenanceRecordListQuerySchema = z
   .object({
     taskId: z.uuid().optional(),
     assetId: z.uuid().optional(),
+    facilityIds: facilityIdsQuery,
     ...recordRange,
     /** Only records of work in a production area that still need a hygiene clearance. */
     awaitingClearance: booleanQuery.optional(),
@@ -1026,6 +1048,8 @@ export const storageUnitCreateSchema = z
     unit: storageUnitFields.unit.optional(),
     /** Default: daily. */
     readingFrequency: storageUnitFields.readingFrequency.default({ every: 1, unit: "day" }),
+    /** Where it is: the area's facility when an area is given; otherwise chosen (default: the caller's). */
+    facilityId: z.uuid().optional(),
   })
   .refine(hasLimit, { path: ["limitMax"], message: "Give a minimum, a maximum or both" })
   .refine(limitsOrdered, { path: ["limitMax"], message: "The maximum is below the minimum" })
@@ -1034,7 +1058,7 @@ export const storageUnitCreateSchema = z
 export type StorageUnitCreateInput = z.infer<typeof storageUnitCreateSchema>;
 
 export const storageUnitUpdateSchema = z
-  .object({ ...storageUnitFields, status: z.enum(siteStatuses) })
+  .object({ ...storageUnitFields, facilityId: z.uuid(), status: z.enum(siteStatuses) })
   .partial()
   .refine(nonEmptyPatch, "Nothing to update")
   .refine(limitsOrdered, { path: ["limitMax"], message: "The maximum is below the minimum" })
@@ -1045,6 +1069,7 @@ export const storageUnitListQuerySchema = z.object({
   kind: z.enum(storageUnitKinds).optional(),
   measure: z.enum(storageMeasures).optional(),
   status: z.enum([...siteStatuses, "all"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export type StorageUnitListQuery = z.infer<typeof storageUnitListQuerySchema>;
 
@@ -1086,6 +1111,7 @@ export const storageReadingListQuerySchema = z
     source: z.enum(["manual", "api"]).optional(),
     review: z.enum(ccpLogReviewStatuses).optional(),
     includeCorrected: booleanQuery.default(true),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine(dateRange, dateRangeMessage);
@@ -1118,6 +1144,8 @@ export const siteActionCreateSchema = z.object({
   id: z.uuid().optional(),
   title: requiredText(200),
   readingId: z.uuid().nullable().optional(),
+  /** Where: the reading's facility when linked; otherwise chosen (default: the caller's). */
+  facilityId: z.uuid().optional(),
   actionTaken: siteActionFields.actionTaken.optional(),
   rootCause: siteActionFields.rootCause.optional(),
   preventiveAction: siteActionFields.preventiveAction.optional(),
@@ -1137,6 +1165,7 @@ export type SiteActionCloseInput = z.infer<typeof siteActionCloseSchema>;
 export const siteActionListQuerySchema = z.object({
   status: z.enum([...siteActionStatuses, "all"]).default("all"),
   readingId: z.uuid().optional(),
+  facilityIds: facilityIdsQuery,
   ...paging,
 });
 export type SiteActionListQuery = z.infer<typeof siteActionListQuerySchema>;
@@ -1166,6 +1195,11 @@ const templateFields = {
   kind: z.enum(checklistKinds),
   /** The area the line or check belongs to. */
   areaId: z.uuid().nullable(),
+  /**
+   * The facility the checklist is for; `null` for a group checklist, due at every active facility.
+   * A checklist on an area takes the area's facility.
+   */
+  facilityId: z.uuid().nullable(),
   /** The line, e.g. "Line 2", when the check is per line. */
   line: optionalText(100),
   /** How often a pre-start check is needed (e.g. daily); none for a check done when needed. */
@@ -1179,6 +1213,7 @@ export const checklistTemplateCreateSchema = z.object({
   name: templateFields.name,
   kind: templateFields.kind,
   areaId: templateFields.areaId.optional(),
+  facilityId: templateFields.facilityId.optional(),
   line: templateFields.line.optional(),
   frequency: templateFields.frequency.optional(),
   duringProduction: templateFields.duringProduction.default(false),
@@ -1194,6 +1229,7 @@ export const generalChecklistTemplateCreateSchema = checklistTemplateCreateSchem
 export const generalChecklistTemplateUpdateSchema = z
   .object({
     name: templateFields.name,
+    facilityId: templateFields.facilityId,
     line: templateFields.line,
     frequency: templateFields.frequency,
     status: z.enum(siteStatuses),
@@ -1215,6 +1251,8 @@ export type ChecklistTemplateUpdateInput = z.infer<typeof checklistTemplateUpdat
 export const checklistTemplateListQuerySchema = z.object({
   kind: z.enum(checklistKinds).optional(),
   status: z.enum([...siteStatuses, "all"]).default("active"),
+  /** This facility's checklists and the group ones (due everywhere). */
+  facilityIds: facilityIdsQuery,
 });
 export type ChecklistTemplateListQuery = z.infer<typeof checklistTemplateListQuerySchema>;
 
@@ -1247,6 +1285,11 @@ export const checklistCheckCreateSchema = z.object({
   performedAt: isoDateTime.optional(),
   results: checkResults,
   note: optionalText(1000).optional(),
+  /**
+   * Where the check was done: the checklist's facility, or for a group checklist the one chosen
+   * (default: the caller's).
+   */
+  facilityId: z.uuid().optional(),
   /** Allergen changeover: the production batch that ran before, and the one that follows. */
   previousBatchId: z.uuid().nullable().optional(),
   nextBatchId: z.uuid().nullable().optional(),
@@ -1276,6 +1319,7 @@ export const checklistCheckListQuerySchema = z
     signOff: z.enum(siteCheckSignOffStatuses).optional(),
     batchId: z.uuid().optional(),
     includeCorrected: booleanQuery.default(true),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine(dateRange, dateRangeMessage);
@@ -1286,6 +1330,7 @@ export const generalChecklistCheckListQuerySchema = z
     ...recordRange,
     outcome: z.enum(checkOutcomes).optional(),
     includeCorrected: booleanQuery.default(true),
+    facilityIds: facilityIdsQuery,
     ...paging,
   })
   .refine(dateRange, dateRangeMessage);
@@ -1294,6 +1339,7 @@ export const checklistActionStatuses = ["open", "resolved", "superseded"] as con
 export type ChecklistActionStatus = (typeof checklistActionStatuses)[number];
 export const checklistActionListQuerySchema = z.object({
   status: z.enum([...checklistActionStatuses, "all"]).default("open"),
+  facilityIds: facilityIdsQuery,
   ...paging,
 });
 export type ChecklistActionListQuery = z.infer<typeof checklistActionListQuerySchema>;
@@ -1318,6 +1364,7 @@ export const pestTrendQuerySchema = z
   .object({
     ...recordRange,
     groupBy: z.enum(pestTrendGroupings).default("device"),
+    facilityIds: facilityIdsQuery,
   })
   .refine(dateRange, dateRangeMessage);
 export type PestTrendQuery = z.infer<typeof pestTrendQuerySchema>;
@@ -1405,6 +1452,7 @@ export const workOrderListQuerySchema = z.object({
   assetId: z.uuid().optional(),
   priority: z.enum(workOrderPriorities).optional(),
   kind: z.enum(workOrderKinds).optional(),
+  facilityIds: facilityIdsQuery,
   ...paging,
 });
 export type WorkOrderListQuery = z.infer<typeof workOrderListQuerySchema>;
@@ -1425,5 +1473,7 @@ export const siteDueQuerySchema = z.object({
   /** `due` (default): overdue and due. `all`: every scheduled item, with its state. */
   include: z.enum(["due", "all"]).default("due"),
   programme: z.enum(siteProgrammes).optional(),
+  /** Due at these facilities (the switcher). Each facility's "today" is in its own time zone. */
+  facilityIds: facilityIdsQuery,
 });
 export type SiteDueQuery = z.infer<typeof siteDueQuerySchema>;

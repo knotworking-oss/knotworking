@@ -26,6 +26,11 @@ export default async function MenusPage({
             <Link className="block px-4 py-3 hover:bg-muted" href={`${base}/${menu.id}`}>
               {menu.name}
               {menu.archived && " (archived)"}
+              {menu.outlets.length > 0 && (
+                <span className="block text-sm text-muted-foreground">
+                  {menu.outlets.map((o) => o.name).join(" · ")}
+                </span>
+              )}
             </Link>
           </li>
         ))}

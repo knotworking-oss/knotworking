@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { addDays } from "./stock";
+import { addDays, facilityIdsQuery } from "./stock";
 const text = (n: number) => z.string().trim().min(1).max(n);
 const memo = z.string().trim().max(6000).default("");
 const day = z.iso.date();
@@ -71,9 +71,16 @@ export const hseCreateSchema = z.object({
   ...command,
   title: text(200),
   kind: z.enum(hseKinds),
+  /** Optional facility scope; null or omitted creates a group-wide register. */
+  facilityId: z.uuid().nullable().optional(),
   content: hseContentSchema,
 });
-export const hseSaveSchema = z.object({ ...reviewed, content: hseContentSchema, reason: text(2000) });
+export const hseSaveSchema = z.object({
+  ...reviewed,
+  facilityId: z.uuid().nullable().optional(),
+  content: hseContentSchema,
+  reason: text(2000),
+});
 export const hseActionSchema = z.object({ ...reviewed, reason: text(2000) });
 /**
  * Issuing or resuming a permit names the evidence the manager reviewed: the approved contractor
@@ -93,6 +100,7 @@ export const hsePageSchema = z.object({
 export const hseListSchema = hsePageSchema.extend({
   kind: z.enum(hseKinds).optional(),
   status: z.enum(["active", "archived"]).default("active"),
+  facilityIds: facilityIdsQuery,
 });
 export const hseEntrySchema = z
   .object({
@@ -153,6 +161,7 @@ export const hsePermitCloseSchema = z.object({
 });
 export const hsePermitListSchema = hsePageSchema.extend({
   status: z.enum(["draft", "issued", "suspended", "closed", "cancelled"]).optional(),
+  facilityIds: facilityIdsQuery,
 });
 export const hseIncidentKinds = [
   "accident",
@@ -200,13 +209,25 @@ export const hseIncidentBodySchema = z.object({
   /** The worst outcome for anyone hurt; `none` for a near miss or no injury. */
   outcome: z.enum(hseIncidentOutcomes).default("none"),
 });
-export const hseIncidentCreateSchema = z.object({ ...command, body: hseIncidentBodySchema });
+export const hseIncidentCreateSchema = z.object({
+  ...command,
+  /** Optional facility where the incident happened; null or omitted means off-site / group. */
+  facilityId: z.uuid().nullable().optional(),
+  body: hseIncidentBodySchema,
+});
 export const hseIncidentSaveSchema = z.object({
   ...reviewed,
+  facilityId: z.uuid().nullable().optional(),
   body: hseIncidentBodySchema,
   reason: text(2000),
 });
-export const hseIncidentListSchema = hsePageSchema.extend({ status: z.enum(["open", "closed"]).optional() });
+export const hseIncidentListSchema = hsePageSchema.extend({
+  status: z.enum(["open", "closed"]).optional(),
+  facilityIds: facilityIdsQuery,
+});
+export const hseIncidentOverviewQuerySchema = z.object({
+  facilityIds: facilityIdsQuery,
+});
 export function hseApprovalBlockers(kind: HseKind, c: HseContent, today: string): string[] {
   const errors: string[] = [];
   for (const key of ["scope", "basis", "controls", "response"] as const)

@@ -1,3 +1,5 @@
+import { selectedFacilityIds } from "@/lib/selected-facilities";
+import { SyncFacilityUrl } from "@/components/facilities";
 import {
   testInvestigationStatuses,
   testOutcomes,
@@ -23,9 +25,10 @@ export default async function TestingPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ q?: string; outcome?: string; investigation?: string }>;
+  searchParams: Promise<{ facility?: string; q?: string; outcome?: string; investigation?: string }>;
 }) {
   const [{ workspace: slug }, search] = await Promise.all([params, searchParams]);
+  const facilityIds = await selectedFacilityIds(slug, search.facility);
   const filters = {
     q: search.q?.trim() || undefined,
     outcome: (testOutcomes as readonly string[]).includes(search.outcome ?? "")
@@ -37,17 +40,19 @@ export default async function TestingPage({
   };
   const [page, plans, labs, points, lots] = await Promise.all([
     getTestSamples(slug, {
+      ...(facilityIds ? { facilityIds } : {}),
       ...(filters.q ? { q: filters.q } : {}),
       ...(filters.outcome ? { outcome: filters.outcome } : {}),
       ...(filters.investigation ? { investigation: filters.investigation } : {}),
     }),
-    getTestPlans(slug),
+    getTestPlans(slug, "active", facilityIds),
     getTestLaboratories(slug),
-    getSamplingPoints(slug),
+    getSamplingPoints(slug, "active", facilityIds),
     getStockLots(slug, {}),
   ]);
   return (
     <>
+      <SyncFacilityUrl facility={search.facility} />
       <PageHeader>
         <h1 className="font-medium">Testing</h1>
       </PageHeader>

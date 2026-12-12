@@ -1,9 +1,10 @@
 import Link from "next/link";
-import { hasModuleLevel, hseKinds, hseKindLabels } from "@knotworking/core";
+import { hasModuleLevel, hseKinds, hseKindLabels, parseFacilityParam } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { HseAttention } from "@/components/hse-attention";
-import { getHseRecords, getBootstrap } from "@/lib/api";
+import { getHseRecords, getBootstrap, getFacilities } from "@/lib/api";
 import { ReportNearMissButton } from "./incident-follow-up";
 export const metadata = { title: "Health, safety and environment" };
 export default async function Page({
@@ -11,20 +12,34 @@ export default async function Page({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ kind?: string; status?: string; offset?: string }>;
+  searchParams: Promise<{ kind?: string; status?: string; offset?: string; facility?: string }>;
 }) {
   const [{ workspace: slug }, q] = await Promise.all([params, searchParams]);
   const kind = hseKinds.find((k) => k === q.kind),
     status = q.status === "archived" ? "archived" : "active";
   const offset = /^\d{1,8}$/.test(q.offset ?? "") ? Number(q.offset) : 0;
+  const register = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      q.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const multiFacility = register.facilities.length > 1;
   const [page, boot] = await Promise.all([
-    getHseRecords(slug, { kind, status, offset: String(offset) }),
+    getHseRecords(slug, { kind, status, ...(facilityIds ? { facilityIds } : {}), offset: String(offset) }),
     getBootstrap(slug),
   ]);
   const href = (o: number) =>
-    `?${new URLSearchParams({ ...(kind ? { kind } : {}), status, offset: String(o) })}`;
+    `?${new URLSearchParams({
+      ...(kind ? { kind } : {}),
+      ...(q.facility ? { facility: q.facility } : {}),
+      status,
+      offset: String(o),
+    })}`;
   return (
     <>
+      <SyncFacilityUrl facility={q.facility} />
       <PageHeader>
         <h1 className="font-medium">Health, safety and environment</h1>
       </PageHeader>
@@ -40,6 +55,7 @@ export default async function Page({
           </div>
         </div>
         <form className="flex flex-wrap gap-3">
+          {q.facility && <input type="hidden" name="facility" value={q.facility} />}
           <select
             aria-label="Register type"
             name="kind"
@@ -67,9 +83,14 @@ export default async function Page({
         {page.records.map((r) => (
           <article key={r.id} className="space-y-2 rounded-lg border p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <Link className="font-medium underline" href={`/${slug}/hse/registers/${r.id}`}>
-                {r.title}
-              </Link>
+              <div className="flex flex-wrap items-center gap-2">
+                <Link className="font-medium underline" href={`/${slug}/hse/registers/${r.id}`}>
+                  {r.title}
+                </Link>
+                {multiFacility && (
+                  <FacilityChip facilityId={r.facilityId} facilities={register.facilities} showGroup />
+                )}
+              </div>
               <span className="text-sm text-muted-foreground">
                 {hseKindLabels[r.kind]} ·{" "}
                 {r.approvedVersion ? `Signed version ${r.approvedVersion}` : "Draft only"}

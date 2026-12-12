@@ -20,11 +20,13 @@ import { BadgeCheck, Plus } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
+import { FacilityChip } from "@/components/facilities";
 import { DueStateBadge } from "@/components/haccp-badges";
 import { HaccpDialog, SelectField } from "@/components/haccp-forms";
 import type { HaccpPlanRow } from "@/lib/api";
 import { browserApi, unwrap } from "@/lib/auth-client";
 import { formatLongDate } from "@/lib/format";
+import { useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { useWorkspaceToday } from "@/lib/workspace-time";
 
@@ -42,9 +44,10 @@ export function PlansManager({
 }) {
   const router = useRouter();
   const pathname = usePathname();
-  const { can } = useWorkspace();
+  const { can, facilities } = useWorkspace();
   const canWrite = can("haccp", "write");
   const canManage = can("haccp", "manage");
+  const showFacility = facilities.length > 1;
   const [creating, setCreating] = useState(false);
   const [signing, setSigning] = useState(false);
 
@@ -85,6 +88,7 @@ export function PlansManager({
               <TableRow>
                 <TableHead className="pl-4">Code</TableHead>
                 <TableHead>Name</TableHead>
+                {showFacility && <TableHead>Facility</TableHead>}
                 <TableHead>Current</TableHead>
                 <TableHead>CCPs</TableHead>
                 <TableHead>Scope</TableHead>
@@ -110,6 +114,23 @@ export function PlansManager({
                       )}
                     </span>
                   </TableCell>
+                  {showFacility && (
+                    <TableCell>
+                      {plan.facilityId ? (
+                        <FacilityChip facilityId={plan.facilityId} facilities={facilities} />
+                      ) : (
+                        <span
+                          className="inline-flex flex-wrap gap-1"
+                          title="A group plan, shared by these facilities"
+                        >
+                          <FacilityChip facilityId={null} facilities={facilities} showGroup />
+                          {plan.coveredFacilityIds.map((id) => (
+                            <FacilityChip key={id} facilityId={id} facilities={facilities} />
+                          ))}
+                        </span>
+                      )}
+                    </TableCell>
+                  )}
                   <TableCell>
                     {plan.currentVersion ? `v${plan.currentVersion.versionNumber}` : "—"}
                     {plan.upcomingVersion && (
@@ -167,6 +188,7 @@ export function PlansManager({
 }
 
 const NO_TEMPLATE = "none";
+const GROUP = "group";
 
 function NewPlanDialog({
   slug,
@@ -178,8 +200,17 @@ function NewPlanDialog({
   onClose: () => void;
 }) {
   const router = useRouter();
+  const { facilities, facilityAccess } = useWorkspace();
+  const writable = useWritableFacilities("haccp");
+  // A group plan (shared by several facilities) needs access to every facility.
+  const canGroup = facilityAccess.all;
+  const multi = facilities.length > 1;
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
+  const [facility, setFacility] = useState(canGroup ? GROUP : (writable[0]?.id ?? GROUP));
+  const [covered, setCovered] = useState<string[]>(() =>
+    facilities.filter((f) => f.status === "active").map((f) => f.id),
+  );
   const [template, setTemplate] = useState(NO_TEMPLATE);
   const [months, setMonths] = useState(String(DEFAULT_HACCP_REVIEW_INTERVAL_MONTHS));
   return (
@@ -196,6 +227,11 @@ function NewPlanDialog({
               code: code.trim(),
               name: name.trim(),
               reviewIntervalMonths: Number(months),
+              ...(!multi
+                ? {}
+                : facility === GROUP
+                  ? { facilityId: null, coveredFacilityIds: covered }
+                  : { facilityId: facility }),
               ...(template === NO_TEMPLATE
                 ? { draft: { scope: { itemIds: [], recipeIds: [] }, ccps: [] } }
                 : { templateId: template }),
@@ -230,6 +266,39 @@ function NewPlanDialog({
           />
         </Field>
       </div>
+      {multi && (
+        <SelectField
+          id="plan-facility"
+          label="Facility"
+          value={facility}
+          onChange={setFacility}
+          options={[
+            ...(canGroup ? [[GROUP, "Shared by several facilities"] as const] : []),
+            ...writable.map((f) => [f.id, `${f.code} · ${f.name}`] as const),
+          ]}
+          description="A shared plan is one document for several outlets: each records its checks and signs off its own day."
+        />
+      )}
+      {multi && facility === GROUP && (
+        <div className="flex max-h-40 flex-col gap-2 overflow-y-auto rounded-md border p-3">
+          {facilities
+            .filter((f) => f.status === "active")
+            .map((f) => (
+              <div key={f.id} className="flex items-center gap-2">
+                <Checkbox
+                  id={`cover-${f.id}`}
+                  checked={covered.includes(f.id)}
+                  onCheckedChange={(on) =>
+                    setCovered((list) => (on === true ? [...list, f.id] : list.filter((id) => id !== f.id)))
+                  }
+                />
+                <Label htmlFor={`cover-${f.id}`}>
+                  <span className="font-mono text-xs">{f.code}</span> {f.name}
+                </Label>
+              </div>
+            ))}
+        </div>
+      )}
       {templates.length > 0 && (
         <SelectField
           id="plan-template"
@@ -271,17 +340,29 @@ function BulkSignoffDialog({
   onClose: () => void;
 }) {
   const today = useWorkspaceToday();
+  const { facilities, defaultFacilityId } = useWorkspace();
+  const writable = useWritableFacilities("haccp", "manage");
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [wholeSite, setWholeSite] = useState(true);
   const [chosen, setChosen] = useState<string[]>([]);
-  const signable = plans.filter((p) => p.status === "active");
+  // A day is signed off at one facility: a shared plan's outlets each sign off their own.
+  const [facility, setFacility] = useState(
+    writable.find((f) => f.id === defaultFacilityId)?.id ?? writable[0]?.id ?? "",
+  );
+  const covers = (p: HaccpPlanRow) =>
+    p.facilityId ? p.facilityId === facility : p.coveredFacilityIds.includes(facility);
+  const signable = plans.filter((p) => p.status === "active" && (!facility || covers(p)));
   return (
     <HaccpDialog
       title="Sign off a day"
       description="Sign off the day's monitoring records for several plans, or the whole site, in one step. Either every plan is signed off or none is."
       submitLabel="Sign off"
-      disabled={!day || (!wholeSite && chosen.length === 0)}
+      disabled={
+        !day ||
+        !facility ||
+        (!wholeSite && chosen.filter((id) => signable.some((p) => p.id === id)).length === 0)
+      }
       onClose={onClose}
       onSubmit={async () => {
         const done = await unwrap(
@@ -289,7 +370,10 @@ function BulkSignoffDialog({
             param: { slug },
             json: {
               day,
-              ...(wholeSite ? { wholeSite: true } : { planIds: chosen }),
+              facilityId: facility,
+              ...(wholeSite
+                ? { wholeSite: true }
+                : { planIds: chosen.filter((id) => signable.some((p) => p.id === id)) }),
               ...(note.trim() ? { note: note.trim() } : {}),
             },
           }),
@@ -297,6 +381,16 @@ function BulkSignoffDialog({
         return `${done.signedOff} plan${done.signedOff === 1 ? "" : "s"} signed off for ${day}`;
       }}
     >
+      {facilities.length > 1 && (
+        <SelectField
+          id="bulk-facility"
+          label="Facility"
+          value={facility}
+          onChange={setFacility}
+          options={writable.map((f) => [f.id, `${f.code} · ${f.name}`] as const)}
+          description="The day is signed off for this facility, in its own time zone."
+        />
+      )}
       <Field>
         <FieldLabel htmlFor="bulk-day">Day</FieldLabel>
         <Input
@@ -312,7 +406,8 @@ function BulkSignoffDialog({
       <div className="flex items-center gap-2">
         <Checkbox id="bulk-site" checked={wholeSite} onCheckedChange={(on) => setWholeSite(on === true)} />
         <Label htmlFor="bulk-site">
-          The whole site: every active plan in force that day (plans already signed off stay as they are)
+          The whole facility: every active plan covering it in force that day (plans already signed off stay
+          as they are)
         </Label>
       </div>
       {!wholeSite && (

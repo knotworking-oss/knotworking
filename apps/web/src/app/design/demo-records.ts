@@ -166,6 +166,8 @@ const log = (
   fields: Partial<HaccpBatchRecord["logs"][number]> = {},
 ): HaccpBatchRecord["logs"][number] => ({
   id,
+  facilityId: "facility-demo",
+  facility: { id: "facility-demo", code: "MAIN", name: "Main kitchen" },
   planId: plan.id,
   planVersionId: "version-haccp",
   ccpId: ccp.id,

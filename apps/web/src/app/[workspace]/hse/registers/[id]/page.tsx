@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { hseKindLabels } from "@knotworking/core";
+import { FacilityChip } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
 import { RecordAttachments } from "@/components/record-attachments";
 import { HseAttention } from "@/components/hse-attention";
@@ -7,6 +8,7 @@ import {
   getHseRecord,
   getHseHistory,
   getHseEntries,
+  getFacilities,
   getWorkspaceToday,
   getWorkspaceTimeZone,
   getBootstrap,
@@ -24,13 +26,14 @@ export default async function Page({
   const [{ workspace: slug, id }, q] = await Promise.all([params, searchParams]);
   const offset = /^\d{1,8}$/.test(q.offset ?? "") ? Number(q.offset) : 0,
     historyOffset = /^\d{1,8}$/.test(q.historyOffset ?? "") ? Number(q.historyOffset) : 0;
-  const [record, history, entries, today, zone, boot] = await Promise.all([
+  const [record, history, entries, today, zone, boot, register] = await Promise.all([
     getHseRecord(slug, id),
     getHseHistory(slug, id, String(historyOffset)),
     getHseEntries(slug, id, String(offset)),
     getWorkspaceToday(slug),
     getWorkspaceTimeZone(slug),
     getBootstrap(slug),
+    getFacilities(slug),
   ]);
   return (
     <>
@@ -43,7 +46,12 @@ export default async function Page({
       </div>
       <article className="print-sheet print-scroll mx-auto w-full max-w-5xl flex-1 space-y-6 overflow-y-auto p-6">
         <div>
-          <h1 className="text-xl font-medium">{record.title}</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-xl font-medium">{record.title}</h1>
+            {register.facilities.length > 1 && (
+              <FacilityChip facilityId={record.facilityId} facilities={register.facilities} showGroup />
+            )}
+          </div>
           <p className="text-sm text-muted-foreground">
             {hseKindLabels[record.kind]} · {record.status} · revision {record.revision}
           </p>
@@ -110,7 +118,7 @@ export default async function Page({
             Uploaded evidence is retained. Use the Restricted incidents register for health information; do
             not attach personal injury files here.
           </p>
-          <RecordAttachments entityType="hse_record" entityId={id} />
+          <RecordAttachments entityType="hse_record" entityId={id} facilityId={record.facilityId} />
         </section>
         <section className="space-y-3">
           <h2 className="font-medium">Retained assessment versions</h2>

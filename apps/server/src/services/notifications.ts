@@ -232,10 +232,14 @@ export async function notifyReadingOutOfLimit(
   workspaceId: string,
   actorId: string,
   module: "haccp" | "site",
-  reading: { id: string; title: string },
+  reading: { id: string; title: string; facilityId?: string | null },
 ): Promise<NotificationRow[]> {
-  const managers = audience(await memberAccess(tx, workspaceId), module, "manage").filter(
-    (id) => id !== actorId,
+  // Managers who can see the reading's facility (all-facilities ones included), not other sites'.
+  const managers = await withFacility(
+    tx,
+    workspaceId,
+    audience(await memberAccess(tx, workspaceId), module, "manage").filter((id) => id !== actorId),
+    reading.facilityId,
   );
   return insertNotifications(
     tx,
@@ -245,6 +249,7 @@ export async function notifyReadingOutOfLimit(
       userId,
       type: "reading_out_of_limit",
       module,
+      facilityId: reading.facilityId ?? null,
       data: { title: reading.title, subjectId: reading.id },
       dedupeKey: `reading:${reading.id}`,
     })),
@@ -262,10 +267,13 @@ export async function notifyReadingsAwaitingReview(
   tx: Transaction,
   workspaceId: string,
   actorId: string,
-  reading: { id: string; ccpCode: string },
+  reading: { id: string; ccpCode: string; facilityId?: string | null },
 ): Promise<NotificationRow[]> {
-  const managers = audience(await memberAccess(tx, workspaceId), "haccp", "manage").filter(
-    (id) => id !== actorId,
+  const managers = await withFacility(
+    tx,
+    workspaceId,
+    audience(await memberAccess(tx, workspaceId), "haccp", "manage").filter((id) => id !== actorId),
+    reading.facilityId,
   );
   if (managers.length === 0) return [];
   const waiting = await tx
@@ -290,6 +298,7 @@ export async function notifyReadingsAwaitingReview(
         userId,
         type: "readings_awaiting_review" as const,
         module: "haccp" as const,
+        facilityId: reading.facilityId ?? null,
         data: { title: `${reading.ccpCode} and other readings from an API token`, subjectId: reading.id },
         dedupeKey: `review:${reading.id}`,
       })),
@@ -305,10 +314,13 @@ export async function notifyDeviationRecorded(
   tx: Transaction,
   workspaceId: string,
   actorId: string,
-  action: { id: string; title: string },
+  action: { id: string; title: string; facilityId?: string | null },
 ): Promise<NotificationRow[]> {
-  const managers = audience(await memberAccess(tx, workspaceId), "haccp", "manage").filter(
-    (id) => id !== actorId,
+  const managers = await withFacility(
+    tx,
+    workspaceId,
+    audience(await memberAccess(tx, workspaceId), "haccp", "manage").filter((id) => id !== actorId),
+    action.facilityId,
   );
   return insertNotifications(
     tx,
@@ -318,6 +330,7 @@ export async function notifyDeviationRecorded(
       userId,
       type: "deviation_recorded" as const,
       module: "haccp" as const,
+      facilityId: action.facilityId ?? null,
       data: { title: action.title, subjectId: action.id },
       dedupeKey: `deviation:${action.id}`,
     })),

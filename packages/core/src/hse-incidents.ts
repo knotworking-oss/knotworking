@@ -111,6 +111,8 @@ export const hseReportSchema = z.object({
   ...command,
   kind: z.enum(hseReportableKinds),
   occurredOn: day,
+  /** Optional facility where it happened; null or omitted means off-site / group. */
+  facilityId: z.uuid().nullable().optional(),
   place: text(500),
   summary: text(3000),
   immediateActions: z.string().trim().max(4000).default(""),

@@ -1,4 +1,5 @@
 "use client";
+import { useRecordFacility } from "@/components/record-facility";
 
 import { formatUkDate } from "@knotworking/core";
 import { Badge } from "@knotworking/ui/components/badge";
@@ -114,6 +115,7 @@ export function AssessmentsBoard({
 }
 
 function NewAssessmentDialog({ slug, onClose }: { slug: string; onClose: () => void }) {
+  const { facilityId, picker } = useRecordFacility("defence");
   const router = useRouter();
   const [pending, setPending] = useState(false);
   const [title, setTitle] = useState("");
@@ -125,7 +127,7 @@ function NewAssessmentDialog({ slug, onClose }: { slug: string; onClose: () => v
       const created = await unwrap(
         browserApi().v1.workspaces[":slug"].defence.assessments.$post({
           param: { slug },
-          json: { title: title.trim(), scope: scope.trim() || null },
+          json: { facilityId, title: title.trim(), scope: scope.trim() || null },
         }),
       );
       toast.success("Assessment started");
@@ -146,6 +148,7 @@ function NewAssessmentDialog({ slug, onClose }: { slug: string; onClose: () => v
             </DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
+            {picker}
             <Field>
               <FieldLabel htmlFor="def-title">Title</FieldLabel>
               <Input

@@ -30,6 +30,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type ReactNode } from "react";
 import { toast } from "sonner";
+import { FacilityChip } from "@/components/facilities";
 import { DueStateBadge, HazardBadge, PlanVersionStateBadge } from "@/components/haccp-badges";
 import { HaccpDialog } from "@/components/haccp-forms";
 import { HazardAnalysis } from "@/components/hazard-analysis";
@@ -351,8 +352,15 @@ export function PlanDetail({
         </CardContent>
       </Card>
 
+      {current && <FacilitySignoffsCard slug={slug} plan={plan} canSign={canManage && !archived} />}
       {current && (
-        <SignoffCard slug={slug} planId={plan.id} signoffs={signoffs} canSign={canManage && !archived} />
+        <SignoffCard
+          slug={slug}
+          planId={plan.id}
+          covered={plan.facilities.map((f) => f.id)}
+          signoffs={signoffs}
+          canSign={canManage && !archived}
+        />
       )}
 
       {approving && draft && (
@@ -685,16 +693,25 @@ function ApproveDialog({
 function SignoffCard({
   slug,
   planId,
+  covered,
   signoffs,
   canSign,
 }: {
   slug: string;
   planId: string;
+  /** The covered facilities the viewer can see: each signs off its own day. */
+  covered: string[];
   signoffs: HaccpSignoff[];
   canSign: boolean;
 }) {
   const router = useRouter();
   const today = useWorkspaceToday();
+  const { facilities, canInFacility, defaultFacilityId } = useWorkspace();
+  const signable = covered.filter((id) => canInFacility("haccp", "manage", id));
+  const [facilityId, setFacilityId] = useState(
+    signable.find((id) => id === defaultFacilityId) ?? signable[0] ?? "",
+  );
+  const showFacility = facilities.length > 1;
   const [day, setDay] = useState(today);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
@@ -704,7 +721,12 @@ function SignoffCard({
       await unwrap(
         browserApi().v1.workspaces[":slug"].haccp.signoffs.$post({
           param: { slug },
-          json: { planId, day, ...(note.trim() ? { note: note.trim() } : {}) },
+          json: {
+            planId,
+            day,
+            ...(facilityId ? { facilityId } : {}),
+            ...(note.trim() ? { note: note.trim() } : {}),
+          },
         }),
       );
       toast.success(`${day} signed off`);
@@ -722,8 +744,28 @@ function SignoffCard({
         <CardTitle>Daily sign-off</CardTitle>
       </CardHeader>
       <CardContent className="flex flex-col gap-4 px-0 pb-4">
-        {canSign && (
+        {canSign && signable.length > 0 && (
           <div className="flex flex-wrap items-end gap-3 px-4">
+            {showFacility && signable.length > 1 && (
+              <Field className="w-56">
+                <FieldLabel htmlFor="signoff-facility">Facility</FieldLabel>
+                <select
+                  id="signoff-facility"
+                  className="h-9 rounded-md border bg-background px-2 text-sm"
+                  value={facilityId}
+                  onChange={(e) => setFacilityId(e.target.value)}
+                >
+                  {signable.map((id) => {
+                    const f = facilities.find((x) => x.id === id);
+                    return (
+                      <option key={id} value={id}>
+                        {f ? `${f.code} · ${f.name}` : id}
+                      </option>
+                    );
+                  })}
+                </select>
+              </Field>
+            )}
             <Field className="w-44">
               <FieldLabel htmlFor="signoff-day">Day</FieldLabel>
               <Input
@@ -755,6 +797,7 @@ function SignoffCard({
             <TableHeader>
               <TableRow>
                 <TableHead className="pl-4">Day</TableHead>
+                {showFacility && <TableHead>Facility</TableHead>}
                 <TableHead>Checks</TableHead>
                 <TableHead>Deviations</TableHead>
                 <TableHead>Signed by</TableHead>
@@ -765,6 +808,11 @@ function SignoffCard({
               {signoffs.slice(0, 14).map((s) => (
                 <TableRow key={s.id}>
                   <TableCell className="pl-4">{formatLongDate(s.day)}</TableCell>
+                  {showFacility && (
+                    <TableCell>
+                      <FacilityChip facilityId={s.facilityId} facilities={facilities} />
+                    </TableCell>
+                  )}
                   <TableCell>
                     {s.checkCount}
                     {s.addedAfter > 0 && (
@@ -779,6 +827,98 @@ function SignoffCard({
             </TableBody>
           </Table>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const facilitySignoffKinds = [
+  ["validation", "Validated"],
+  ["verification", "Verified"],
+  ["review", "Reviewed"],
+] as const;
+
+/**
+ * A plan's validation, verification and review at each facility it covers: a plan shared by two
+ * outlets is validated and verified at each. The latest of each kind is shown; signing one is a
+ * person with manage access there.
+ */
+function FacilitySignoffsCard({ slug, plan, canSign }: { slug: string; plan: HaccpPlan; canSign: boolean }) {
+  const router = useRouter();
+  const { facilities, canInFacility } = useWorkspace();
+  const [busy, setBusy] = useState<string | null>(null);
+  if (facilities.length <= 1 || plan.facilities.length === 0) return null;
+  async function sign(facilityId: string, kind: (typeof facilitySignoffKinds)[number][0]) {
+    setBusy(`${facilityId}:${kind}`);
+    try {
+      await unwrap(
+        planApi(slug, plan.id).route["facility-signoffs"].$post({
+          param: { slug, id: plan.id },
+          json: { facilityId, kind },
+        }),
+      );
+      toast.success("Signed off");
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <Card className="py-0">
+      <CardHeader className="pt-4">
+        <CardTitle>{plan.facilityId ? "Facility" : "Shared by"}</CardTitle>
+        <CardDescription>
+          Validation, verification and review are signed off at each facility the plan covers.
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="overflow-x-auto px-0 pb-2">
+        <Table>
+          <TableHeader>
+            <TableRow>
+              <TableHead className="pl-4">Facility</TableHead>
+              {facilitySignoffKinds.map(([kind, label]) => (
+                <TableHead key={kind} className={kind === "review" ? "pr-4" : undefined}>
+                  {label}
+                </TableHead>
+              ))}
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {plan.facilities.map((f) => (
+              <TableRow key={f.id}>
+                <TableCell className="pl-4">
+                  <FacilityChip facilityId={f.id} facilities={facilities} /> {f.name}
+                </TableCell>
+                {facilitySignoffKinds.map(([kind]) => {
+                  const last = f[kind];
+                  return (
+                    <TableCell key={kind} className={kind === "review" ? "pr-4" : undefined}>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-sm">
+                          {last
+                            ? `${formatLongDate(String(last.signedAt).slice(0, 10))} · ${last.signedByName ?? "—"}`
+                            : "—"}
+                        </span>
+                        {canSign && canInFacility("haccp", "manage", f.id) && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={busy !== null}
+                            onClick={() => void sign(f.id, kind)}
+                          >
+                            <BadgeCheck data-icon="inline-start" /> Sign
+                          </Button>
+                        )}
+                      </div>
+                    </TableCell>
+                  );
+                })}
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
       </CardContent>
     </Card>
   );

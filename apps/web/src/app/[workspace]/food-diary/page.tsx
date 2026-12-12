@@ -1,6 +1,8 @@
 import { kitchenDateSchema, type KitchenSnapshot } from "@knotworking/core";
 import Link from "next/link";
-import { getKitchenChecks, getKitchenDay, getKitchenReview } from "@/lib/api";
+import { SyncFacilityUrl } from "@/components/facilities";
+import { getBootstrap, getKitchenChecks, getKitchenDay, getKitchenReview } from "@/lib/api";
+import { selectedFacilityIds } from "@/lib/selected-facilities";
 import { DiaryForms } from "./diary-forms";
 
 function Evidence({ snapshot }: { snapshot: KitchenSnapshot }) {
@@ -60,20 +62,53 @@ export default async function KitchenDiaryPage({
   searchParams,
 }: {
   params: Promise<{ workspace: string }>;
-  searchParams: Promise<{ day?: string; review?: string; checks?: string }>;
+  searchParams: Promise<{
+    day?: string;
+    review?: string;
+    checks?: string;
+    outlet?: string;
+    facility?: string;
+  }>;
 }) {
   const [{ workspace: slug }, query] = await Promise.all([params, searchParams]);
-  const data = await getKitchenDay(slug, kitchenDateSchema.safeParse(query.day).data);
+  // One diary per outlet per day: the outlet picked here, else the switcher's when it shows one,
+  // else the caller's own (the server decides).
+  const [selected, { facilities }] = await Promise.all([
+    selectedFacilityIds(slug, query.facility),
+    getBootstrap(slug),
+  ]);
+  const outlets = facilities.filter((f) => f.status === "active");
+  const picked =
+    outlets.find((f) => f.id === query.outlet)?.id ??
+    (selected && !selected.includes(",") ? selected : undefined);
+  const data = await getKitchenDay(slug, kitchenDateSchema.safeParse(query.day).data, picked);
   const offset = /^\d{1,6}$/.test(query.checks ?? "") ? Number(query.checks) : 0;
   const [checks, review] = await Promise.all([
-    getKitchenChecks(slug, data.day, offset),
+    getKitchenChecks(slug, data.day, offset, data.facilityId),
     query.review ? getKitchenReview(slug, data.day, query.review) : null,
   ]);
-  const page = `/${slug}/food-diary?day=${data.day}`;
+  const outlet = outlets.find((f) => f.id === data.facilityId);
+  const page = `/${slug}/food-diary?day=${data.day}&outlet=${data.facilityId}${query.facility ? `&facility=${encodeURIComponent(query.facility)}` : ""}`;
   return (
     <main className="workspace-content space-y-6 py-8">
-      <h1 className="text-xl font-semibold">Kitchen diary</h1>
+      <SyncFacilityUrl facility={query.facility} />
+      <h1 className="text-xl font-semibold">
+        Kitchen diary{outlet && outlets.length > 1 ? ` · ${outlet.name}` : ""}
+      </h1>
       <form className="flex flex-wrap items-center gap-3">
+        {query.facility && <input type="hidden" name="facility" value={query.facility} />}
+        {outlets.length > 1 && (
+          <label className="space-x-2">
+            Outlet{" "}
+            <select className="rounded border bg-background p-1" name="outlet" defaultValue={data.facilityId}>
+              {outlets.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.code} · {f.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         <label className="space-x-2">
           Kitchen day <input type="date" name="day" defaultValue={data.day} required />
         </label>
@@ -84,7 +119,7 @@ export default async function KitchenDiaryPage({
       <p>{data.reviewed ? "Current evidence reviewed" : "Current evidence awaiting review"}</p>
       <Evidence snapshot={data.snapshot} />
       <DiaryForms
-        key={`${data.day}:${data.evidence}:${offset}`}
+        key={`${data.facilityId}:${data.day}:${data.evidence}:${offset}`}
         slug={slug}
         data={data}
         checks={checks.checks}

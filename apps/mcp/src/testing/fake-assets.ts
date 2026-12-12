@@ -12,6 +12,8 @@ export function mountFakeAssets(app: Hono, ws: string) {
   const err = (code: string, message: string) => ({ error: { code, message } });
   const now = "2026-11-11T09:00:00.000Z";
   const blank = {
+    facilityId: null as string | null,
+    facilityDefaulted: false,
     parentAreaId: null as string | null,
     location: null as string | null,
     manufacturer: null as string | null,
@@ -52,8 +54,10 @@ export function mountFakeAssets(app: Hono, ws: string) {
   app.get(`${ws}/assets`, (c) => {
     const q = c.req.query();
     const text = q.q?.toLowerCase();
+    const facIds = q.facilityIds ? new Set(q.facilityIds.split(",").filter(Boolean)) : null;
     const rows = assets.filter(
       (a) =>
+        (!facIds || a.facilityId === null || facIds.has(a.facilityId)) &&
         (!q.kind || a.kind === q.kind) &&
         (!q.areaId || a.parentAreaId === q.areaId) &&
         ((q.status ?? "active") === "all" || a.status === (q.status ?? "active")) &&
@@ -78,7 +82,13 @@ export function mountFakeAssets(app: Hono, ws: string) {
     if (response) return response;
     if (codeTaken(data!.code))
       return c.json(err("code_taken", `Another asset uses the code "${data!.code}"`), 409);
-    const row = { ...blank, ...data!, id: data!.id ?? newId() };
+    const parent = data!.parentAreaId ? assets.find((a) => a.id === data!.parentAreaId) : null;
+    const row = {
+      ...blank,
+      ...data!,
+      facilityId: data!.facilityId ?? parent?.facilityId ?? null,
+      id: data!.id ?? newId(),
+    };
     assets.push(row);
     return c.json(view(row), 201);
   });

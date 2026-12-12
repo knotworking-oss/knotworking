@@ -6,13 +6,16 @@ import { newId, hseEntrySchema } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import { Input } from "@knotworking/ui/components/input";
 import { Textarea } from "@knotworking/ui/components/textarea";
+import { useCanActAt } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { browserApi, unwrap, errorMessage } from "@/lib/auth-client";
 import type { HseRecord, HseEntryRow } from "@/lib/api";
 import { RecordAttachments } from "@/components/record-attachments";
 export function RegisterActions({ slug, record: r }: { slug: string; record: HseRecord }) {
-  const { can } = useWorkspace(),
+  const { can, canInFacility } = useWorkspace(),
     router = useRouter();
+  const canWrite = r.facilityId ? canInFacility("hse", "write", r.facilityId) : can("hse", "write");
+  const canManage = r.facilityId ? canInFacility("hse", "manage", r.facilityId) : can("hse", "manage");
   const [reason, setReason] = useState(""),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
@@ -39,7 +42,7 @@ export function RegisterActions({ slug, record: r }: { slug: string; record: Hse
   return (
     <div className="space-y-3 print:hidden">
       <div className="flex gap-3">
-        {r.draft && r.status === "active" && can("hse", "write") && (
+        {r.draft && r.status === "active" && canWrite && (
           <Button asChild variant="outline">
             <Link href={`/${slug}/hse/registers/${r.id}/edit`}>Edit draft</Link>
           </Button>
@@ -48,14 +51,14 @@ export function RegisterActions({ slug, record: r }: { slug: string; record: Hse
           Print evidence
         </Button>
       </div>
-      {r.status === "active" && can("hse", "write") && (
+      {r.status === "active" && canWrite && (
         <div className="space-y-2 rounded-lg border p-4">
           <label className="block space-y-1 text-sm">
             Decision / review reason
             <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000} />
           </label>
           <div className="flex flex-wrap gap-2">
-            {r.draft && can("hse", "manage") && (
+            {r.draft && canManage && (
               <Button disabled={busy || !reason.trim()} onClick={() => void act("approve")}>
                 Approve saved assessment
               </Button>
@@ -65,7 +68,7 @@ export function RegisterActions({ slug, record: r }: { slug: string; record: Hse
                 Start a review
               </Button>
             )}
-            {can("hse", "manage") && (
+            {canManage && (
               <Button variant="outline" disabled={busy || !reason.trim()} onClick={() => void act("archive")}>
                 Archive register
               </Button>
@@ -93,7 +96,9 @@ export function HseEntryForm({
   entries: HseEntryRow[];
 }) {
   const { can } = useWorkspace(),
+    canActAt = useCanActAt(),
     router = useRouter();
+  const canWrite = r.facilityId ? canActAt("hse", "write", r.facilityId) : can("hse", "write");
   const [busy, setBusy] = useState(false),
     [error, setError] = useState("");
   const [commandId, setCommandId] = useState(newId);
@@ -137,7 +142,7 @@ export function HseEntryForm({
       setBusy(false);
     }
   }
-  if (!can("hse", "write") || !r.approved || r.status !== "active") return null;
+  if (!canWrite || !r.approved || r.status !== "active") return null;
   return (
     <form
       onSubmit={submit}
@@ -238,8 +243,9 @@ export function HseEntryEvidence({
   record: HseRecord;
   entry: HseEntryRow;
 }) {
-  const { can } = useWorkspace(),
+  const { can, canInFacility } = useWorkspace(),
     router = useRouter();
+  const canManage = r.facilityId ? canInFacility("hse", "manage", r.facilityId) : can("hse", "manage");
   const [open, setOpen] = useState(false),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -271,8 +277,8 @@ export function HseEntryEvidence({
       <Button variant="outline" size="sm" onClick={() => setOpen((v) => !v)}>
         Evidence files
       </Button>
-      {open && <RecordAttachments entityType="hse_entry" entityId={entry.id} />}{" "}
-      {!entry.voidedAt && can("hse", "manage") && (
+      {open && <RecordAttachments entityType="hse_entry" entityId={entry.id} facilityId={r.facilityId} />}{" "}
+      {!entry.voidedAt && canManage && (
         <form onSubmit={correct} onChange={() => setCommandId(newId())} className="flex flex-wrap gap-2">
           <Input
             aria-label="Verification correction reason"

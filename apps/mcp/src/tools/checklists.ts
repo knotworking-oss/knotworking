@@ -6,10 +6,16 @@ import {
 } from "@knotworking/core";
 import { z } from "zod";
 import { ToolError, type Api } from "../api";
+import { facilityParam, resolveFacility } from "./facilities";
 import { CREATE, dateParam, limitParam, offsetParam, READ, type ToolContext } from "./shared";
 
 export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolContext) {
   const ws = (api: Api) => api.client.v1.workspaces[":slug"].checklists;
+  /** `facilityIds` for a list narrowed to one facility (by code or id). */
+  const placeQuery = async (api: Api, slug: string, facility: string | undefined) => {
+    const place = facility ? await resolveFacility(api, slug, facility, "filter") : null;
+    return place ? { facilityIds: place.id } : {};
+  };
 
   define(
     "list_checklist_templates",
@@ -18,13 +24,22 @@ export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolC
       resource: { name: "checklist_templates", op: "list" },
       title: "List checklist templates",
       description:
-        "General checklist templates, their items, frequency and latest passing check. Active by default.",
+        "General checklist templates at the facilities you can see (group templates, with no facility, apply at every one), their items, frequency and, per facility, the latest passing check and due state. Active by default.",
       annotations: READ,
-      input: { workspace: workspaceParam, status: z.enum(["active", "archived", "all"]).optional() },
+      input: {
+        workspace: workspaceParam,
+        status: z.enum(["active", "archived", "all"]).optional(),
+        facility: facilityParam,
+      },
     },
-    async ({ workspace, status }, api) => {
+    async ({ workspace, status, facility }, api) => {
       const slug = await slugOf(api, workspace);
-      return api.call(ws(api).templates.$get({ param: { slug }, query: { status } }));
+      return api.call(
+        ws(api).templates.$get({
+          param: { slug },
+          query: { status, ...(await placeQuery(api, slug, facility)) },
+        }),
+      );
     },
   );
 
@@ -50,7 +65,7 @@ export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolC
       module: "checklists",
       title: "Create or edit a checklist template",
       description:
-        "Fields: name, line (optional free-text location), frequency {every, unit} or null, and items [{id?, prompt, guidance?}]. Pass id to edit. Sending items replaces the item list. Keep the IDs of existing items. An edit may set status to active or archived.",
+        "Fields: name, line (optional free-text location), facilityId (a facility id from list_facilities, or null for a group checklist done at every facility; group ones need access to every facility), frequency {every, unit} or null, and items [{id?, prompt, guidance?}]. Pass id to edit. Sending items replaces the item list. Keep the IDs of existing items. An edit may set status to active or archived.",
       annotations: CREATE,
       input: {
         workspace: workspaceParam,
@@ -78,13 +93,20 @@ export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolC
     {
       module: "checklists",
       title: "See scheduled checks due",
-      description: "Due and overdue recurring checklists. Use include all to see every scheduled checklist.",
+      description:
+        "Due and overdue recurring checklists, per facility (a group checklist is due at each facility, each in its own time zone). Use include all to see every scheduled checklist.",
       annotations: READ,
-      input: { workspace: workspaceParam, include: z.enum(["due", "all"]).optional() },
+      input: {
+        workspace: workspaceParam,
+        include: z.enum(["due", "all"]).optional(),
+        facility: facilityParam,
+      },
     },
-    async ({ workspace, include }, api) => {
+    async ({ workspace, include, facility }, api) => {
       const slug = await slugOf(api, workspace);
-      return api.call(ws(api).due.$get({ param: { slug }, query: { include } }));
+      return api.call(
+        ws(api).due.$get({ param: { slug }, query: { include, ...(await placeQuery(api, slug, facility)) } }),
+      );
     },
   );
 
@@ -105,9 +127,10 @@ export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolC
         to: dateParam.optional(),
         limit: limitParam(50, 200),
         offset: offsetParam,
+        facility: facilityParam,
       },
     },
-    async ({ workspace, template_id, outcome, from, to, limit, offset }, api) => {
+    async ({ workspace, template_id, outcome, from, to, limit, offset, facility }, api) => {
       const slug = await slugOf(api, workspace);
       const page = await api.call(
         ws(api).checks.$get({
@@ -120,6 +143,7 @@ export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolC
             includeCorrected: "false",
             limit: limit?.toString(),
             offset: offset?.toString(),
+            ...(await placeQuery(api, slug, facility)),
           },
         }),
       );
@@ -157,14 +181,20 @@ export function registerChecklistTools({ define, slugOf, workspaceParam }: ToolC
         status: z.enum([...checklistActionStatuses, "all"]).optional(),
         limit: limitParam(50, 200),
         offset: offsetParam,
+        facility: facilityParam,
       },
     },
-    async ({ workspace, status, limit, offset }, api) => {
+    async ({ workspace, status, limit, offset, facility }, api) => {
       const slug = await slugOf(api, workspace);
       const page = await api.call(
         ws(api).actions.$get({
           param: { slug },
-          query: { status, limit: limit?.toString(), offset: offset?.toString() },
+          query: {
+            status,
+            limit: limit?.toString(),
+            offset: offset?.toString(),
+            ...(await placeQuery(api, slug, facility)),
+          },
         }),
       );
       return { ...page, hasMore: page.offset + page.actions.length < page.total };

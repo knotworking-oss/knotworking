@@ -55,4 +55,32 @@ describe("asset register tools", () => {
     });
     expect(missingArea.data.error.code).toBe("not_found");
   });
+
+  it("resolves facility codes when creating areas and filtering assets", async () => {
+    const { call, fake } = await session({ modules: ["assets"] });
+    const leeds = fake.facilities.add("LEEDS", "Leeds bakery");
+    const york = fake.facilities.add("YORK", "York kitchen");
+    const areaLeeds = await call("save_asset", {
+      workspace: "acme",
+      facility: "LEEDS",
+      asset: { kind: "area", code: "LDS-OVN", name: "Leeds Oven Room" },
+    });
+    expect(areaLeeds.isError).toBe(false);
+    expect(areaLeeds.data.facilityId).toBe(leeds.id);
+    const areaYork = await call("save_asset", {
+      workspace: "acme",
+      facility: "YORK",
+      asset: { kind: "area", code: "YRK-PR", name: "York Prep" },
+    });
+    expect(areaYork.data.facilityId).toBe(york.id);
+    const leedsOnly = await call("list_assets", { workspace: "acme", kind: "area", facility: "LEEDS" });
+    expect(leedsOnly.data.assets.map((a: { name: string }) => a.name)).toContain("Leeds Oven Room");
+    expect(leedsOnly.data.assets.map((a: { name: string }) => a.name)).not.toContain("York Prep");
+    const ambiguousArea = await call("save_asset", {
+      workspace: "acme",
+      asset: { kind: "area", name: "Ambiguous Room" },
+    });
+    expect(ambiguousArea.isError).toBe(true);
+    expect(ambiguousArea.data.error.code).toBe("invalid_input");
+  });
 });

@@ -100,4 +100,37 @@ describe("HSE assistant boundary", () => {
       ).isError,
     ).toBe(true);
   });
+
+  it("scopes HSE register drafts, register lists and near-miss reports by facility", async () => {
+    const { call, fake } = await session({ defaultWorkspace: "acme" });
+    const leeds = fake.facilities.add("LEEDS", "Leeds");
+    const york = fake.facilities.add("YORK", "York");
+    const content = hseContentSchema.parse({ scope: "Site" });
+    const groupReg = await call("draft_hse_register", {
+      request: { commandId: newId(), title: "Group RA", kind: "risk_assessment", content },
+    });
+    const leedsReg = await call("draft_hse_register", {
+      facility: "LEEDS",
+      request: { commandId: newId(), title: "Leeds RA", kind: "risk_assessment", content },
+    });
+    const yorkReg = await call("draft_hse_register", {
+      facility: "YORK",
+      request: { commandId: newId(), title: "York RA", kind: "risk_assessment", content },
+    });
+    expect(groupReg.data.facilityId).toBeNull();
+    expect(leedsReg.data.facilityId).toBe(leeds.id);
+    expect(yorkReg.data.facilityId).toBe(york.id);
+    const leedsList = await call("list_hse_registers", { facility: "LEEDS" });
+    expect(leedsList.data.records.map((r: { title: string }) => r.title)).toEqual(["Group RA", "Leeds RA"]);
+
+    const reported = await call("report_hse_near_miss", {
+      facility: "LEEDS",
+      kind: "near_miss",
+      occurred_on: "2026-11-10",
+      place: "Loading bay",
+      summary: "Loose curb near dock",
+    });
+    expect(reported.isError).toBe(false);
+    expect(fake.hseModule.reports.at(-1)).toMatchObject({ facilityId: leeds.id });
+  });
 });

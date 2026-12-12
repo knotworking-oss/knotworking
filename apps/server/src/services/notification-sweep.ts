@@ -22,6 +22,7 @@ import {
   type ProductLabelListQuery,
 } from "@knotworking/core";
 import {
+  facilities,
   haccpCorrectiveActions,
   notifications,
   recordChanges,
@@ -37,8 +38,9 @@ import {
   type Database,
   type Executor,
 } from "@knotworking/db";
-import { and, asc, eq, gte, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
+import { and, asc, count, eq, gte, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import { missedClockOuts } from "./attendance";
+import { facilityZoneMap } from "./facility-time";
 import { getDue as getHaccpDue, plansWithHazardReviewDue } from "./haccp";
 import { listProductLabels } from "./labels";
 import { recipesWithAllergenDrift } from "./recipes";
@@ -47,6 +49,7 @@ import {
   deliverNotifications,
   insertNotifications,
   memberAccess,
+  withFacility,
   type NotificationDraft,
   type NotificationRow,
 } from "./notifications";
@@ -338,6 +341,35 @@ function push(ctx: Ctx, userIds: Iterable<string>, draft: Omit<NotificationDraft
 }
 
 /**
+ * Food safety and site operations (docs/plans/multi-site.md, phase 3): of a module audience, those
+ * who can see the subject's facility (all of them for a group subject), cached per facility for one
+ * sweep. An overdue check at Leeds notifies Leeds's managers and all-facility managers, not York's.
+ */
+function recipientsAtFacility(ctx: Ctx) {
+  const cache = new Map<string, Promise<Set<string>>>();
+  return async (userIds: readonly string[], facilityId: string | null | undefined) => {
+    if (!facilityId) return [...userIds];
+    const key = `${facilityId}\n${[...userIds].sort().join(",")}`;
+    let found = cache.get(key);
+    if (!found) {
+      found = withFacility(ctx.db, ctx.workspaceId, userIds, facilityId).then((ids) => new Set(ids));
+      cache.set(key, found);
+    }
+    const allowed = await found;
+    return userIds.filter((id) => allowed.has(id));
+  };
+}
+
+/** Whether the workspace has more than one facility (dedupe keys then name the facility). */
+async function multiFacility(ctx: Ctx) {
+  const [row] = await ctx.db
+    .select({ n: count() })
+    .from(facilities)
+    .where(eq(facilities.workspaceId, ctx.workspaceId));
+  return (row?.n ?? 0) > 1;
+}
+
+/**
  * Training expiring within `TRAINING_NOTIFY_DAYS`, expired, or required and due within that window
  * (or overdue). To the person's own login, if they have one and can read training, and to everyone
  * with `manage` on training.
@@ -379,35 +411,51 @@ async function sweepTraining(ctx: Ctx) {
   }
 }
 
-/** Cleaning and calibration falling due or overdue, and corrective actions left open: to HACCP managers. */
+/**
+ * Cleaning and calibration falling due or overdue, and corrective actions left open: to HACCP
+ * managers who can see the facility (docs/plans/multi-site.md, phase 3). Each facility's checks
+ * are due on its own day.
+ */
 async function sweepHaccp(ctx: Ctx, production: boolean) {
   const managers = audience(ctx.access, "haccp", "manage");
   if (managers.length === 0) return;
+  const atFacility = recipientsAtFacility(ctx);
   // Per-batch CCPs only while Production (a soft dependency of HACCP) is on.
   const due = await getHaccpDue(ctx.db, ctx.workspaceId, { include: "due" }, ctx.now, {
     batches: production,
   });
   for (const check of due.checks) {
     if (check.kind === "ccp" || !DUE_STATES.includes(check.state) || tooOld(ctx, check)) continue;
-    push(ctx, managers, {
+    push(ctx, await atFacility(managers, check.facilityId), {
       type: check.kind === "cleaning" ? "cleaning_due" : "calibration_due",
       module: "haccp",
+      facilityId: check.facilityId ?? null,
       data: {
         title: check.label,
         subjectId: check.asset.id,
         dueOn: check.dueOn,
         dueState: dueStateOf(check.state),
       },
+      // An asset is at one facility, so its key already names where.
       dedupeKey: `${check.key}:${occurrence(check)}`,
     });
   }
   await sweepCcpDigest(ctx, managers, due.checks);
-  // A plan's hazard analysis has its own review date, apart from the plan's.
+  // A plan's hazard analysis has its own review date, apart from the plan's. A facility plan's
+  // managers are those who can see its facility; a group plan's, those who see any covered one.
   for (const plan of await plansWithHazardReviewDue(ctx.db, ctx.workspaceId, ctx.today)) {
     if (!plan.dueOn || plan.dueOn < ctx.cutoff) continue;
-    push(ctx, managers, {
+    const recipients = plan.facilityId
+      ? await atFacility(managers, plan.facilityId)
+      : [
+          ...new Set(
+            (await Promise.all(plan.coveredFacilityIds.map((id) => atFacility(managers, id)))).flat(),
+          ),
+        ];
+    push(ctx, recipients, {
       type: "hazard_review_due",
       module: "haccp",
+      facilityId: plan.facilityId ?? null,
       data: {
         title: `${plan.code} ${plan.name}`,
         subjectId: plan.id,
@@ -418,7 +466,11 @@ async function sweepHaccp(ctx: Ctx, production: boolean) {
     });
   }
   const stale = await ctx.db
-    .select({ id: haccpCorrectiveActions.id, title: haccpCorrectiveActions.title })
+    .select({
+      id: haccpCorrectiveActions.id,
+      title: haccpCorrectiveActions.title,
+      facilityId: haccpCorrectiveActions.facilityId,
+    })
     .from(haccpCorrectiveActions)
     .where(
       and(
@@ -430,9 +482,10 @@ async function sweepHaccp(ctx: Ctx, production: boolean) {
       ),
     );
   for (const action of stale) {
-    push(ctx, managers, {
+    push(ctx, await atFacility(managers, action.facilityId), {
       type: "corrective_action_open",
       module: "haccp",
+      facilityId: action.facilityId,
       data: { title: action.title, subjectId: action.id },
       dedupeKey: `corrective_action:haccp:${action.id}`,
     });
@@ -440,17 +493,24 @@ async function sweepHaccp(ctx: Ctx, production: boolean) {
 }
 
 /**
- * CCP checks come round too often to notify one by one: one digest a day to HACCP managers of the
- * scheduled checks that are overdue by more than one interval (`overdueByMoreThanInterval`). A
- * check just missed is on the check sheet; the digest is for ones that have been left. Per-batch
- * checks are left out (they show on the batch). Keyed on the day, so the sweep creates it once.
+ * CCP checks come round too often to notify one by one: one digest a day per facility, to the HACCP
+ * managers who can see it, of the scheduled checks there that are overdue by more than one interval
+ * (`overdueByMoreThanInterval`, in the facility's time zone). A check just missed is on the check
+ * sheet; the digest is for ones that have been left. Per-batch checks are left out (they show on
+ * the batch). Keyed on the day (and, with several facilities, the facility), so the sweep creates
+ * it once.
  */
 async function sweepCcpDigest(
   ctx: Ctx,
   managers: string[],
   checks: Awaited<ReturnType<typeof getHaccpDue>>["checks"],
 ) {
-  const timeZone = await workspaceTimeZone(ctx.db, ctx.workspaceId);
+  const atFacility = recipientsAtFacility(ctx);
+  const perFacility = await multiFacility(ctx);
+  const [workspaceZone, zones] = await Promise.all([
+    workspaceTimeZone(ctx.db, ctx.workspaceId),
+    facilityZoneMap(ctx.db, ctx.workspaceId),
+  ]);
   const late = checks.filter(
     (c) =>
       c.kind === "ccp" &&
@@ -462,22 +522,29 @@ async function sweepCcpDigest(
         dueOn: c.dueOn,
         dueAt: c.dueAt,
         now: ctx.now,
-        timeZone,
+        timeZone: (c.facilityId && zones.get(c.facilityId)) || workspaceZone,
       }),
   );
   if (late.length === 0) return;
-  const names = late.map((c) => c.label);
-  const shown = names.slice(0, 3).join(", ");
-  push(ctx, managers, {
-    type: "ccp_checks_overdue",
-    module: "haccp",
-    data: {
-      title: `${late.length} CCP check${late.length === 1 ? "" : "s"} overdue by more than an interval: ${shown}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`,
-      dueOn: ctx.today,
-      dueState: "overdue",
-    },
-    dedupeKey: `ccp_overdue:${ctx.today}`,
-  });
+  const byFacility = new Map<string | null, typeof late>();
+  for (const check of late)
+    byFacility.set(check.facilityId, [...(byFacility.get(check.facilityId) ?? []), check]);
+  for (const [facilityId, here] of byFacility) {
+    const names = here.map((c) => (perFacility && c.facility ? `${c.label} (${c.facility.code})` : c.label));
+    const shown = names.slice(0, 3).join(", ");
+    push(ctx, await atFacility(managers, facilityId), {
+      type: "ccp_checks_overdue",
+      module: "haccp",
+      facilityId,
+      data: {
+        title: `${here.length} CCP check${here.length === 1 ? "" : "s"} overdue by more than an interval: ${shown}${names.length > 3 ? ` and ${names.length - 3} more` : ""}`,
+        dueOn: ctx.today,
+        dueState: "overdue",
+      },
+      dedupeKey:
+        perFacility && facilityId ? `ccp_overdue:${ctx.today}:${facilityId}` : `ccp_overdue:${ctx.today}`,
+    });
+  }
 }
 
 const openSince = (now: Date) => new Date(now.getTime() - CORRECTIVE_ACTION_OPEN_DAYS * DAY_MS);
@@ -488,12 +555,23 @@ const openSinceFloor = (now: Date) =>
 async function sweepMaintenance(ctx: Ctx) {
   const managers = audience(ctx.access, "maintenance", "manage");
   if (managers.length === 0) return;
-  const items = await maintenanceDueItems(ctx.db, ctx.workspaceId, ctx.today, ctx.timeZone);
+  const atFacility = recipientsAtFacility(ctx);
+  const items = await maintenanceDueItems(
+    ctx.db,
+    ctx.workspaceId,
+    ctx.today,
+    ctx.timeZone,
+    undefined,
+    ctx.now,
+  );
   for (const item of items) {
     if (!DUE_STATES.includes(item.state) || tooOld(ctx, item)) continue;
-    push(ctx, managers, {
+    const recipients = await atFacility(managers, item.facilityId);
+    if (recipients.length === 0) continue;
+    push(ctx, recipients, {
       type: "maintenance_due",
       module: "maintenance",
+      facilityId: item.facilityId ?? null,
       data: {
         title: item.title,
         subjectId: item.subjectId,
@@ -640,6 +718,9 @@ const siteTypes = {
 async function sweepSite(ctx: Ctx, withChecklists: boolean, withProduction: boolean) {
   const managers = audience(ctx.access, "site", "manage");
   if (managers.length === 0) return;
+  const atFacility = recipientsAtFacility(ctx);
+  // With several facilities a group checklist (or the pest visit) is due at each: key on both.
+  const perFacility = await multiFacility(ctx);
   const checklistReaders = new Set(audience(ctx.access, "checklists", "read"));
   const productionReaders = new Set(audience(ctx.access, "production", "read"));
   const glassLatestDueOn = new Map<string, string>();
@@ -660,15 +741,19 @@ async function sweepSite(ctx: Ctx, withChecklists: boolean, withProduction: bool
         ? { ...item, dueOn: glassLatestDueOn.get(item.subjectId) ?? item.dueOn }
         : item;
     if (tooOld(ctx, keyed)) continue;
-    const recipients =
+    const recipients = await atFacility(
       item.programme === "checklist"
         ? managers.filter(
             (id) => checklistReaders.has(id) && (!item.duringProduction || productionReaders.has(id)),
           )
-        : managers;
+        : managers,
+      item.facilityId,
+    );
+    const where = perFacility && item.facilityId ? `:${item.facilityId}` : "";
     push(ctx, recipients, {
       type: siteTypes[item.programme],
       module: "site",
+      facilityId: item.facilityId ?? null,
       data: {
         title: item.title,
         subjectId: item.subjectId,
@@ -678,11 +763,15 @@ async function sweepSite(ctx: Ctx, withChecklists: boolean, withProduction: bool
           ? { checkKind: item.programme }
           : {}),
       },
-      dedupeKey: `site:${item.programme}:${item.subjectId}:${occurrence(keyed)}`,
+      dedupeKey: `site:${item.programme}:${item.subjectId}${where}:${occurrence(keyed)}`,
     });
   }
   const stale = await ctx.db
-    .select({ id: siteCorrectiveActions.id, title: siteCorrectiveActions.title })
+    .select({
+      id: siteCorrectiveActions.id,
+      title: siteCorrectiveActions.title,
+      facilityId: siteCorrectiveActions.facilityId,
+    })
     .from(siteCorrectiveActions)
     .where(
       and(
@@ -694,9 +783,10 @@ async function sweepSite(ctx: Ctx, withChecklists: boolean, withProduction: bool
       ),
     );
   for (const action of stale) {
-    push(ctx, managers, {
+    push(ctx, await atFacility(managers, action.facilityId), {
       type: "corrective_action_open",
       module: "site",
+      facilityId: action.facilityId,
       data: { title: action.title, subjectId: action.id },
       dedupeKey: `corrective_action:site:${action.id}`,
     });

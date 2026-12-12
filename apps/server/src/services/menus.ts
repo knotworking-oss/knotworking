@@ -1,3 +1,4 @@
+import { facilityPredicate, assertFacilityAccess } from "../middleware/facilities";
 import {
   allergens,
   allergenCodes,
@@ -5,11 +6,14 @@ import {
   newId,
   rollUpAllergens,
   type MenuDraft,
+  type FacilityAccess,
   type MenuSource,
 } from "@knotworking/core";
 import {
   foodItems,
   foodMenus,
+  menuFacilities,
+  facilities,
   items,
   lockWorkspaceLog,
   recipeLines,
@@ -26,7 +30,7 @@ const activeItem = and(eq(items.status, "active"), isNull(items.deletedAt))!;
 const activeRecipe = and(eq(recipes.status, "active"), isNull(recipes.deletedAt))!;
 const sourceKey = (source: MenuSource) => `${source.kind}:${source.id.toLowerCase()}`;
 
-export async function listMenus(db: Database, ws: string, offset: number) {
+export async function listMenus(db: Database, ws: string, access: FacilityAccess, offset: number) {
   const rows = await db
     .select({
       id: foodMenus.id,
@@ -38,7 +42,31 @@ export async function listMenus(db: Database, ws: string, offset: number) {
     .orderBy(asc(foodMenus.archived), asc(foodMenus.name), asc(foodMenus.id))
     .limit(51)
     .offset(offset);
-  return { menus: rows.slice(0, 50), nextOffset: rows.length > 50 ? offset + 50 : null };
+  const page = rows.slice(0, 50);
+  const labels = page.length
+    ? await db
+        .select({ menuId: menuFacilities.menuId, id: facilities.id, name: facilities.name })
+        .from(menuFacilities)
+        .innerJoin(facilities, eq(facilities.id, menuFacilities.facilityId))
+        .where(
+          and(
+            eq(menuFacilities.workspaceId, ws),
+            inArray(
+              menuFacilities.menuId,
+              page.map((m) => m.id),
+            ),
+            facilityPredicate(access, facilities.id),
+          ),
+        )
+        .orderBy(asc(facilities.name))
+    : [];
+  return {
+    menus: page.map((m) => ({
+      ...m,
+      outlets: labels.filter((l) => l.menuId === m.id).map(({ id, name }) => ({ id, name })),
+    })),
+    nextOffset: rows.length > 50 ? offset + 50 : null,
+  };
 }
 
 export async function menuSourceOptions(db: Database, ws: string, q: string) {
@@ -226,7 +254,7 @@ function sourceEvidence(source: MenuSource, data: Awaited<ReturnType<typeof reso
   };
 }
 
-export async function getMenu(db: Database, ws: string, id: string) {
+export async function getMenu(db: Database, ws: string, access: FacilityAccess, id: string) {
   return db.transaction(
     async (tx) => {
       const { workspaceId: _workspace, ...menu } = await menuRow(tx, ws, id);
@@ -254,7 +282,13 @@ export async function getMenu(db: Database, ws: string, id: string) {
         }));
         return { name: dish.name, incomplete, columns, provenance };
       });
-      return { menu, matrix, evaluatedAt: new Date().toISOString() };
+      const outlets = await tx
+        .select({ id: facilities.id, name: facilities.name })
+        .from(menuFacilities)
+        .innerJoin(facilities, eq(facilities.id, menuFacilities.facilityId))
+        .where(and(eq(menuFacilities.menuId, id), facilityPredicate(access, facilities.id)))
+        .orderBy(asc(facilities.name));
+      return { menu: { ...menu, outlets }, matrix, evaluatedAt: new Date().toISOString() };
     },
     { isolationLevel: "repeatable read" },
   );
@@ -263,6 +297,7 @@ export async function getMenu(db: Database, ws: string, id: string) {
 export async function saveMenu(
   db: Database,
   ws: string,
+  access: FacilityAccess,
   input: MenuDraft,
   update?: { id: string; revision: number },
 ) {
@@ -349,17 +384,54 @@ export async function saveMenu(
         throw invalidSource();
       return { ...dish, id: existing?.id ?? newId() };
     });
+    const { facilityIds, ...draft } = input;
+    async function saveOutlets(menuId: string) {
+      if (!facilityIds) return;
+      const ids = [...new Set(facilityIds)];
+      for (const id of ids) assertFacilityAccess(access, id, "read", "Facility");
+      const prior = await tx
+        .select({ id: menuFacilities.facilityId })
+        .from(menuFacilities)
+        .where(and(eq(menuFacilities.menuId, menuId), facilityPredicate(access, menuFacilities.facilityId)));
+      const removed = prior.filter((f) => !ids.includes(f.id)).map((f) => f.id);
+      for (const id of removed) assertFacilityAccess(access, id, "write", "Facility");
+      if (removed.length)
+        await tx
+          .delete(menuFacilities)
+          .where(and(eq(menuFacilities.menuId, menuId), inArray(menuFacilities.facilityId, removed)));
+      const added = ids.filter((id) => !prior.some((f) => f.id === id));
+      for (const id of added) assertFacilityAccess(access, id, "write", "Facility");
+      const active = added.length
+        ? await tx
+            .select({ id: facilities.id })
+            .from(facilities)
+            .where(
+              and(
+                eq(facilities.workspaceId, ws),
+                eq(facilities.status, "active"),
+                inArray(facilities.id, added),
+              ),
+            )
+        : [];
+      if (active.length !== added.length) throw badRequest("Choose active facilities in this workspace");
+      if (added.length)
+        await tx
+          .insert(menuFacilities)
+          .values(added.map((facilityId) => ({ workspaceId: ws, menuId, facilityId })));
+    }
     if (previous) {
+      await saveOutlets(previous.id);
       await tx
         .update(foodMenus)
-        .set({ ...input, dishes, revision: previous.revision + 1, updatedAt: new Date() })
+        .set({ ...draft, dishes, revision: previous.revision + 1, updatedAt: new Date() })
         .where(and(eq(foodMenus.workspaceId, ws), eq(foodMenus.id, previous.id)));
       return { id: previous.id };
     }
     const [created] = await tx
       .insert(foodMenus)
-      .values({ ...input, dishes, workspaceId: ws })
+      .values({ ...draft, dishes, workspaceId: ws })
       .returning({ id: foodMenus.id });
+    await saveOutlets(created!.id);
     return created!;
   });
 }

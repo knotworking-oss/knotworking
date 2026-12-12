@@ -1,3 +1,4 @@
+import { facilityParam, resolveFacility } from "./facilities";
 import {
   formatAnalyteLimit,
   specificationParameterCategories,
@@ -238,6 +239,7 @@ export function registerTestingTools({ define, slugOf, workspaceParam }: ToolCon
           .max(200)
           .optional()
           .describe("Laboratory id or exact name; default the plan's."),
+        facility: facilityParam,
         sampled_on: z.string().date(),
         sampled_by: z.string().max(200).optional(),
         notes: z.string().max(2000).optional(),
@@ -289,6 +291,9 @@ export function registerTestingTools({ define, slugOf, workspaceParam }: ToolCon
         ws(api).testing.samples.$post({
           param: { slug },
           json: {
+            ...(a.facility
+              ? { facilityId: (await resolveFacility(api, slug, a.facility, "write"))!.id }
+              : {}),
             subject: a.lot ? "lot" : "point",
             ...(a.lot ? { lotId: await resolveLotId(api, slug, a.lot, itemId) } : {}),
             ...(a.sampling_point

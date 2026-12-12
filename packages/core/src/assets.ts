@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { facilityIdsQuery } from "./stock";
 
 /**
  * Assets module (`assets`): one register of the business's areas, equipment, vehicles, IT, tools
@@ -37,6 +38,8 @@ const twoDecimals = (value: number) => Math.abs(value * 100 - Math.round(value *
 
 const assetFields = {
   kind: z.enum(assetKinds),
+  /** Facility this asset belongs to. Required for areas; null = group-owned for other assets. */
+  facilityId: z.uuid().nullable(),
   /** Short reference or asset tag, e.g. `PRB-01`; unique among live assets when set. */
   code: optionalText(40),
   name: requiredText(200),
@@ -65,6 +68,7 @@ const assetFields = {
 export const assetCreateSchema = z.object({
   id: z.uuid().optional(),
   kind: assetFields.kind,
+  facilityId: assetFields.facilityId.optional(),
   code: assetFields.code.optional(),
   name: assetFields.name,
   parentAreaId: assetFields.parentAreaId.optional(),
@@ -99,6 +103,7 @@ export const assetListQuerySchema = z.object({
   kind: z.enum(assetKinds).optional(),
   /** Assets directly in this area. */
   areaId: z.uuid().optional(),
+  facilityIds: facilityIdsQuery,
   status: z.enum([...assetStatuses, "all"]).default("active"),
   limit: z.coerce.number().int().min(1).max(500).default(100),
   offset: z.coerce.number().int().min(0).default(0),

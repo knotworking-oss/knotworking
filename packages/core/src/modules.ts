@@ -394,6 +394,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: [],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: { asset: "optional" },
     syncEntities: ["asset"],
   },
   maintenance: {
@@ -406,6 +407,12 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultActive: true,
     defaultAccess: "none",
     // Keep the existing entity IDs so earlier sync log entries retain their owner.
+    facilityScope: {
+      site_asset: "derived:asset",
+      site_maintenance_task: "derived:asset",
+      site_maintenance_record: "derived:asset",
+      site_work_order: "derived:asset",
+    },
     syncEntities: ["site_asset", "site_maintenance_task", "site_maintenance_record", "site_work_order"],
   },
   food_diary: {
@@ -437,6 +444,13 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: [],
     defaultActive: true,
     defaultAccess: "none",
+    facilityScope: {
+      checklist_template: "optional",
+      checklist_item: "derived:checklist_template",
+      checklist_check: "required",
+      checklist_check_item: "derived:checklist_check",
+      checklist_action: "derived:checklist_check",
+    },
     syncEntities: [
       "checklist_template",
       "checklist_item",
@@ -657,6 +671,21 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["items", "recipes", "stock", "production", "food_items"],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: {
+      haccp_plan: "optional",
+      haccp_plan_version: "derived:haccp_plan",
+      haccp_process_step: "derived:haccp_plan",
+      haccp_ccp: "derived:haccp_plan",
+      haccp_ccp_log: "required",
+      haccp_corrective_action: "required",
+      haccp_asset: "derived:asset",
+      haccp_cleaning_record: "required",
+      haccp_calibration_record: "required",
+      haccp_day_signoff: "required",
+      haccp_plan_facility_signoff: "required",
+      haccp_hazard_library: "never",
+      haccp_plan_template: "never",
+    },
     syncEntities: [
       "haccp_plan",
       "haccp_plan_version",
@@ -668,6 +697,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
       "haccp_cleaning_record",
       "haccp_calibration_record",
       "haccp_day_signoff",
+      "haccp_plan_facility_signoff",
       "haccp_hazard_library",
       "haccp_plan_template",
     ],
@@ -784,6 +814,21 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["maintenance", "checklists", "production", "food_items"],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: {
+      site_pest_device: "required",
+      site_pest_visit: "required",
+      site_pest_finding: "derived:site_pest_visit",
+      site_glass_item: "required",
+      site_glass_check: "derived:site_glass_item",
+      site_glass_breakage: "required",
+      site_storage_unit: "required",
+      site_storage_reading: "derived:site_storage_unit",
+      site_corrective_action: "required",
+      site_checklist_template: "optional",
+      site_checklist_item: "derived:site_checklist_template",
+      site_checklist_check: "required",
+      site_checklist_check_item: "derived:site_checklist_check",
+    },
     syncEntities: [
       "site_pest_device",
       "site_pest_visit",
@@ -833,6 +878,12 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     defaultAccess: "none",
     defaultActive: true,
     // Metadata only: results, limits and investigation findings are read through endpoints.
+    facilityScope: {
+      testing_laboratory: "never",
+      testing_plan: "never",
+      testing_sampling_point: "required",
+      testing_sample: "derived:testing_sampling_point",
+    },
     syncEntities: ["testing_laboratory", "testing_sampling_point", "testing_plan", "testing_sample"],
   },
   npd: {
@@ -855,6 +906,13 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["attendance"],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: {
+      defence_assessment: "optional",
+      defence_assessment_version: "derived:defence_assessment",
+      defence_control: "optional",
+      defence_check: "derived:defence_control",
+      defence_exercise: "optional",
+    },
     // Metadata only: threats, check notes and exercise findings describe the site's weak points and
     // are read through endpoints by members with access.
     syncEntities: [
@@ -900,6 +958,7 @@ export const modules: Record<ModuleId, ModuleDefinition> = {
     enhancedBy: ["assets"],
     defaultAccess: "none",
     defaultActive: true,
+    facilityScope: { hse_record: "optional", hse_entry: "derived:hse_record", hse_permit: "derived:asset" },
     syncEntities: ["hse_record", "hse_entry", "hse_permit"],
   },
   hse_incidents: {

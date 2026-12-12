@@ -11,6 +11,7 @@ import type {
 import { sql } from "drizzle-orm";
 import {
   boolean,
+  foreignKey,
   index,
   integer,
   pgTable,
@@ -21,6 +22,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { users } from "../schema";
 import { assets } from "./assets";
+import { facilities } from "./facilities";
 import { pk, timestamps, ts, workspaceRef } from "./helpers";
 import { productionBatches } from "./production";
 
@@ -35,6 +37,8 @@ export const siteChecklistTemplates = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Null: a group record, visible wherever the module is readable (docs/plans/multi-site.md). */
+    facilityId: uuid("facility_id"),
     name: text("name").notNull(),
     kind: text("kind").$type<ChecklistKind>().notNull(),
     areaId: areaRef(),
@@ -45,7 +49,15 @@ export const siteChecklistTemplates = pgTable(
     status: text("status").$type<SiteStatus>().notNull().default("active"),
     ...timestamps(),
   },
-  (t) => [index("site_checklist_templates_workspace_idx").on(t.workspaceId, t.name)],
+  (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_checklist_templates_workspace_facility_fk",
+    }),
+    index("site_checklist_templates_workspace_facility_idx").on(t.workspaceId, t.facilityId),
+    index("site_checklist_templates_workspace_idx").on(t.workspaceId, t.name),
+  ],
 );
 
 /** An item of a checklist. Removing one from the template deletes it softly; past checks keep its wording. */
@@ -75,6 +87,12 @@ export const siteChecklistChecks = pgTable(
   {
     id: pk(),
     workspaceId: workspaceRef(),
+    /** Where it happened. A BEFORE INSERT trigger fills an omitted one from the workspace primary. */
+    facilityId: uuid("facility_id")
+      .notNull()
+      .default(sql`null`),
+    /** Assigned to the primary during the 0172 upgrade of a multi-facility workspace: for review. */
+    facilityDefaulted: boolean("facility_defaulted").notNull().default(false),
     templateId: uuid("template_id")
       .notNull()
       .references(() => siteChecklistTemplates.id),
@@ -99,6 +117,12 @@ export const siteChecklistChecks = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [
+    foreignKey({
+      columns: [t.workspaceId, t.facilityId],
+      foreignColumns: [facilities.workspaceId, facilities.id],
+      name: "site_checklist_checks_workspace_facility_fk",
+    }),
+    index("site_checklist_checks_workspace_facility_idx").on(t.workspaceId, t.facilityId),
     index("site_checklist_checks_template_idx").on(t.templateId, t.performedAt),
     index("site_checklist_checks_workspace_idx").on(t.workspaceId, t.performedAt),
     index("site_checklist_checks_pending_idx")

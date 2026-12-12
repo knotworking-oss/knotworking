@@ -1,10 +1,11 @@
-import { assetKindLabels, assetKinds, assetListQuerySchema } from "@knotworking/core";
+import { assetKindLabels, assetKinds, assetListQuerySchema, parseFacilityParam } from "@knotworking/core";
 import { Button } from "@knotworking/ui/components/button";
 import type { Metadata } from "next";
 import Link from "next/link";
 import { AssetKindBadge } from "@/components/asset-dialog";
+import { FacilityChip, SyncFacilityUrl } from "@/components/facilities";
 import { PageHeader } from "@/components/page-header";
-import { getAssets, getMembers } from "@/lib/api";
+import { getAssets, getFacilities, getMembers } from "@/lib/api";
 import { NewAsset } from "./asset-controls";
 
 export const metadata: Metadata = { title: "Assets" };
@@ -22,11 +23,20 @@ export default async function AssetsPage({
   const [{ workspace: slug }, raw] = await Promise.all([params, searchParams]);
   const parsed = assetListQuerySchema.safeParse({ ...raw, limit: PAGE });
   const query = parsed.success ? parsed.data : assetListQuerySchema.parse({ limit: PAGE });
+  const register = await getFacilities(slug);
+  const selected =
+    parseFacilityParam(
+      raw.facility,
+      register.facilities.filter((f) => f.status === "active"),
+    ) ?? "all";
+  const facilityIds = selected === "all" ? undefined : selected.join(",");
+  const multiFacility = register.facilities.length > 1;
   const [page, { assets: areas }, { members }] = await Promise.all([
     getAssets(slug, {
       ...(query.q ? { q: query.q } : {}),
       ...(query.kind ? { kind: query.kind } : {}),
       ...(query.areaId ? { areaId: query.areaId } : {}),
+      ...(facilityIds ? { facilityIds } : {}),
       status: query.status,
       limit: String(PAGE),
       offset: String(query.offset),
@@ -41,6 +51,7 @@ export default async function AssetsPage({
       q: query.q,
       kind: query.kind,
       areaId: query.areaId,
+      facility: raw.facility,
       status: query.status === "active" ? undefined : query.status,
       ...patch,
     };
@@ -49,12 +60,13 @@ export default async function AssetsPage({
     const qs = next.toString();
     return qs ? `${base}?${qs}` : base;
   };
-  const areaChoices = areas.map((a) => ({ id: a.id, name: a.name, code: a.code }));
+  const areaChoices = areas.map((a) => ({ id: a.id, name: a.name, code: a.code, facilityId: a.facilityId }));
   const memberChoices = members.filter((m) => !m.deactivatedAt).map((m) => ({ id: m.userId, name: m.name }));
   const areaName = query.areaId ? areas.find((a) => a.id === query.areaId)?.name : undefined;
 
   return (
     <>
+      <SyncFacilityUrl facility={raw.facility} />
       <PageHeader actions={<NewAsset slug={slug} areas={areaChoices} members={memberChoices} />}>
         <h1 className="font-medium">Assets</h1>
       </PageHeader>
@@ -70,6 +82,7 @@ export default async function AssetsPage({
             />
             {query.kind && <input type="hidden" name="kind" value={query.kind} />}
             {query.areaId && <input type="hidden" name="areaId" value={query.areaId} />}
+            {raw.facility && <input type="hidden" name="facility" value={raw.facility} />}
             {query.status !== "active" && <input type="hidden" name="status" value={query.status} />}
             <Button size="sm" type="submit" variant="outline">
               Search
@@ -134,7 +147,16 @@ export default async function AssetsPage({
                           .join(" · ") || "—"}
                       </span>
                     </span>
-                    <AssetKindBadge kind={asset.kind} status={asset.status} />
+                    <span className="flex items-center gap-2">
+                      {multiFacility && (
+                        <FacilityChip
+                          facilityId={asset.facilityId}
+                          facilities={register.facilities}
+                          showGroup={asset.kind !== "area"}
+                        />
+                      )}
+                      <AssetKindBadge kind={asset.kind} status={asset.status} />
+                    </span>
                   </Link>
                 </li>
               ))}

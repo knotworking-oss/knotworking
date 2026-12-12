@@ -6,6 +6,7 @@ import {
   type ModuleId,
 } from "@knotworking/core";
 import {
+  assets,
   riskRegisterRisks,
   bookingResources,
   recruitmentCandidates,
@@ -79,8 +80,8 @@ export function isScopedAttachmentTarget(entityType?: string | null): boolean {
 
 /**
  * Checks facility access for a file on a scoped target. Unscoped targets return `null`. Scoped
- * targets fail closed (404) when the parent is missing or soft-deleted, require `all` access for
- * group-only parents (`facilityId: null`), and enforce `needed` otherwise.
+ * targets fail closed (404) when the parent is missing or soft-deleted. Unmatched invoices
+ * require all-facilities access. Group records follow their module’s write rules.
  */
 export async function assertAttachmentFacility(
   db: Executor,
@@ -95,7 +96,12 @@ export async function assertAttachmentFacility(
   const resolved = await resolve(db, workspaceId, parent.entityId);
   if (!resolved) throw notFound("Attachment");
   if (resolved.facilityId === null) {
-    if (!access.all) throw notFound("Attachment");
+    const groupWritable =
+      parent.entityType === "hse_record" ||
+      parent.entityType === "hse_entry" ||
+      parent.entityType === "hse_permit";
+    if (!access.all && !groupWritable && (needed === "write" || parent.entityType !== "defence_exercise"))
+      throw notFound("Attachment");
     return null;
   }
   assertFacilityAccess(access, resolved.facilityId, needed, "Attachment");
@@ -121,6 +127,24 @@ interface TargetTable {
 }
 type Row = Record<string, unknown>;
 
+function facilityOf(
+  table: TargetTable & { facilityId: PgColumn },
+): NonNullable<AttachmentTarget["facility"]> {
+  return async (db, workspaceId, id) => {
+    const [row] = await db
+      .select({ facilityId: table.facilityId })
+      .from(table as never)
+      .where(
+        and(
+          eq(table.id, id),
+          eq(table.workspaceId, workspaceId),
+          table.deletedAt ? isNull(table.deletedAt) : undefined,
+        ),
+      );
+    return row ? { facilityId: (row as { facilityId: string | null }).facilityId } : null;
+  };
+}
+
 const targets: Record<
   Exclude<AttachmentTargetType, "expense_line">,
   {
@@ -136,9 +160,41 @@ const targets: Record<
   // A CV or other papers. Who may see them is checked per candidate (routes/attachments.ts).
   // Locked once anonymised: nothing is attached to an erased candidate.
   recruitment_candidate: { table: recruitmentCandidates, locked: (r) => r.anonymisedAt != null },
-  hse_record: { table: hseRecords, locked: () => true },
-  hse_entry: { table: hseEntries, locked: () => true },
-  hse_permit: { table: hsePermits, locked: () => true },
+  hse_record: { table: hseRecords, locked: () => true, facility: facilityOf(hseRecords) },
+  hse_entry: {
+    table: hseEntries,
+    locked: () => true,
+    facility: async (db, workspaceId, id) => {
+      const [row] = await db
+        .select({ facilityId: hseRecords.facilityId })
+        .from(hseEntries)
+        .innerJoin(
+          hseRecords,
+          and(eq(hseRecords.id, hseEntries.recordId), eq(hseRecords.workspaceId, workspaceId)),
+        )
+        .where(and(eq(hseEntries.id, id), eq(hseEntries.workspaceId, workspaceId)));
+      return row ? { facilityId: row.facilityId } : null;
+    },
+  },
+  hse_permit: {
+    table: hsePermits,
+    locked: () => true,
+    facility: async (db, workspaceId, id) => {
+      const [row] = await db
+        .select({ facilityId: assets.facilityId })
+        .from(hsePermits)
+        .innerJoin(
+          assets,
+          and(
+            eq(assets.id, hsePermits.assetId),
+            eq(assets.workspaceId, workspaceId),
+            isNull(assets.deletedAt),
+          ),
+        )
+        .where(and(eq(hsePermits.id, id), eq(hsePermits.workspaceId, workspaceId)));
+      return row ? { facilityId: row.facilityId } : null;
+    },
+  },
   // Append-only: a competency sign-off or a void is a one-way decision.
   training_record: { table: trainingRecords, locked: (r) => r.signedOffAt != null || r.voidedAt != null },
   supplier: { table: suppliers, locked: (r) => r.approvalStatus === "approved" },
@@ -150,8 +206,16 @@ const targets: Record<
   },
   quality_complaint: { table: qualityComplaints, locked: (r) => r.status === "closed" },
   quality_nonconformance: { table: qualityNonconformances, locked: (r) => r.status === "closed" },
-  site_glass_breakage: { table: siteGlassBreakages, locked: (r) => r.status === "released" },
-  haccp_corrective_action: { table: haccpCorrectiveActions, locked: (r) => r.status === "closed" },
+  site_glass_breakage: {
+    table: siteGlassBreakages,
+    facility: facilityOf(siteGlassBreakages),
+    locked: (r) => r.status === "released",
+  },
+  haccp_corrective_action: {
+    table: haccpCorrectiveActions,
+    facility: facilityOf(haccpCorrectiveActions),
+    locked: (r) => r.status === "closed",
+  },
   purchase_order: {
     table: purchaseOrders,
     locked: (r) => r.status === "closed" || r.status === "cancelled",
@@ -235,9 +299,17 @@ const targets: Record<
     },
   },
   // Append-only: a calibration is never edited, so its certificate is final once filed.
-  haccp_calibration_record: { table: haccpCalibrationRecords, locked: () => true },
+  haccp_calibration_record: {
+    table: haccpCalibrationRecords,
+    facility: facilityOf(haccpCalibrationRecords),
+    locked: () => true,
+  },
   // Locked once a second person has verified the cleaning.
-  haccp_cleaning_record: { table: haccpCleaningRecords, locked: (r) => r.verifiedAt != null },
+  haccp_cleaning_record: {
+    table: haccpCleaningRecords,
+    facility: facilityOf(haccpCleaningRecords),
+    locked: (r) => r.verifiedAt != null,
+  },
   // Not locked as a whole: a file stays removable while no draft or version uses it
   // (`deleteAttachment` refuses the others), so unused uploads can be cleaned up.
   sop: { table: sops, locked: () => false },
@@ -247,10 +319,14 @@ const targets: Record<
   // Locked once launched or cancelled: the record of how the product came to be is final.
   npd_project: { table: npdProjects, locked: (r) => r.status === "launched" || r.status === "cancelled" },
   // Not locked: debrief notes and photos may follow the exercise.
-  defence_exercise: { table: defenceExercises, locked: () => false },
+  defence_exercise: { table: defenceExercises, facility: facilityOf(defenceExercises), locked: () => false },
   // A term's papers are final once it is terminated or renewed (the next term has its own files).
   contract: { table: contracts, locked: (r) => r.status === "terminated" || r.status === "renewed" },
-  testing_sample: { table: testingSamples, locked: (r) => r.status !== "awaiting_results" },
+  testing_sample: {
+    table: testingSamples,
+    facility: facilityOf(testingSamples),
+    locked: (r) => r.status !== "awaiting_results",
+  },
   // The photos and papers of a job are its record once the customer signed it off (or it was cancelled).
   field_job: { table: fieldJobs, locked: (r) => r.status === "signed_off" || r.status === "cancelled" },
 };

@@ -12,14 +12,27 @@ import {
 import { Button } from "@knotworking/ui/components/button";
 import { Input } from "@knotworking/ui/components/input";
 import { Textarea } from "@knotworking/ui/components/textarea";
+import { FacilityPicker } from "@/components/facilities";
+import { useFacilitySelection, useWritableFacilities } from "@/lib/facilities";
 import { useWorkspace } from "@/lib/workspace-store";
 import { browserApi, unwrap, errorMessage } from "@/lib/auth-client";
 import type { HseRecord } from "@/lib/api";
 import { HsePicker } from "./reference-picker";
 export function RegisterEditor({ slug, today, record }: { slug: string; today: string; record?: HseRecord }) {
-  const { can, idx, viewer } = useWorkspace(),
+  const { can, canInFacility, facilities, facilityNoun, idx, viewer } = useWorkspace(),
     router = useRouter();
+  const writableFacilities = useWritableFacilities("hse", "write");
+  const { selection } = useFacilitySelection();
+  const initialFacility =
+    record !== undefined
+      ? record.facilityId
+      : Array.isArray(selection) &&
+          selection.length === 1 &&
+          writableFacilities.some((f) => f.id === selection[0])
+        ? selection[0]!
+        : null;
   const [kind, setKind] = useState<HseKind>(record?.kind ?? "risk_assessment");
+  const [facilityId, setFacilityId] = useState<string | null>(initialFacility);
   const [content, setContent] = useState<HseContent>(
     () => record?.draft?.content ?? hseContentSchema.parse({ ownerUserId: viewer.id }),
   );
@@ -28,6 +41,11 @@ export function RegisterEditor({ slug, today, record }: { slug: string; today: s
     [error, setError] = useState("");
   const [newCourse, setNewCourse] = useState("");
   const [task, setTask] = useState("");
+  const currentFacility = record?.facilityId ? facilities.find((f) => f.id === record.facilityId) : null;
+  const pickerFacilities =
+    currentFacility && !writableFacilities.some((f) => f.id === currentFacility.id)
+      ? [currentFacility, ...writableFacilities]
+      : writableFacilities;
   function patch(p: Partial<HseContent>) {
     setContent((c) => ({ ...c, ...p }));
     setCommandId(newId());
@@ -47,6 +65,7 @@ export function RegisterEditor({ slug, today, record }: { slug: string; today: s
               json: {
                 commandId,
                 expectedRevision: record.revision,
+                facilityId,
                 reason: String(f.get("reason")),
                 content: parsed,
               },
@@ -55,7 +74,7 @@ export function RegisterEditor({ slug, today, record }: { slug: string; today: s
         : await unwrap(
             api.$post({
               param: { slug },
-              json: { commandId, title: String(f.get("title")), kind, content: parsed },
+              json: { commandId, title: String(f.get("title")), kind, facilityId, content: parsed },
             }),
           );
       router.push(`/${slug}/hse/registers/${r.id}`);
@@ -66,7 +85,12 @@ export function RegisterEditor({ slug, today, record }: { slug: string; today: s
       setBusy(false);
     }
   }
-  if (!can("hse", "write") || (record && !record.draft))
+  const canWrite = record
+    ? record.facilityId
+      ? canInFacility("hse", "write", record.facilityId)
+      : can("hse", "write")
+    : can("hse", "write");
+  if (!canWrite || (record && !record.draft))
     return (
       <p className="p-6 text-sm text-muted-foreground">
         An editable draft and HSE write access are required.
@@ -121,6 +145,17 @@ export function RegisterEditor({ slug, today, record }: { slug: string; today: s
           Title
           <Input name="title" required readOnly={!!record} defaultValue={record?.title} maxLength={200} />
         </label>
+        <FacilityPicker
+          id="hse-register-facility"
+          facilities={pickerFacilities}
+          value={facilityId}
+          onChange={(next) => {
+            setFacilityId(next);
+            setCommandId(newId());
+          }}
+          mode="optional"
+          noun={facilityNoun}
+        />
         <label className="block space-y-1 text-sm">
           Register type
           <select

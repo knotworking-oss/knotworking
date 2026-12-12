@@ -8,6 +8,7 @@ import {
   checklistTemplateUpdateSchema,
   checkSignOffSchema,
   csvImportSchema,
+  facilityIdsQuery,
   type SiteSource,
   glassBreakageCreateSchema,
   glassBreakageListQuerySchema,
@@ -53,6 +54,7 @@ import * as site from "../services/site";
 import { importGlassCsv } from "../services/site-import";
 import { validate } from "../validate";
 
+const facilityFilterQuery = z.object({ facilityIds: facilityIdsQuery });
 const idParam = z.object({ id: z.uuid() });
 
 /**
@@ -78,29 +80,56 @@ const sourceOf = (c: Context<WorkspaceEnv>): SiteSource =>
 export const siteRoutes = new Hono<WorkspaceEnv>()
   .use("/site/checklists/*", requireModuleLevel("checklists", "read"))
   // ── Areas (the asset register) and what's due ──
-  .get("/site/areas", async (c) => c.json(await site.listAreas(c.var.db, c.var.workspace.id)))
+  .get("/site/areas", validate("query", facilityFilterQuery), async (c) =>
+    c.json(
+      await site.listAreas(c.var.db, c.var.workspace.id, c.var.facilities, c.req.valid("query").facilityIds),
+    ),
+  )
   .get("/site/due", validate("query", siteDueQuerySchema), async (c) =>
     c.json(
-      await site.getSiteDue(c.var.db, c.var.workspace.id, c.req.valid("query"), {
-        withMaintenance: canRead(c, "maintenance"),
-        withChecklists: canRead(c, "checklists"),
-        withProduction: canRead(c, "production"),
-      }),
+      await site.getSiteDue(
+        c.var.db,
+        c.var.workspace.id,
+        c.req.valid("query"),
+        {
+          withMaintenance: canRead(c, "maintenance"),
+          withChecklists: canRead(c, "checklists"),
+          withProduction: canRead(c, "production"),
+        },
+        c.var.facilities,
+      ),
     ),
   )
   // Equipment of the HACCP calibration register a maintained asset can be linked to (read-only).
   // HACCP is a soft dependency: inactive is 404 `module_inactive`, unreadable 403 `module_forbidden`.
-  .get("/site/calibration-instruments", requireModuleLevel("haccp", "read"), async (c) =>
-    c.json(await listCalibrationInstruments(c.var.db, c.var.workspace.id)),
+  .get(
+    "/site/calibration-instruments",
+    requireModuleLevel("haccp", "read"),
+    validate("query", facilityFilterQuery),
+    async (c) =>
+      c.json(
+        await listCalibrationInstruments(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.facilities,
+          c.req.valid("query").facilityIds,
+        ),
+      ),
   )
 
   // ── Pest control ──
   .get("/site/pest/devices", validate("query", pestDeviceListQuerySchema), async (c) =>
-    c.json(await site.listPestDevices(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.listPestDevices(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post("/site/pest/devices", validate("json", pestDeviceCreateSchema), async (c) =>
     c.json(
-      await site.createPestDevice(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")),
+      await site.createPestDevice(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
       201,
     ),
   )
@@ -116,22 +145,24 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
   .get("/site/pest/trends", validate("query", pestTrendQuerySchema), async (c) =>
-    c.json(await site.getPestTrends(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.getPestTrends(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/site/pest/visits", validate("query", pestVisitListQuerySchema), async (c) =>
-    c.json(await site.listPestVisits(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.listPestVisits(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/site/pest/visits/:id", validate("param", idParam), async (c) =>
-    c.json(await site.getPestVisit(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await site.getPestVisit(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .post("/site/pest/visits", validate("json", pestVisitCreateSchema), async (c) =>
     c.json(
       await site.recordPestVisit(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
         source: sourceOf(c),
+        access: c.var.facilities,
       }),
       201,
     ),
@@ -149,6 +180,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
         201,
       ),
@@ -156,16 +188,25 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
 
   // ── Glass and brittle plastics ──
   .get("/site/glass/items", validate("query", glassItemListQuerySchema), async (c) =>
-    c.json(await site.listGlassItems(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.listGlassItems(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   // CSV import of the register (checked first with `dryRun`); keeping the register is open to tokens.
   .post("/site/glass/items/import", validate("json", csvImportSchema), async (c) => {
     const input = c.req.valid("json");
-    const result = await importGlassCsv(c.var.db, c.var.workspace.id, c.var.user.id, input);
+    const result = await importGlassCsv(c.var.db, c.var.workspace.id, c.var.user.id, input, c.var.facilities);
     return c.json(result, input.dryRun ? 200 : 201);
   })
   .post("/site/glass/items", validate("json", glassItemCreateSchema), async (c) =>
-    c.json(await site.createGlassItem(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")), 201),
+    c.json(
+      await site.createGlassItem(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
+      201,
+    ),
   )
   .patch(
     "/site/glass/items/:id",
@@ -179,19 +220,26 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
   .get("/site/glass/checks", validate("query", glassCheckListQuerySchema), async (c) =>
-    c.json(await site.listGlassChecks(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.listGlassChecks(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/site/glass/checks/:id", validate("param", idParam), async (c) =>
-    c.json(await site.getGlassCheck(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await site.getGlassCheck(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   // Condition checks and their corrections attest that a person looked: tokens are refused.
   .post("/site/glass/checks", forbidTokens, validate("json", glassChecksCreateSchema), async (c) =>
     c.json(
-      await site.recordGlassChecks(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")),
+      await site.recordGlassChecks(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
       201,
     ),
   )
@@ -208,20 +256,26 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
         201,
       ),
   )
   .get("/site/glass/breakages", validate("query", glassBreakageListQuerySchema), async (c) =>
-    c.json(await site.listGlassBreakages(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await site.listGlassBreakages(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities),
+    ),
   )
   .get("/site/glass/breakages/:id", validate("param", idParam), async (c) =>
-    c.json(await site.getGlassBreakage(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(
+      await site.getGlassBreakage(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+    ),
   )
   .post("/site/glass/breakages", validate("json", glassBreakageCreateSchema), async (c) =>
     c.json(
       await site.createGlassBreakage(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
         source: sourceOf(c),
+        access: c.var.facilities,
       }),
       201,
     ),
@@ -238,6 +292,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -257,17 +312,24 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.activeModules,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
 
   // ── Storage temperatures ──
   .get("/site/storage/units", validate("query", storageUnitListQuerySchema), async (c) =>
-    c.json(await site.listStorageUnits(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.listStorageUnits(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .post("/site/storage/units", validate("json", storageUnitCreateSchema), async (c) =>
     c.json(
-      await site.createStorageUnit(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")),
+      await site.createStorageUnit(
+        c.var.db,
+        c.var.workspace.id,
+        c.var.user.id,
+        c.req.valid("json"),
+        c.var.facilities,
+      ),
       201,
     ),
   )
@@ -283,20 +345,27 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
+          hasModuleLevel(c.var.workspace.modules.site, "manage"),
         ),
       ),
   )
   .get("/site/storage/readings", validate("query", storageReadingListQuerySchema), async (c) =>
-    c.json(await site.listStorageReadings(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(
+      await site.listStorageReadings(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities),
+    ),
   )
   .get("/site/storage/readings/:id", validate("param", idParam), async (c) =>
-    c.json(await site.getStorageReading(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(
+      await site.getStorageReading(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities),
+    ),
   )
   // Any token with `write` may record a reading (a sensor feed or an agent): it waits for review.
   .post("/site/storage/readings", validate("json", storageReadingCreateSchema), async (c) =>
     c.json(
       await site.recordStorageReading(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
         source: sourceOf(c),
+        access: c.var.facilities,
       }),
       201,
     ),
@@ -309,7 +378,13 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
     validate("json", storageReadingBulkReviewSchema),
     async (c) =>
       c.json(
-        await site.reviewStorageReadings(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json")),
+        await site.reviewStorageReadings(
+          c.var.db,
+          c.var.workspace.id,
+          c.var.user.id,
+          c.req.valid("json"),
+          c.var.facilities,
+        ),
       ),
   )
   .post(
@@ -326,6 +401,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -343,7 +419,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
-          { canManage: hasModuleLevel(c.var.workspace.modules.site, "manage") },
+          { canManage: hasModuleLevel(c.var.workspace.modules.site, "manage"), access: c.var.facilities },
         ),
         201,
       ),
@@ -351,15 +427,16 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
 
   // ── Corrective actions ──
   .get("/site/actions", validate("query", siteActionListQuerySchema), async (c) =>
-    c.json(await site.listSiteActions(c.var.db, c.var.workspace.id, c.req.valid("query"))),
+    c.json(await site.listSiteActions(c.var.db, c.var.workspace.id, c.req.valid("query"), c.var.facilities)),
   )
   .get("/site/actions/:id", validate("param", idParam), async (c) =>
-    c.json(await site.getSiteAction(c.var.db, c.var.workspace.id, c.req.valid("param").id)),
+    c.json(await site.getSiteAction(c.var.db, c.var.workspace.id, c.req.valid("param").id, c.var.facilities)),
   )
   .post("/site/actions", validate("json", siteActionCreateSchema), async (c) =>
     c.json(
       await site.createSiteAction(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("json"), {
         source: sourceOf(c),
+        access: c.var.facilities,
       }),
       201,
     ),
@@ -376,6 +453,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -394,6 +472,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.var.user.id,
           c.req.valid("param").id,
           c.req.valid("json"),
+          c.var.facilities,
         ),
       ),
   )
@@ -407,6 +486,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
         c.req.valid("query"),
         "site",
         canRead(c, "production"),
+        c.var.facilities,
       ),
     ),
   )
@@ -418,6 +498,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
         c.req.valid("param").id,
         "site",
         canRead(c, "production"),
+        c.var.facilities,
       ),
     ),
   )
@@ -436,6 +517,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           input,
           "site",
           canRead(c, "production"),
+          c.var.facilities,
         ),
         201,
       );
@@ -458,6 +540,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           input,
           "site",
           canRead(c, "production"),
+          c.var.facilities,
         ),
       );
     },
@@ -482,6 +565,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
         "site",
         canRead(c, "production"),
         canRead(c, "food_items"),
+        c.var.facilities,
       ),
     );
   })
@@ -494,6 +578,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
         "site",
         canRead(c, "production"),
         canRead(c, "food_items"),
+        c.var.facilities,
       ),
     ),
   )
@@ -515,6 +600,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           "site",
           canRead(c, "production"),
           canRead(c, "food_items"),
+          c.var.facilities,
         ),
         201,
       );
@@ -537,6 +623,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           "site",
           canRead(c, "production"),
           canRead(c, "food_items"),
+          c.var.facilities,
         ),
         201,
       ),
@@ -559,6 +646,7 @@ export const siteRoutes = new Hono<WorkspaceEnv>()
           c.req.valid("json"),
           canRead(c, "production"),
           canRead(c, "food_items"),
+          c.var.facilities,
         ),
       ),
   );

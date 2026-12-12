@@ -1,4 +1,5 @@
 "use client";
+import { useRecordFacility } from "@/components/record-facility";
 
 import {
   defenceExerciseOutcomeLabels,
@@ -136,6 +137,7 @@ function ExerciseDialog({
   assessments: { id: string; title: string }[];
   onClose: () => void;
 }) {
+  const { facilityId, picker } = useRecordFacility("defence");
   const router = useRouter();
   const today = useWorkspaceToday();
   const [pending, setPending] = useState(false);
@@ -155,6 +157,7 @@ function ExerciseDialog({
         browserApi().v1.workspaces[":slug"].defence.exercises.$post({
           param: { slug },
           json: {
+            facilityId,
             title: title.trim(),
             scenario: scenario.trim(),
             heldOn,
@@ -184,6 +187,7 @@ function ExerciseDialog({
             <DialogDescription>Recorded in your name.</DialogDescription>
           </DialogHeader>
           <FieldGroup className="py-4">
+            {picker}
             <div className="grid gap-4 sm:grid-cols-[1fr_10rem]">
               <Field>
                 <FieldLabel htmlFor="ex-title">Title</FieldLabel>

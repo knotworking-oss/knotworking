@@ -34,6 +34,7 @@ import {
   attachmentTargetRegistry,
   isScopedAttachmentTarget,
 } from "./attachment-targets";
+import { queueAttachmentDeletion, tryAttachmentDeletions } from "./attachment-deletions";
 import type { Storage } from "../storage";
 import type { ParsedUpload } from "../upload";
 import { isAdmin } from "./members";
@@ -130,7 +131,9 @@ export async function findAttachment(db: Executor, workspaceId: string, id: stri
   const { entityType, entityId } = row.attachment;
   if (entityType && entityId) {
     if (!isAttachmentTargetType(entityType)) return null;
-    if (!(await attachmentTargetRegistry[entityType].load(db, workspaceId, entityId))) return null;
+    const target = await attachmentTargetRegistry[entityType].load(db, workspaceId, entityId);
+    // An old upload racing erasure may still have a live row until reconciliation.
+    if (!target || (entityType === "recruitment_candidate" && target.locked)) return null;
   }
   return row.attachment;
 }
@@ -170,6 +173,7 @@ export async function listRecordAttachments(
 ) {
   const target = await attachmentTargetRegistry[entityType].load(db, workspaceId, entityId);
   if (!target) throw notFound(`The ${attachmentTargets[entityType].label}`);
+  if (entityType === "recruitment_candidate" && target.locked) return { attachments: [], locked: true };
   const rows = await db
     .select()
     .from(attachments)
@@ -203,7 +207,7 @@ export async function createAttachment(
     const fields = parsed.data;
     const scoped = isScopedAttachmentTarget(fields.entityType);
     return await db.transaction(async (tx) => {
-      if (scoped) await lockWorkspaceLog(tx, workspaceId);
+      if (scoped || fields.entityType === "recruitment_candidate") await lockWorkspaceLog(tx, workspaceId);
       const expenseClaim =
         fields.entityType === "expense_line" && fields.entityId
           ? await expenseReceiptForWrite(tx, workspaceId, fields.entityId, actorId)
@@ -216,8 +220,14 @@ export async function createAttachment(
         throw badRequest("Attach files when posting the reply");
       if (fields.entityType && fields.entityId && !expenseClaim) {
         if (scoped) await assertAttachmentFacility(tx, workspaceId, access, fields, "write");
-        if (!(await attachmentTargetRegistry[fields.entityType].load(tx, workspaceId, fields.entityId)))
-          throw badRequest("Unknown entityId");
+        const target = await attachmentTargetRegistry[fields.entityType].load(
+          tx,
+          workspaceId,
+          fields.entityId,
+        );
+        if (!target) throw badRequest("Unknown entityId");
+        if (fields.entityType === "recruitment_candidate" && target.locked)
+          throw new ApiError(409, "candidate_anonymised", "This candidate was anonymised");
       }
       return insertAttachment(
         tx,
@@ -361,7 +371,10 @@ export async function deleteAttachment(
   const storageKey = await db.transaction(async (tx) => {
     if (privateReceipt) await lockWorkspaceLog(tx, workspaceId);
     let row = await getAttachment(tx, workspaceId, id);
-    if (!privateReceipt && isScopedAttachmentTarget(row.entityType)) {
+    if (
+      !privateReceipt &&
+      (isScopedAttachmentTarget(row.entityType) || row.entityType === "recruitment_candidate")
+    ) {
       await lockWorkspaceLog(tx, workspaceId);
       row = await getAttachment(tx, workspaceId, id);
     }
@@ -373,7 +386,7 @@ export async function deleteAttachment(
     assertMayDelete(row, actor);
     const block = await removalBlock(tx, workspaceId, row);
     if (block) throw block;
-    await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, id));
+    await queueAttachmentDeletion(tx, row);
     await recordChanges(tx, workspaceId, actor.id, [
       claim
         ? expenseClaimChange(claim)
@@ -387,8 +400,7 @@ export async function deleteAttachment(
     ]);
     return row.storageKey;
   });
-  // Best effort: the row is already gone for everyone, so a storage hiccup only leaves bytes behind.
-  await storage.delete(storageKey).catch((err) => console.error(`Could not remove ${storageKey}`, err));
+  await tryAttachmentDeletions(db, storage, { workspaceId, storageKey });
 }
 
 /**
@@ -415,7 +427,10 @@ export async function replaceAttachment(
     const result = await db.transaction(async (tx) => {
       if (privateReceipt) await lockWorkspaceLog(tx, workspaceId);
       let old = await getAttachment(tx, workspaceId, id);
-      if (!privateReceipt && isScopedAttachmentTarget(old.entityType)) {
+      if (
+        !privateReceipt &&
+        (isScopedAttachmentTarget(old.entityType) || old.entityType === "recruitment_candidate")
+      ) {
         await lockWorkspaceLog(tx, workspaceId);
         old = await getAttachment(tx, workspaceId, id);
       }
@@ -461,7 +476,7 @@ export async function replaceAttachment(
             }),
       ];
       if (!block) {
-        await tx.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, old.id));
+        await queueAttachmentDeletion(tx, old);
         if (!claim && !privateFile)
           changes.push({ entity: "attachment", entityId: old.id, action: "delete", facilityId });
       }
@@ -474,8 +489,7 @@ export async function replaceAttachment(
       };
     });
     if (result.oldStorageKey) {
-      const key = result.oldStorageKey;
-      await storage.delete(key).catch((err) => console.error(`Could not remove ${key}`, err));
+      await tryAttachmentDeletions(db, storage, { workspaceId, storageKey: result.oldStorageKey });
     }
     return { attachment: result.attachment, replaced: result.replaced, previousId: result.previousId };
   } catch (err) {

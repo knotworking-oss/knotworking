@@ -62,7 +62,7 @@ services:
       DATABASE_POOL_SIZE: ${DATABASE_POOL_SIZE:-10}
       # true/false forces prepared statements off/on; unset auto-detects Neon/Supabase poolers.
       DATABASE_POOLED:
-      # Fixed first-run setup code; unset means a random one is printed in the API log.
+      # Optional first-run secret. By default the API writes a private temporary code file.
       SETUP_TOKEN:
       # Only for deliberately loading the demo data into a non-local database.
       ALLOW_DEMO_SEED:

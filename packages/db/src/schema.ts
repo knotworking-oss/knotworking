@@ -333,7 +333,7 @@ export const teamMembers = pgTable(
  * Uploaded files and images. The bytes live in the API's storage (local disk or S3-compatible,
  * `apps/server/src/storage`) under `storage_key`, which the server derives from ids alone and
  * never sends to clients. The metadata is workspace data and goes through the sync log.
- * Deleting soft-deletes the row (a tombstone for sync clients) and removes the bytes.
+ * Deleting leaves a tombstone and queues removal of the bytes.
  */
 export const attachments = pgTable(
   "attachments",
@@ -376,6 +376,26 @@ export const attachments = pgTable(
       "attachments_one_parent",
       sql`(${t.taskId} is not null)::int + (${t.documentId} is not null)::int + (${t.entityId} is not null)::int <= 1`,
     ),
+  ],
+);
+
+/**
+ * Outstanding deletes only. Keep the job even if a parent or workspace is purged.
+ * The candidate id lets a repeated erasure retry that candidate's files alone.
+ */
+export const attachmentDeletions = pgTable(
+  "attachment_deletions",
+  {
+    storageKey: text("storage_key").primaryKey(),
+    workspaceId: uuid("workspace_id").notNull(),
+    candidateId: uuid("candidate_id"),
+    queuedAt: ts("queued_at").notNull().defaultNow(),
+    nextAttemptAt: ts("next_attempt_at").notNull().defaultNow(),
+    failedAt: ts("failed_at"),
+  },
+  (t) => [
+    index("attachment_deletions_due_idx").on(t.nextAttemptAt),
+    index("attachment_deletions_workspace_idx").on(t.workspaceId, t.candidateId),
   ],
 );
 

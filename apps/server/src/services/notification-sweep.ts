@@ -60,6 +60,7 @@ import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
 import { risksDueForReview } from "./risk-register";
 import { anonymiseExpiredCandidates, feedbackDue, memberSeesOpening } from "./recruitment";
+import { tryAttachmentDeletions } from "./attachment-deletions";
 import type { Storage } from "../storage";
 import { serviceDeskBreaches } from "./service-desk";
 import { contractAlertKey, contractAlerts } from "./contracts";
@@ -158,9 +159,11 @@ export async function sweepDueNotifications(db: Database, options: SweepOptions)
       const result = await sweepWorkspace(db, ws.id, options);
       created.push(...result.created);
       email.push(...result.email);
-      // Files of anonymised candidates: removed once their rows are gone (best effort).
-      for (const key of result.storageKeys)
-        await options.storage?.delete(key).catch((err) => console.error(`Could not remove ${key}`, err));
+      if (options.storage && result.candidateIds.length)
+        await tryAttachmentDeletions(db, options.storage, {
+          workspaceId: ws.id,
+          candidateIds: result.candidateIds,
+        });
     } catch (err) {
       console.error(`[notifications] sweep of workspace ${ws.id} failed`, err);
       if (options.workspaceId) throw err;
@@ -188,13 +191,13 @@ async function sweepWorkspace(
   db: Database,
   workspaceId: string,
   options: SweepOptions,
-): Promise<{ created: NotificationRow[]; email: NotificationRow[]; storageKeys: string[] }> {
+): Promise<{ created: NotificationRow[]; email: NotificationRow[]; candidateIds: string[] }> {
   return db.transaction(async (tx) => {
     const lockKey = `knotworking:notification-sweep:${workspaceId}`;
     const [lock] = rowsOf<{ locked: boolean }>(
       await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${lockKey}, 0)) as locked`),
     );
-    if (!lock?.locked) return { created: [], email: [], storageKeys: [] };
+    if (!lock?.locked) return { created: [], email: [], candidateIds: [] };
 
     const activeModules = await getActiveWorkspaceModules(tx, workspaceId, options.activeModules);
     const active = new Set(activeModules);
@@ -240,11 +243,11 @@ async function sweepWorkspace(
     if (active.has("risk")) await sweepRiskReviews(ctx);
     if (active.has("service_desk")) await sweepServiceDesk(ctx, active.has("customers"));
     if (active.has("contracts")) await sweepContracts(ctx);
-    const storageKeys: string[] = [];
+    const candidateIds: string[] = [];
     if (active.has("recruitment")) {
       await sweepRecruitmentFeedback(ctx);
       // Retention: erase candidates whose applications all closed long enough ago.
-      storageKeys.push(...(await anonymiseExpiredCandidates(tx, workspaceId, now)).storageKeys);
+      candidateIds.push(...(await anonymiseExpiredCandidates(tx, workspaceId, now)));
     }
 
     const created = await insertNotifications(
@@ -263,7 +266,7 @@ async function sweepWorkspace(
     return {
       created,
       email: created.filter((n) => n.module !== null && seeded.has(n.module)),
-      storageKeys,
+      candidateIds,
     };
   });
 }

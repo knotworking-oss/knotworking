@@ -17,7 +17,7 @@ import { useState, type FormEvent } from "react";
 import { authClient, browserApi, errorMessage, unwrap } from "@/lib/auth-client";
 import { FormError } from "../form-error";
 
-export function SetupForm({ token }: { token?: string }) {
+export function SetupForm() {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -27,7 +27,7 @@ export function SetupForm({ token }: { token?: string }) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const input = {
-      token: token ?? String(f.get("token")),
+      token: String(f.get("token")),
       workspaceName: String(f.get("workspaceName")),
       preset,
       name: String(f.get("name")),
@@ -60,16 +60,21 @@ export function SetupForm({ token }: { token?: string }) {
         <form onSubmit={onSubmit}>
           <FieldGroup>
             <FormError message={error} />
-            {!token && (
-              <Field>
-                <FieldLabel htmlFor="token">Setup code</FieldLabel>
-                <Input id="token" name="token" autoComplete="off" required className="font-mono" />
-                <FieldDescription>
-                  Printed in the API log on first start — run <code>docker compose logs api</code> and open
-                  the setup link shown there.
-                </FieldDescription>
-              </Field>
-            )}
+            <Field>
+              <FieldLabel htmlFor="token">Setup code</FieldLabel>
+              <Input
+                id="token"
+                name="token"
+                type="password"
+                autoComplete="off"
+                required
+                className="font-mono"
+              />
+              <FieldDescription>
+                Ask the server operator for the code. The API startup message gives the private file location
+                unless the operator configured <code>SETUP_TOKEN</code>.
+              </FieldDescription>
+            </Field>
             <Field>
               <FieldLabel htmlFor="workspaceName">Workspace name</FieldLabel>
               <Input id="workspaceName" name="workspaceName" placeholder="Acme Inc" required />

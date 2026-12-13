@@ -13,7 +13,8 @@ import { ApiError, notFound } from "../errors";
 import { assertExpenseReceiptRead } from "../services/expenses";
 import { assertCandidateVisible, recruitmentViewer } from "../services/recruitment";
 import { assertModule } from "../middleware/modules";
-import { requireWriter } from "../middleware/roles";
+import { attachmentDeletionStatus } from "../services/attachment-deletions";
+import { requireAdmin, requireWriter } from "../middleware/roles";
 import { makeAttachmentLink } from "../services/attachment-links";
 import { assertAttachmentFacility } from "../services/attachment-targets";
 import {
@@ -167,6 +168,9 @@ export async function serveAttachment(
  * token is refused for them by `requireSession`.
  */
 export const attachmentRoutes = new Hono<WorkspaceEnv>()
+  .get("/attachments/cleanup", requireAdmin, async (c) =>
+    c.json(await attachmentDeletionStatus(c.var.db, c.var.workspace.id)),
+  )
   /**
    * A record's files: `?entityType=supplier&entityId=…`. Needs `read` on the record's module;
    * the answer says whether the record is `locked` (signed off, so files can't be deleted).

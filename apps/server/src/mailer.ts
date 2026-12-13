@@ -14,7 +14,7 @@ export interface MailMessage {
 }
 
 export interface Mailer {
-  /** False when no SMTP server is configured; messages are logged instead. */
+  /** False when no SMTP server is configured. */
   configured: boolean;
   send(message: MailMessage): Promise<void>;
 }
@@ -31,23 +31,48 @@ export const DEFAULT_MAIL_FROM = "Knotworking <no-reply@localhost>";
 /** `MAIL_FROM`, or the default when it is unset *or empty* (compose passes an empty string). */
 export const mailFrom = (env: Record<string, string | undefined>) => env.MAIL_FROM || DEFAULT_MAIL_FROM;
 
-/**
- * Email is optional. Set SMTP_URL (e.g. smtps://user:pass@smtp.example.com:465)
- * to send invites and password resets; otherwise they're printed to the server
- * log and admins copy links from the Members page instead.
- */
+// SMTP responses, messages and even exception text can contain credentials.
+// Only these fixed diagnostic codes may reach a log or a client.
+const safeCodes = new Set([
+  "EAUTH",
+  "ECONNECTION",
+  "ECONNREFUSED",
+  "EDNS",
+  "EENVELOPE",
+  "ESOCKET",
+  "ETIMEDOUT",
+  "ETLS",
+]);
+
+export function reportMailFailure(
+  kind:
+    | "invitation"
+    | "password reset"
+    | "two-factor notice"
+    | "purchase order"
+    | "notification"
+    | "service desk",
+  error: unknown,
+) {
+  const code = error instanceof Error && "code" in error ? error.code : undefined;
+  const diagnostic = typeof code === "string" && safeCodes.has(code) ? ` (${code})` : "";
+  console.error(`[mail] ${kind} delivery failed${diagnostic}`);
+  return diagnostic;
+}
+
+/** Unsent messages stay private unless a local developer opts into plaintext previews. */
 export function createMailer(env: Record<string, string | undefined> = process.env): Mailer {
   if (!env.SMTP_URL) {
+    const preview = env.NODE_ENV === "development" && env.DEV_LOG_EMAILS === "1";
     return {
       configured: false,
       async send(message) {
-        console.info(
-          `[mail] SMTP not configured — would send to ${message.to}: ${message.subject}\n${message.text}`,
-        );
+        if (preview) console.info(`[mail preview] ${message.to}: ${message.subject}\n${message.text}`);
       },
     };
   }
-  const transport = nodemailer.createTransport({ url: env.SMTP_URL, ...SMTP_TIMEOUTS });
+  // Nodemailer merges URL options over transport defaults. Never enable protocol traces.
+  const transport = smtpTransport(env.SMTP_URL);
   const from = mailFrom(env);
   return {
     configured: true,
@@ -55,6 +80,20 @@ export function createMailer(env: Record<string, string | undefined> = process.e
       await transport.sendMail({ from, ...message });
     },
   };
+}
+
+function smtpTransport(connection: string) {
+  try {
+    const url = new URL(connection);
+    if (url.protocol !== "smtp:" && url.protocol !== "smtps:") throw new Error();
+    url.searchParams.delete("logger");
+    url.searchParams.delete("debug");
+    url.searchParams.delete("transactionLog");
+    return nodemailer.createTransport({ url: url.href, ...SMTP_TIMEOUTS });
+  } catch {
+    // URL parsing errors include the raw input, which can contain the SMTP password.
+    throw new Error("Invalid SMTP_URL. Check the SMTP scheme and credentials.");
+  }
 }
 
 /** Collects messages in memory (tests). */

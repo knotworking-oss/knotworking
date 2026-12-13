@@ -1,6 +1,7 @@
-import { workspaceMembers, workspaces, users } from "@knotworking/db";
+import { attachmentDeletions, workspaceMembers, workspaces, users } from "@knotworking/db";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { drainAttachmentDeletions } from "./services/attachment-deletions";
 import { MemoryStorage } from "./storage";
 import { APP_URL, makeApp, signIn, type Res, type TestCtx } from "./test-utils";
 
@@ -136,6 +137,38 @@ describe("attachments", () => {
     expect(changes.map((c: { action: string }) => c.action)).toEqual(["upsert", "delete"]);
     expect(changes[0].data).toMatchObject({ id: attachment.id, filename: "screen shot.png" });
     expect(changes[0].data).not.toHaveProperty("storageKey");
+  });
+
+  it("retries ordinary deletes and shows only workspace totals to signed-in admins", async () => {
+    const file = await (await upload({ cookie: ada }, PNG, "retry.png", "image/png", { taskId })).json();
+    const [key] = storage.objects.keys();
+    const outage = vi.spyOn(storage, "delete").mockRejectedValueOnce(new Error("offline"));
+    expect((await ctx.req(`${base}/attachments/${file.id}`, { method: "DELETE", cookie: ada })).status).toBe(
+      204,
+    );
+    outage.mockRestore();
+    expect((await content({ cookie: ada }, file.id)).status).toBe(404);
+    expect(storage.objects.has(key!)).toBe(true);
+    const status = `${base}/attachments/cleanup`;
+    expect((await ctx.req(status, { cookie: marcus })).status).toBe(403);
+    expect((await ctx.req(status, { headers: headers({ token: writeToken }) })).status).toBe(403);
+    expect(await (await ctx.req(status, { cookie: ada })).json()).toEqual({
+      pending: 1,
+      failed: 1,
+      oldestQueuedAt: expect.any(String),
+    });
+    const db = ctx.handle.db;
+    await db
+      .update(attachmentDeletions)
+      .set({ nextAttemptAt: new Date(0) })
+      .where(eq(attachmentDeletions.storageKey, key!));
+    await drainAttachmentDeletions(db, storage);
+    expect(storage.objects.has(key!)).toBe(false);
+    expect(await (await ctx.req(status, { cookie: ada })).json()).toEqual({
+      pending: 0,
+      failed: 0,
+      oldestQueuedAt: null,
+    });
   });
 
   it("never serves SVG, HTML or disguised files inline", async () => {

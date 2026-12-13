@@ -41,7 +41,7 @@ Supabase is a good alternative. Its free projects pause after a period of inacti
 
 A new Neon or Supabase database has no data. Do **not** run `pnpm db:seed` or `pnpm db:setup` against it: the demo data includes an owner account (`ada@knotworking.dev`) with a **publicly documented password**, and seeding skips the first-run setup, so anyone who knows the demo login could sign in to your workspace. The seed script refuses to run against a non-local database unless you set `ALLOW_DEMO_SEED=1`; only do that for a throwaway test database.
 
-Instead, apply the migrations (the Docker image does this on start; with `pnpm dev` run `pnpm db:migrate` first) and start the API. Because there are no users yet, it prints a one-time setup link in its log (or uses `SETUP_TOKEN` if you set one). Open it, and the first-run setup screen creates your workspace and owner account. See [self-hosting.md](self-hosting.md#1-install).
+Instead, apply the migrations (the Docker image does this on start; with `pnpm dev` run `pnpm db:migrate` first) and start the API. Open `/setup` and enter the code from the private file named in the latest API startup message, or your configured `SETUP_TOKEN`. The first-run screen creates your workspace and owner account. See [self-hosting.md](self-hosting.md#1-install).
 
 ## Using Neon
 

@@ -33,14 +33,25 @@ Start it:
 docker compose --env-file deploy/.env up -d --build
 ```
 
-Get the one-time setup link from the API log and open it:
+On a fresh database, open `/setup` at your web address. The installer needs a one-time code. If
+you supplied `SETUP_TOKEN`, use that secret. Otherwise the API generates a new random code on each
+start and writes it to a private temporary file. The startup message gives the **file path**.
+In a private terminal, find the latest path and replace the example path in the second command.
 
 ```bash
-docker compose --env-file deploy/.env logs api | grep setup
-#   ➜ Finish setting up Knotworking: http://192.168.1.20:3000/setup?token=…
+docker compose --env-file deploy/.env logs --tail=100 api | grep 'Setup code file' | tail -1
+docker compose --env-file deploy/.env exec api cat /tmp/knotworking-setup-EXAMPLE/code
 ```
 
-There you create the workspace and the owner account. Requiring the code from the log means nobody else on the network can claim a fresh install before you do. Setup only works while the database has no users. To get a new code, restart the API with `docker compose restart api`, or set `SETUP_TOKEN` in `deploy/.env` to a code of your choice. The same applies with a hosted database: it starts empty, and this screen creates the owner.
+Paste the code into the setup form and create the owner and workspace. Keep it out of URLs, chat,
+shell arguments and recorded sessions. The file is readable only by the API user. The API removes
+it after successful setup or an orderly shutdown. A crash can leave an obsolete file behind.
+Restarting the API replaces the generated code. Setup closes once any user exists.
+
+For multiple API instances, run just one until setup completes or supply the same strong
+`SETUP_TOKEN` to all of them. Use a private secret store or a protected `deploy/.env` file.
+After setup, remove the override and recreate the API containers. To replace a lost generated code
+before setup, run `docker compose --env-file deploy/.env restart api` and read the new file.
 
 To connect from the desktop app, enter this same web address. See the [desktop build and install guide](desktop.md#running-it).
 
@@ -49,7 +60,7 @@ To connect from the desktop app, enter this same web address. See the [desktop b
 Go to **Members → Invite people**. Knotworking is invite-only: there is no public sign-up, and only invited email addresses can create an account.
 
 - **With email configured** (`SMTP_URL`), invitations and password resets are emailed.
-- **Without email**, the invite dialog shows a link and a **QR code** to share. People can scan it with a phone or open the link. Each link works once and expires after 7 days. Messages also appear in `docker compose logs api`.
+- **Without email**, the invite dialog shows a link and a **QR code** to share. People can scan it with a phone or open the link. Each link works once and expires after 7 days. Use a private channel to share the link. The API discards unsent messages by default.
 
 ### Roles
 
@@ -62,7 +73,9 @@ Go to **Members → Invite people**. Knotworking is invite-only: there is no pub
 
 ### Removing access
 
-**Deactivate** signs the person out of every device immediately, blocks sign-in, and stops syncing their connected calendar. Their work stays attributed to them, and you can reactivate them later.
+**Deactivate** removes access to this workspace and keeps the person’s work attributed to them. If they belong to another active workspace, their sessions, sign-in and calendar polling can continue. When their last active membership ends, the API clears their sessions, blocks sign-in and stops scheduling calendar sync for them.
+
+Personal API tokens lose access to the deactivated workspace. They can still work in other workspaces. Reactivation restores access for tokens that have neither expired nor been revoked. Revoke unwanted tokens separately.
 
 ### Two-factor authentication
 
@@ -76,7 +89,9 @@ The secrets and backup codes are encrypted with `BETTER_AUTH_SECRET`, so keep th
 
 ### Forgotten passwords
 
-An admin chooses **Password reset link** on the member's row. The link is emailed if SMTP is configured, and always shown (with a QR code) so it can be shared directly. If email is configured, people can also use **Forgot password?** on the sign-in page themselves.
+An admin chooses **Password reset link** on the member’s row. The dialog shows the link and a QR code for private sharing, including when delivery fails. With SMTP configured, the API also tries to send the link by email. People can use **Forgot password?** on the sign-in page when email is available.
+
+If someone also belongs to another active workspace, workspace administrators and owners cannot issue a reset link for that account. Use **Forgot password?** with working email delivery.
 
 A reset link lets whoever holds it sign in as that person, including their connected calendar. So admins can only create links for members and guests, and only owners can create them for admins. The person's other sessions are signed out when the password changes, so they'll notice. Give the owner and admin roles only to people you trust with that.
 
@@ -89,7 +104,7 @@ A reset link lets whoever holds it sign in as that person, including their conne
 | `TRUSTED_ORIGINS`                                    | Other addresses for the same server, e.g. both an IP and a hostname, comma-separated                                                                                                                              |
 | `HTTP_PORT`                                          | Host port Caddy serves plain HTTP on (default 3000; use 80 with `DOMAIN`)                                                                                                                                         |
 | `HTTPS_PORT`                                         | Host port for HTTPS (default 443). Only published when `compose.https.yaml` is loaded                                                                                                                             |
-| `SETUP_TOKEN`                                        | Fixed first-run setup code, instead of a random one in the log. Leave the line out entirely to get a random one                                                                                                   |
+| `SETUP_TOKEN`                                        | Optional first-run code from your secret store. Leave unset to generate a private temporary file.                                                                                                                 |
 | `DATABASE_URL`                                       | Use a hosted database such as Neon's free tier instead of the bundled Postgres (see [database.md](database.md))                                                                                                   |
 | `MIGRATE_DATABASE_URL`                               | Direct (non-pooled) URL used only to apply migrations; falls back to `DATABASE_URL`. See [database.md](database.md)                                                                                               |
 | `DATABASE_POOL_SIZE`, `DATABASE_POOLED`              | Connections per API process (default 10) and a manual override for prepared statements behind poolers. See [database.md](database.md)                                                                             |
@@ -101,10 +116,10 @@ A reset link lets whoever holds it sign in as that person, including their conne
 
 Images in documents (and document covers) and files attached to tasks are stored by the API. By default they go to the **`uploads` Docker volume** (`/app/data/uploads` inside the `api` container, set by `UPLOAD_DIR`). Nothing needs configuring, but the volume must be backed up with the database (see [Backups](#6-backups)).
 
-- **Never public.** There are no public links: every download goes through `/api/v1/workspaces/<slug>/attachments/<id>/content` with the same sign-in session or API token and workspace-membership checks as the rest of the app. Guests can view and download but not upload or delete. Removing someone from the workspace stops their access to its files.
+- **Download access.** The content endpoint checks the session or API token and current permissions. Anyone holding a [signed download link](modules.md#attachments-on-module-records) can use it for five minutes without signing in. Redemption rechecks the issuing member’s current access and file availability. Treat the URL as a credential and keep it out of logs and shared channels.
 - **Size limit:** `UPLOAD_MAX_BYTES` (default 10 MB). Uploads stream through Caddy and the web app to the API, which stops reading and answers `413` once a file is over the limit. If you put another proxy in front of Caddy, allow request bodies of at least that size plus ~64 KB (nginx: `client_max_body_size 11m;`).
 - **What is shown inline:** only PNG, JPEG, GIF and WebP images whose bytes actually are one. Everything else, including SVG and HTML, is stored as a download (`Content-Disposition: attachment`, `application/octet-stream`, `X-Content-Type-Options: nosniff` and a sandboxing `Content-Security-Policy`), so an uploaded file can never run script on your domain.
-- **Deleting** a file removes its bytes from storage. Files attached to a task or document that is later deleted stop being served but are not removed from disk yet.
+- **Deleting** a file immediately blocks downloads and queues removal of the stored object. Replacing an unlocked file does the same for the previous version. Files on deleted tasks or documents stop being served but deleting the parent alone leaves the objects in storage.
 
 **S3-compatible storage** (AWS S3, Cloudflare R2, Backblaze B2, MinIO, …) instead of the volume:
 
@@ -120,7 +135,56 @@ S3_SECRET_ACCESS_KEY=…
 # S3_PREFIX=knotworking/      # optional key prefix
 ```
 
-Keep the bucket **private** (no public-read policy): the API signs each request itself and serves the bytes to signed-in users. Give the key access to that bucket only (`PutObject`, `GetObject`, `DeleteObject`). Uploads are held in the API's memory up to `UPLOAD_MAX_BYTES` before they are sent. Switching between disk and S3 does not move existing files; copy them across yourself (keys are `<workspace id>/<file id>` in both).
+Keep the bucket **private** (no public-read policy): the API signs each request itself and serves the bytes after checking access. Give the key access to that bucket only (`PutObject`, `GetObject`, `DeleteObject`). Uploads are held in the API's memory up to `UPLOAD_MAX_BYTES` before they are sent. Switching between disk and S3 does not move existing files; copy them across yourself (keys are `<workspace id>/<file id>` in both).
+
+### Attachment cleanup
+
+The API attempts deletion after commit. A separate worker runs at startup and every minute,
+including when notifications are off. It claims up to 50 due objects per pass. Failed attempts
+become eligible again after one minute. A worker interrupted during deletion releases its claim
+after five minutes. A missing object counts as success.
+
+Signed-in owners and admins can check `GET /api/v1/workspaces/<slug>/attachments/cleanup`.
+`pending` counts all outstanding objects, including the `failed` subset awaiting retry.
+`oldestQueuedAt` is null when the queue is empty. If it keeps growing older, check the upload mount
+or bucket, permissions and retention settings. Keep the same storage configuration across API
+instances and drain the queue before moving storage. A wrong mount or prefix can make a real
+object appear absent.
+
+Completion means the configured store acknowledged removal of the current object. Versioned S3
+buckets can keep previous versions behind a delete marker. Review noncurrent versions, replicas,
+snapshots and backups separately under your retention policy. Honour holds before requesting
+erasure or scheduling cleanup. The API has no internal hold register. After a restore, keep access
+closed until you have reapplied later erasure decisions and checked the restored uploads.
+
+#### Reconcile older files
+
+Migration `0177` creates an empty queue. For a known previously anonymised candidate, repeat the
+anonymisation request to scrub old rows and retry deletion. For a wider review, use the offline
+command below. It queues work for the API worker and prints counts only.
+
+1. Stop all API instances and other upload writers. Verify the database and storage belong to the
+   same installation. Use a protected operator directory for inventories. For one workspace, collect
+   the non-empty `attachments.storage_key` values, including deleted rows. Include keys whose file
+   is missing so old candidate metadata can still be cleared.
+2. Compare with completed files under `UPLOAD_DIR/<workspace UUID>/` or the current object inventory
+   under the configured S3 prefix. Strip the root or prefix. Use one `<workspace UUID>/<object UUID>`
+   per line, up to 1,000 distinct keys per batch. Exclude held, disputed and in-flight files.
+3. Run the preview from the Compose directory with the migrated API image. Set `WORKSPACE_ID` to
+   the workspace UUID. The preview classifies each key as live, historical, orphaned or pending.
+
+```bash
+docker compose --env-file deploy/.env run --rm -T api node dist/reconcile-attachments.js \
+  --workspace "$WORKSPACE_ID" < reviewed-keys.txt
+```
+
+4. Review the counts, then add `--apply` to queue deleted rows and files belonging to anonymised
+   candidates. Live rows are skipped. A missing row alone cannot prove an object is safe to erase.
+   Only for a separately reviewed list of confirmed orphan keys, add both `--apply` and
+   `--include-orphans`. Never pass a whole bucket inventory with that flag.
+5. Each batch commits together. Resume with the next batch or preview an interrupted batch again.
+   Already queued keys are skipped. Restart the API, check the queue and compare a fresh storage
+   inventory with the approved deletions. Dispose of the working lists under your retention policy.
 
 ### Email
 
@@ -136,9 +200,27 @@ MAIL_FROM=Knotworking <knotworking@example.com>
 - Use `smtps://` with port 465 (TLS from the first byte) or `smtp://` with port 587 (starts in plain text, then upgrades with STARTTLS if the server offers it). Check your provider's docs for which it uses.
 - URL-encode special characters in the username and password (`@` becomes `%40`).
 - **`MAIL_FROM` must be an address your provider accepts as a sender**: usually a verified sender address or an address on a domain you have verified. If it is unset or empty, Knotworking falls back to `Knotworking <no-reply@localhost>`, which almost every provider rejects, so no mail is delivered. Compose passes `MAIL_FROM` through only when it is set in `deploy/.env`.
-- If sending fails (wrong credentials, unreachable server, rejected sender), the invitation or reset is still created and the link is shown to the admin to share by hand. Check `docker compose --env-file deploy/.env logs api` for the SMTP error.
+- If sending fails (wrong credentials, unreachable server, rejected sender), the invitation or reset is still created and the link is shown to the admin to share by hand. The API records a delivery failure and may include a recognised error code. Check provider configuration and delivery status in the restricted mail administration console.
 
 Apply changes with `docker compose --env-file deploy/.env up -d`.
+
+### Log access and retention
+
+Restrict API, proxy, container and collector logs to authorised operators. Keep request and response
+bodies, cookies, authorisation headers and full URLs out of access logs and traces. Invitation,
+reset and download paths can themselves be credentials. Use route patterns and status codes.
+Set a retention period and enforce expiry on each host, collector, export and backup.
+
+Treat old logs as sensitive. Restrict access before reviewing copies or forwarding diagnostics.
+Restart an unclaimed installation to rotate a generated setup code, or replace a configured code
+and recreate the containers. Revoke exposed invitations and issue fresh ones. Reset links can remain
+usable for an hour. Follow your incident process for potentially exposed accounts. Remove historic
+copies when permitted, including rotated files and collector exports. Restrict retained backups until
+expiry and check restored log settings before reopening access.
+
+For local development with synthetic data only, set both `NODE_ENV=development` and
+`DEV_LOG_EMAILS=1` on the API to print undelivered plain-text mail, including links. This requires
+SMTP to be unset. Leave it off in shared environments. Production ignores the switch.
 
 ### AI agents (MCP)
 
@@ -277,7 +359,9 @@ docker exec restore-test psql -U postgres -d knotworking -c 'select count(*) fro
 docker rm -f restore-test && shred -u /tmp/restore.sql
 ```
 
-The `create role` line is needed because the dump assigns ownership to the `knotworking` role. The restore should finish without errors, and the count should match what you see in the app.
+The `create role` line is needed because the dump assigns ownership to the `knotworking` role. The restore should finish without errors. Compare the count with the source database at backup time, including soft-deleted tasks. This checks the database dump only.
+
+For a full recovery drill, isolate the restored stack from users, email and external integrations. Restore the original secrets and a separate copy of the uploads volume or bucket. Reapply erasures made since the backup, then verify sign-in, a known attachment download and denial of access to previously erased files. Check deletion jobs and object storage separately. Record the backup time, software version, checks and unresolved gaps before reopening access.
 
 ### Restore for real
 
@@ -303,7 +387,7 @@ age -d -i backup-key.txt uploads-DATE.tar.gz.age \
   | docker compose --env-file deploy/.env exec -T api tar -C /app/data/uploads -xzf -
 ```
 
-(The dump, upload backup and both restore flows above were run end to end against the compose stack; a restored install signed in, showed its tasks and served the restored attachment.)
+An earlier Compose restore verified sign-in, task display and a local attachment download. External storage recovery and reapplying later erasures need separate verification on your installation.
 
 ## Health checks
 
@@ -325,10 +409,10 @@ The `api`, `web` and `mcp` containers have Docker health checks, and `web` and `
 | Sign-in does nothing or says "invalid origin" | The browser address doesn't match `APP_URL`. Use the exact `APP_URL`, or add the other address to `TRUSTED_ORIGINS`.                                                                                                                       |
 | Everyone was signed out                       | `BETTER_AUTH_SECRET` changed (or was lost in a restore). Calendar connections made with the old secret also need to be reconnected.                                                                                                        |
 | Locked out as the only owner                  | Create a reset link from another owner or admin account. If there is none, run `docker compose exec db psql -U knotworking knotworking` and promote another member with `update workspace_members set role = 'owner' where user_id = '…';` |
-| Invites aren't emailed                        | `MAIL_FROM` is not a sender address your SMTP provider accepts (see [Email](#email)), or the `smtp://`/`smtps://` scheme doesn't match the port. The API log shows the SMTP error; meanwhile, share the invite link from the dialog.       |
+| Invites aren't emailed                        | `MAIL_FROM` is not a sender address your SMTP provider accepts (see [Email](#email)), or the `smtp://`/`smtps://` scheme doesn't match the port. Check the mail provider’s delivery status and share the link privately from the dialog.   |
 | `port is already allocated` on 443 or 80      | Something else uses the port. On a LAN, leave `COMPOSE_FILE` and `DOMAIN` unset (443 is then not published) and change `HTTP_PORT`. For HTTPS, free ports 80 and 443 or put your own proxy in front.                                       |
 | `POSTGRES_PASSWORD` is missing a value        | Set it in `deploy/.env` (`openssl rand -hex 24`). There is intentionally no default.                                                                                                                                                       |
-| Lost the setup link                           | `docker compose --env-file deploy/.env restart api`, then check `logs api` for a new one                                                                                                                                                   |
+| Lost the setup code                           | Follow [first-run setup](#1-install) to rotate the generated code or replace your configured `SETUP_TOKEN`                                                                                                                                 |
 | Logs                                          | `docker compose --env-file deploy/.env logs -f api web caddy`                                                                                                                                                                              |
 
 Inbound email-to-task is configured independently of outgoing SMTP. See [Intake and triage](intake.md#inbound-email-relay).

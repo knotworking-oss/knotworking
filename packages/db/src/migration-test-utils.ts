@@ -27,6 +27,7 @@ export const MIGRATION_CHECKPOINTS = [
   "0149_retail",
   "0161_planner_window_perf",
   "0163_facility_foundation",
+  "0177_attachment_deletions",
 ] as const;
 
 interface JournalEntry {

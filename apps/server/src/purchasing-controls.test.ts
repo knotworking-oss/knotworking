@@ -11,7 +11,7 @@ const mail = {
   fail: false as boolean,
   sent: [] as MailMessage[],
   async send(message: MailMessage) {
-    if (mail.fail) throw new Error("connect ECONNREFUSED 127.0.0.1:2525");
+    if (mail.fail) throw Object.assign(new Error("private SMTP response"), { code: "ECONNREFUSED" });
     mail.sent.push(message);
   },
 } satisfies Mailer & { fail: boolean; sent: MailMessage[] };

@@ -8,7 +8,7 @@ import { defineConfig } from "tsup";
 export const runtimeExternals = ["@electric-sql/pglite", "postgres", "nodemailer", "pdfkit"];
 
 export default defineConfig({
-  entry: ["src/index.ts", "src/migrate.ts"],
+  entry: ["src/index.ts", "src/migrate.ts", "src/reconcile-attachments.ts"],
   format: ["esm"],
   target: "node22",
   platform: "node",

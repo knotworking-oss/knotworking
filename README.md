@@ -8,7 +8,7 @@ Use Knotworking in a browser or through the [Tauri desktop app](#desktop-app). T
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **Tasks**               | Teams with custom workflows, priorities, labels, estimates, subtasks; list and board views                                                                                                                              |
 | **Projects**            | Cross-team projects with status, health, lead, dates and live progress                                                                                                                                                  |
-| **Calendar**            | Team meetings with two-way Google Calendar and Outlook / Microsoft 365 sync, RSVPs, video links and linked notes                                                                                                        |
+| **Calendar**            | Opt-in team meetings, RSVPs, video links and notes. Two-way Google Calendar and Outlook / Microsoft 365 sync awaits live provider testing.                                                                              |
 | **Docs**                | Nested wiki pages with block-based rich content                                                                                                                                                                         |
 | **Manufacturing**       | Opt-in modules: items and suppliers, recipes, SOPs, stock, demand, production, HACCP, quality, purchasing and invoices, costing, site programmes, and labels and nutrition (see [docs/modules.md](docs/modules.md))     |
 | **Workforce**           | Opt-in modules: the staff register, training matrix and sign-off, attendance with a tablet kiosk, payroll export and roll calls, and recruitment with a pipeline board, blind interview feedback and hiring into People |
@@ -40,14 +40,14 @@ cp deploy/env.example deploy/.env   # set APP_URL, BETTER_AUTH_SECRET, and POSTG
 docker compose --env-file deploy/.env up -d --build
 ```
 
-Follow the [HTTPS setup](docs/self-hosting.md#4-https-on-a-public-server) before exposing Knotworking to the internet. The [self-hosting guide](docs/self-hosting.md) also covers invites, updates, and backups.
+Create the owner at `/setup` using the [private setup code](docs/self-hosting.md#1-install). Follow the [HTTPS setup](docs/self-hosting.md#4-https-on-a-public-server) before exposing Knotworking to the internet. The [self-hosting guide](docs/self-hosting.md) also covers invites, updates, and backups.
 
 ### Accounts and access
 
 Sign-in is handled by [Better Auth](https://www.better-auth.com), running inside the API. It's self-hosted and free, with accounts stored in your own database. Access is managed:
 
 - Knotworking is **invite-only**. Admins invite people by email with a role (owner, admin, member or guest), and only invited addresses can create an account.
-- **Deactivating** someone signs them out everywhere and blocks sign-in.
+- **Deactivating** someone removes access to that workspace. When their last active membership ends, they are signed out and cannot sign back in. See [access and token reactivation](docs/self-hosting.md#removing-access).
 - Admins can create **password-reset links**. Email (SMTP) is optional: without it, admins share links from the Members page by copying them or showing a **QR code**.
 - People sign in with **email and password**. **Google, Microsoft and GitHub** sign-in can be added, and still only work for invited addresses.
 

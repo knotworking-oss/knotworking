@@ -105,7 +105,7 @@ The 409 body also carries the stored document, so a client can show or merge it 
 
 When the field is absent the update is unconditional (last write wins on the whole title and body; this is what a client that doesn't send it, or MCP `update_document` with `content` and no `expected_updated_at`, gets). The web editor and the MCP server's `append` send it. `expectedUpdatedAt` is a precondition only and is never persisted. Every document update advances `updatedAt` by at least one millisecond, so two writes in the same millisecond still invalidate each other's precondition.
 
-**There is no merging and no real-time co-editing** (no Yjs/CRDT): two people typing in the same page are not shown each other's cursor or changes. The guarantee is that a save never silently replaces content the saver hasn't seen. Document content is not in the bootstrap or the sync log's client view, so an open editor is not updated when someone else saves; it finds out when its own next save is refused.
+**There is no merging and no real-time co-editing** (no Yjs/CRDT): two people typing in the same page are not shown each other's cursor or changes. The guarantee is that a save never silently replaces content the saver hasn't seen. The bootstrap and the web app’s projected snapshot omit document content. An open editor detects a conflicting save on its next write. The underlying sync feed still carries full document bodies.
 
 **Web editor** (`components/document-editor.tsx`, `lib/doc-save.ts`). The page passes the loaded `updatedAt`; `createDocSaver` sends it with every autosave PATCH and adopts each response's `updatedAt` as the next precondition, so one editor's rapid autosaves (the `useAutosave` queue sends one request at a time) chain without conflicts. On a 409 the saver compares the stored title and body with the version the edit was based on, for the fields being written: if only something else changed (the page was moved, or retitled while you edit the body) it rebases and retries silently; if the title or body you are saving was changed it throws `DocumentConflictError`, writes nothing and `useAutosave` pauses (status `conflict`, no retry loop, no toast) while keeping the unsaved changes. The page then shows "This page was changed by someone else" with two actions: **Reload their version** (drops the unsaved text, loads the stored version, saving resumes on top of it) and **Keep my version as a copy** (creates a sibling page "<title> (my version)" with the text on screen, then loads theirs; if the copy fails the conflict stays open and nothing is lost). Unsaved text is only lost by choosing Reload, or by navigating away or closing the tab while the notice is showing (the browser asks before closing).
 
@@ -301,6 +301,8 @@ Phase 1 of [the multi-site plan](plans/multi-site.md) stores the zone and shows 
 
 ## Sync protocol
 
+**Retention.** The 100-revision limit applies to document history. The separate sync log can retain every document body, task description, comment body and attachment filename sent in earlier upserts, even after deletion. It has no general expiry. An authorised client can replay these entries. See the [retention inventory and compatibility plan](plans/sync-retention.md).
+
 Every mutation runs in a transaction that also appends to `sync_changes`:
 
 ```
@@ -380,12 +382,12 @@ Over plain HTTP/1.1 (`next dev`, or Caddy on `:80` on a LAN) a browser allows ab
 
 - **No public sign-up** (`disableSignUp`). Accounts are created by first-run setup (`POST /v1/public/setup`, only while there are no users) or by accepting an invitation (`/v1/public/invitations/:token/accept`). Invitation tokens are random 32-byte values; only their SHA-256 hash is stored, and they expire after 7 days.
 - **OAuth sign-ups** (Google, Microsoft or GitHub, optional) pass through a `user.create.before` hook that requires a provider-verified email with a pending invitation. No provider is "trusted" for implicit account linking, so an unverified email can't take over an existing account.
-- **First-run setup** needs a one-time code printed in the API log, and runs under an advisory lock so only one setup can succeed.
+- **First-run setup** uses a one-time code from a private temporary file or `SETUP_TOKEN` and runs under an advisory lock so only one setup can succeed.
 - **CSRF**: cookie-authenticated `/v1` writes must carry an `Origin` matching `APP_URL` (or `TRUSTED_ORIGINS`), on top of `SameSite=Lax` cookies.
 - **Client IP** (for rate limits): the web proxy derives it from `TRUSTED_PROXIES` hops of `X-Forwarded-For` (Caddy in `compose.yaml`), strips anything the browser sent, and passes it to the API in `x-knotworking-client-ip`.
-- **Deactivation** soft-deletes the workspace membership and deletes the user's sessions. A `session.create.before` hook blocks sign-in for users with no active membership.
+- **Deactivation** soft-deletes the workspace membership. The API deletes the user’s sessions only when no active membership remains. A `session.create.before` hook blocks sign-in for users with no active membership.
 - **Roles** (`owner`, `admin`, `member`, `guest`) are per workspace. Admin routes use `requireAdmin`; writes use `requireWriter` (guests are read-only and don't receive teammates' emails); only owners can manage owners (or task admins' reset links); and the last owner can't be demoted or removed.
-- **Password reset** links are created by Better Auth. Admins can generate one for a member, and it's returned to them as well as emailed when SMTP is configured.
+- **Password reset** links are created by Better Auth. An authorised administrator can generate a link for another account confined to that workspace. The API returns the link for direct sharing and reports whether SMTP accepted the message.
 - **Two-factor sign-in** (authenticator app and backup codes) is optional per account and can be required per workspace; see below.
 
 ### Two-factor sign-in
@@ -409,7 +411,7 @@ Personal API tokens let non-browser agents (the MCP server, scripts) call the AP
 
 - **Format:** `knw_` + 32 random bytes as base64url, sent as `Authorization: Bearer knw_…` to any route guarded by `requireSession`. The plaintext is returned **once**, in the creation response. Only its SHA-256 hash is stored (as for invitation tokens), plus the first 8 characters (`prefix`) for display. `lastUsedAt` is refreshed at most every 5 minutes.
 - **Scopes:** `read` allows only `GET`/`HEAD`/`OPTIONS`; any other method is refused with `403 token_read_only`. `write` acts with the owner's full permissions, and the owner's workspace role still applies (`workspaceAccess`, `requireWriter`), so a guest's write token is still read-only.
-- **Never reaches Better Auth:** `requireSession` resolves `knw_` values itself, and `/api/auth/*` refuses them (`403 token_not_allowed`). Unknown, revoked and expired tokens get `401 unauthenticated`, and so do tokens whose owner has no active workspace membership (the sign-in rule), so deactivating a member also stops their tokens. Deleting a user deletes their tokens.
+- **Never reaches Better Auth:** `requireSession` resolves `knw_` values itself, and `/api/auth/*` refuses them (`403 token_not_allowed`). Unknown, revoked and expired tokens get `401 unauthenticated`, and so do tokens whose owner has no active workspace membership (the sign-in rule), so deactivation blocks access to that workspace. Unexpired, unrevoked tokens can work there again after reactivation. Deleting a user deletes their tokens.
 - **Managing tokens needs a real session.** The `/v1/me/api-tokens` routes answer `403 session_required` to a token, so a leaked token can't mint more.
 - **Tokens never get admin routes:** `requireAdmin` answers `403 token_not_allowed` whatever the owner's role. The same code covers personal calendar data: `/v1/calendar/*`, the combined calendar view (`GET /v1/workspaces/:slug/calendar`) and importing a calendar event (`POST …/meetings/import`).
 - **Facility allowlist:** `facilities` (facility ids, or null for no limit) on `POST /v1/me/api-tokens` and `PATCH /v1/me/api-tokens/:id`, sessions only. At each request the token sees the facilities that are on its list **and** visible to its owner now (`resolveFacilityAccess`), so it can never reach past its owner, even after the owner loses a facility. Settings → API tokens offers only the creator's visible facilities and keeps ids from other workspaces on the list.

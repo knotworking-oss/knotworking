@@ -622,14 +622,16 @@ export function CandidateActions({
       {erasing && (
         <FormDialog
           title="Anonymise this candidate?"
-          description="Their name, contact details, source and notes, the free text of their history, feedback and offers, and their files are erased for good. Ratings, stages and dates stay. Use this for an erasure request."
+          description="This clears their name, contact details, source, notes and free text from their history, feedback and offers. Files become inaccessible immediately. Storage cleanup can take longer. Ratings, stages and dates stay."
           submitLabel="Anonymise"
           onClose={() => setErasing(false)}
           onSubmit={async () => {
-            await unwrap(
+            const result = await unwrap(
               recruitmentApi().candidates[":id"].anonymise.$post({ param: { slug, id: candidate.id } }),
             );
-            return "Candidate anonymised";
+            return result.fileCleanup === "pending"
+              ? "Candidate anonymised. File deletion is pending."
+              : "Candidate anonymised";
           }}
         >
           <p className="text-sm text-muted-foreground">This can&apos;t be undone.</p>
@@ -1261,8 +1263,9 @@ export function RecruitmentSettingsForm({
             onChange={(e) => setMonths(e.target.value)}
           />
           <FieldDescription>
-            A candidate whose applications were all rejected or withdrawn this long ago is anonymised by the
-            daily sweep: name, contact details, notes and files are erased. Leave empty to keep them.
+            The notification sweep anonymises candidates after this many months without an application or
+            since their last rejection or withdrawal. Active and hired candidates are excluded. Leave empty to
+            keep them.
           </FieldDescription>
         </Field>
       </fieldset>

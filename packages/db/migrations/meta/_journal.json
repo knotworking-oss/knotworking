@@ -1121,6 +1121,13 @@
       "when": 1797066000005,
       "tag": "0176_sop_facility_targets",
       "breakpoints": true
+    },
+    {
+      "idx": 160,
+      "version": "7",
+      "when": 1797153883209,
+      "tag": "0177_attachment_deletions",
+      "breakpoints": true
     }
   ]
 }

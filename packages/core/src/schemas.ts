@@ -401,8 +401,8 @@ export const workspaceModuleSettingsSchema = z.object({
 const password = z.string().min(10, "Use at least 10 characters").max(256);
 
 export const setupSchema = z.object({
-  /** One-time code printed in the API log on a fresh install. */
-  token: z.string().trim().min(1, "Enter the setup code from the API log"),
+  /** One-time code supplied by the server operator. */
+  token: z.string().trim().min(1, "Enter your setup code"),
   workspaceName: z.string().trim().min(1).max(80),
   preset: z.enum(workspacePresets).optional(),
   name: z.string().trim().min(1).max(120),

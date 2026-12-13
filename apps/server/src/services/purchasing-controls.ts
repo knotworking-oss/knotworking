@@ -21,7 +21,7 @@ import {
 import { and, eq, isNull } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { assertFacilityAccess } from "../middleware/facilities";
-import type { Mailer } from "../mailer";
+import { reportMailFailure, type Mailer } from "../mailer";
 import {
   findOrder,
   findSupplier,
@@ -190,8 +190,8 @@ export async function emailOrder(
       await mailer.send({ to, subject: content.subject, text: content.text, html: content.html });
       emailed = true;
     } catch (err) {
-      console.error(`[mail] couldn't send ${order.reference} to ${to}:`, err);
-      mailError = `The email couldn't be sent (${err instanceof Error ? err.message : "unknown error"}).`;
+      const diagnostic = reportMailFailure("purchase order", err);
+      mailError = `The email couldn't be sent${diagnostic}.`;
     }
   }
 

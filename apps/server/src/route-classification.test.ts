@@ -632,6 +632,7 @@ const ROUTES: Record<string, Classification> = {
   // Attachments: workspace data. A read token may download; uploads and deletes need write scope
   // (and a non-guest role).
   // GET lists a module record's files (needs read on its module); POST/DELETE check write/manage there.
+  "GET /v1/workspaces/:slug/attachments/cleanup": "token-forbidden",
   "GET /v1/workspaces/:slug/attachments": "token-ok",
   "POST /v1/workspaces/:slug/attachments": "token-ok",
   "GET /v1/workspaces/:slug/attachments/:id": "token-ok",

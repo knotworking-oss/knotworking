@@ -175,7 +175,7 @@ export function MembersManager({
         title: `Password reset link for ${m.name}`,
         description: emailed
           ? `We emailed this link to ${m.email}. It works once and expires in 1 hour.`
-          : `Email isn't configured, so share this link with ${m.name} yourself. It works once and expires in 1 hour.`,
+          : `Email wasn't sent. Share this link privately with ${m.name}. It works once and expires in 1 hour.`,
         url,
         filename: `knotworking-password-reset`,
       });
@@ -488,8 +488,9 @@ export function MembersManager({
           <DialogHeader>
             <DialogTitle>Deactivate {confirm?.name}?</DialogTitle>
             <DialogDescription>
-              They&apos;ll be signed out everywhere and can&apos;t sign in. Their tasks, docs and comments
-              stay. You can reactivate them at any time.
+              They&apos;ll lose access to this workspace. If it&apos;s their last active workspace,
+              they&apos;ll also be signed out. Their work stays here. Reactivating them can restore access
+              through existing API tokens.
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

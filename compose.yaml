@@ -66,6 +66,8 @@ services:
       SETUP_TOKEN:
       # Only for deliberately loading the demo data into a non-local database.
       ALLOW_DEMO_SEED:
+      # 1 = store sync history without record bodies; breaks legacy-format /sync clients (docs/self-hosting.md).
+      KNOTWORKING_SYNC_SUMMARY_CUTOVER:
       # Where the API reaches the MCP server for the assistant's tools (docs/assistant.md).
       MCP_INTERNAL_URL: http://mcp:4100/mcp
       # Per-token API requests per minute (personal API tokens only; 0 = off). Counted per API process.

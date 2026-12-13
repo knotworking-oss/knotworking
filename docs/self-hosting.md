@@ -109,6 +109,7 @@ A reset link lets whoever holds it sign in as that person, including their conne
 | `MIGRATE_DATABASE_URL`                               | Direct (non-pooled) URL used only to apply migrations; falls back to `DATABASE_URL`. See [database.md](database.md)                                                                                               |
 | `DATABASE_POOL_SIZE`, `DATABASE_POOLED`              | Connections per API process (default 10) and a manual override for prepared statements behind poolers. See [database.md](database.md)                                                                             |
 | `ALLOW_DEMO_SEED`                                    | Lets `pnpm db:seed` load the public demo workspace into a non-local database. Ignored when `NODE_ENV=production`. Never set it on a real deployment                                                               |
+| `KNOTWORKING_SYNC_SUMMARY_CUTOVER`                   | `1` stores sync history without document, task, comment and attachment bodies. Breaks API clients that read bodies from `/sync`. See [Sync history cutover](#sync-history-cutover)                                |
 | `UPLOAD_MAX_BYTES`                                   | Largest single attachment in bytes (default `10485760`, 10 MB; at most 1 GiB). See [File uploads](#file-uploads)                                                                                                  |
 | `UPLOAD_STORAGE`, `S3_*`                             | Keep attachments in an S3-compatible bucket instead of the `uploads` volume. See [File uploads](#file-uploads)                                                                                                    |
 
@@ -283,6 +284,29 @@ docker compose --env-file deploy/.env up -d --build
 Database migrations run automatically when the API container starts.
 
 > **Issues became tasks.** The update that renamed issues to tasks also removed task codes like `ENG-42`. Your data is kept: the migration renames the tables in place. Links that used the old codes (`/acme/issue/ENG-42`) no longer work, so copy fresh links from the task page.
+
+### Sync history cutover
+
+Optional, and not needed to update. The workspace sync log (`sync_changes`) keeps a copy of every document body, task description, comment and attachment filename written so far, even after the record is deleted, because older clients read them from `GET /sync`. The current web and desktop apps don't: they ask for `/sync?format=summary` and read bodies through the authorised detail endpoints. The cutover stops storing those copies and removes the ones already stored. See [the retention plan](plans/sync-retention.md).
+
+Only cut over when no client still needs bodies from `/sync`: every browser and desktop app on this version or later (they pick it up on reload), and any script or integration using a personal API token switched to `format=summary` plus `GET /documents/:id`, `GET /tasks/:id`, `GET /tasks/:id/comments` and the attachment lists. After the cutover, the default (legacy) format returns the same rows without bodies.
+
+1. Set `KNOTWORKING_SYNC_SUMMARY_CUTOVER=1` in `deploy/.env` and restart the API (`docker compose --env-file deploy/.env up -d`). New changes are stored without bodies from then on.
+2. From a checkout of the same version with Node 22 and pnpm, point `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) at the database and dry-run the backfill. It reports how many rows and bytes each field holds (never the content) and changes nothing:
+
+   ```bash
+   pnpm db:sync-summary-backfill
+   ```
+
+3. Apply it. It refuses without the cutover variable. It works in batches of 500 rows per transaction (`--batch-size`), and `--max-batches=N` stops early and prints a `--resume=<workspace>:<cursor>` position to continue from. Ids, order, actions and facility stamps are kept, so connected clients carry on from their cursor.
+
+   ```bash
+   KNOTWORKING_SYNC_SUMMARY_CUTOVER=1 pnpm db:sync-summary-backfill --apply
+   ```
+
+4. Run the dry run again: it should report `"rows": 0`.
+
+Backups taken before the cutover still hold the bodies. After restoring one, repeat steps 2 to 4 before letting people back in, and expire old backups under your retention policy. Undoing the cutover (unsetting the variable) makes new changes carry bodies again; stripped history can't be restored.
 
 ## 6. Backups
 

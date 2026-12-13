@@ -101,3 +101,45 @@ describe("sales read models", () => {
     expect(shouldRefreshModulePage("/acme/sales/prices", change("sales_price"))).toBe(true);
   });
 });
+
+describe("task comment invalidations (summary sync)", () => {
+  const comment = (action: "upsert" | "delete", data: Record<string, unknown> | null): SyncChange[] => [
+    {
+      id: "1",
+      entity: "comment",
+      entityId: "c1",
+      action,
+      data,
+      actorId: null,
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  it("reloads the open task's thread from a body-less summary row", () => {
+    const summary = comment("upsert", { id: "c1", taskId: "t1", parentId: null, authorId: "u1" });
+    expect(shouldRefreshModulePage("/acme/task/t1", summary)).toBe(true);
+    expect(shouldRefreshModulePage("/acme/task/t2", summary)).toBe(false);
+  });
+  it("reloads an open task page on a comment tombstone, which names no task", () => {
+    expect(shouldRefreshModulePage("/acme/task/t1", comment("delete", null))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/docs/d1", comment("delete", null))).toBe(false);
+  });
+});
+
+describe("open document deletion", () => {
+  const doc = (action: "upsert" | "delete", entityId: string): SyncChange[] => [
+    {
+      id: "1",
+      entity: "document",
+      entityId,
+      action,
+      data: null,
+      actorId: null,
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  it("reloads only the deleted document's page, never on edits", () => {
+    expect(shouldRefreshModulePage("/acme/docs/d1", doc("delete", "d1"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/docs/d1", doc("delete", "d2"))).toBe(false);
+    expect(shouldRefreshModulePage("/acme/docs/d1", doc("upsert", "d1"))).toBe(false);
+  });
+});

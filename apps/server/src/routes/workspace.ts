@@ -5,6 +5,7 @@ import {
   searchQuerySchema,
   sniffImageType,
   summarizeModules,
+  summarizeSyncChange,
   SYNC_NUDGE_EVENT,
   syncQuerySchema,
   type SyncChange,
@@ -126,7 +127,7 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
     return c.json(payload);
   })
   .get("/sync", validate("query", syncQuerySchema), async (c) => {
-    const { after, limit } = c.req.valid("query");
+    const { after, limit, format } = c.req.valid("query");
     const payload = await c.var.db.transaction(async (tx) => {
       const modules = await replicaAccess(tx, c);
       const facilities = await replicaFacilities(tx, c);
@@ -147,6 +148,9 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
       changes = await filterPlanChanges(tx, c.var.workspace.id, facilities, changes);
       changes = await hideInvisibleWorkCentreRefs(tx, c.var.workspace.id, facilities, changes);
       if (viewer.role === "guest") changes = changes.map(hideEmails);
+      // Last, so every access filter above sees the same row as in the legacy format: summary rows
+      // keep the routing fields those filters read, and only the bodies are left out.
+      if (format === "summary") changes = changes.map(summarizeSyncChange);
       return { changes, ...page };
     }, replicaRead);
     return c.json(payload);

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { syncFormats } from "./sync-summary";
 
 /**
  * Sync protocol
@@ -9,7 +10,8 @@ import { z } from "zod";
  *
  *   1. Bootstrap: `GET /v1/workspaces/:slug/bootstrap` → full snapshot + `cursor`.
  *   2. Catch up:  `GET /v1/workspaces/:slug/sync?after=<cursor>` → ordered changes
- *      (upserts carry the full entity; deletes are tombstones).
+ *      (upserts carry the full entity; deletes are tombstones). `&format=summary` leaves
+ *      record bodies out (see ./sync-summary); our own clients ask for it.
  *   3. Apply changes to a local store (`SyncStore` in ./sync-store: memory on web
  *      today; SQLite on desktop and mobile later) and persist the new cursor.
  *   4. Stay current: `GET /v1/workspaces/:slug/events` is a server-sent event
@@ -309,6 +311,8 @@ export interface SyncPage {
 export const syncQuerySchema = z.object({
   after: z.string().regex(/^\d+$/).default("0"),
   limit: z.coerce.number().int().min(1).max(1000).default(500),
+  /** `summary` leaves document, task, comment and attachment bodies out. Default: legacy full rows. */
+  format: z.enum(syncFormats).default("full"),
 });
 
 /** SSE event name on `/events`: the workspace's sync log advanced. */

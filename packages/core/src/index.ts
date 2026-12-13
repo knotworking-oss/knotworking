@@ -68,6 +68,7 @@ export * from "./micronutrients";
 export * from "./org-chart";
 export * from "./notifications";
 export * from "./sync-store";
+export * from "./sync-summary";
 export * from "./workspace-slugs";
 export * from "./search";
 export * from "./task-relations";

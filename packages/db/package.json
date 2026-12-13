@@ -15,6 +15,7 @@
     "migrate": "tsx --env-file-if-exists=../../.env src/scripts/migrate.ts",
     "seed": "tsx --env-file-if-exists=../../.env src/scripts/seed.ts",
     "reset": "tsx --env-file-if-exists=../../.env src/scripts/reset.ts",
+    "sync:summary-backfill": "tsx --env-file-if-exists=../../.env src/scripts/sync-summary-backfill.ts",
     "studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit --checkers 1",
     "test": "vitest run"

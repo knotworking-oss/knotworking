@@ -86,7 +86,9 @@ export function deleteWhere(tables: SyncTables, entity: string, match: (row: Syn
 
 /**
  * Applies sync changes in order. Idempotent: an upsert replaces the row with
- * the full entity, a delete removes it, so replaying a change is harmless.
+ * the entity as sent (a full row, or a summary row without its body: never
+ * merged, so no older body survives), a delete removes it, so replaying a
+ * change is harmless.
  * Upserts of soft-deleted rows (`deletedAt` set) count as deletes.
  */
 export function applyChanges(tables: SyncTables, changes: readonly SyncChange[]): SyncTables {

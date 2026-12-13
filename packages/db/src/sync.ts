@@ -1,5 +1,6 @@
 import {
   facilityStampProblem,
+  summarizeSyncData,
   type SyncAction,
   type SyncChange,
   type SyncEntityType,
@@ -7,6 +8,7 @@ import {
 import { and, asc, eq, gt, max, sql } from "drizzle-orm";
 import type { Executor, Transaction } from "./client";
 import { syncChanges } from "./schema";
+import { syncSummaryCutover } from "./sync-summary-backfill";
 
 export interface ChangeInput {
   entity: SyncEntityType;
@@ -53,6 +55,9 @@ export async function recordChanges(
 ): Promise<bigint> {
   if (changes.length === 0) return 0n;
   if (checkStamps) assertFacilityStamps(changes);
+  // After the cutover (docs/plans/sync-retention.md) the log stores summary rows only: no
+  // document, task, comment or attachment bodies. Before it, legacy clients still read them here.
+  const summaries = syncSummaryCutover();
   await lockWorkspaceLog(tx, workspaceId);
   const rows = await tx
     .insert(syncChanges)
@@ -63,7 +68,7 @@ export async function recordChanges(
         entity: c.entity,
         entityId: c.entityId,
         action: c.action,
-        data: c.action === "delete" ? null : (toJson(c.data) ?? null),
+        data: c.action === "delete" ? null : storedData(c.entity, toJson(c.data) ?? null, summaries),
         facilityId: c.facilityId ?? null,
       })),
     )
@@ -128,6 +133,10 @@ export async function getLatestCursor(db: Executor, workspaceId: string): Promis
     .from(syncChanges)
     .where(eq(syncChanges.workspaceId, workspaceId));
   return (row?.value ?? 0).toString();
+}
+
+function storedData(entity: string, data: Record<string, unknown> | null, summaries: boolean) {
+  return data && summaries ? summarizeSyncData(entity, data) : data;
 }
 
 /** Normalise Dates/bigints so the payload matches what clients receive over JSON. */

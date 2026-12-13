@@ -3,6 +3,7 @@
   "ui": "tui",
   "globalDependencies": ["tsconfig.base.json"],
   "globalEnv": [
+    "ACCOUNTING_DISPATCH_INTERVAL_SECONDS",
     "API_TOKEN_READ_LIMIT_PER_MINUTE",
     "API_TOKEN_WRITE_LIMIT_PER_MINUTE",
     "API_URL",
@@ -33,12 +34,14 @@
     "MICROSOFT_TENANT_ID",
     "MIGRATIONS_DIR",
     "NODE_ENV",
+    "NOTIFICATION_SWEEP_INTERVAL_SECONDS",
     "PORT",
     "SETUP_TOKEN",
     "SMTP_URL",
     "SYNC_RETENTION_DAYS",
     "TRUSTED_ORIGINS",
-    "TRUSTED_PROXIES"
+    "TRUSTED_PROXIES",
+    "UPLOAD_MAX_BYTES"
   ],
   "tasks": {
     "build": {

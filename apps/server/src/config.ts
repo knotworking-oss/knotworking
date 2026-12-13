@@ -1,25 +1,9 @@
-import { parseActiveModules } from "@knotworking/core";
-import { DEFAULT_UPLOAD_MAX_BYTES } from "@knotworking/core";
-import { syncRetentionDays } from "@knotworking/db";
-import { DEFAULT_TOKEN_READS_PER_MINUTE, DEFAULT_TOKEN_WRITES_PER_MINUTE } from "./middleware/rate-limit";
+import { API_INT_SETTINGS, parseActiveModules, readIntSetting, readIntSettings } from "@knotworking/core";
 import { defaultUploadDir, type StorageConfig } from "./storage";
 
 /** It signs sessions and encrypts stored OAuth tokens, so a short one is brute-forceable. */
 const MIN_SECRET_LENGTH = 32;
 const DEVELOPMENT_SECRET = "knotworking-development-secret-do-not-use-in-production";
-
-/**
- * A non-negative integer setting (`0` usually means "off"). Unset or blank gives the default; a
- * typo is an error rather than a silently different limit.
- */
-function limitSetting(env: NodeJS.ProcessEnv, name: string, fallback: number) {
-  const raw = env[name]?.trim();
-  if (!raw) return fallback;
-  const value = Number(raw);
-  if (!Number.isInteger(value) || value < 0)
-    throw new Error(`${name} must be a whole number, 0 or more (0 turns the limit off); got "${raw}"`);
-  return value;
-}
 
 /** Reads server configuration from the environment (see .env.example). */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
@@ -52,10 +36,31 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
   const intakeEmailSecret = env.INTAKE_EMAIL_SECRET?.trim() || undefined;
   if (intakeEmailSecret && intakeEmailSecret.length < 32)
     throw new Error("INTAKE_EMAIL_SECRET must be at least 32 characters");
+  // Whole-number settings (range, unit and what 0 means: API_INT_SETTINGS, docs/self-hosting.md),
+  // with every invalid one named in a single startup error.
+  const s = API_INT_SETTINGS;
+  const n = readIntSettings(env, {
+    port: s.port,
+    apiTokenReadsPerMinute: s.apiTokenReadsPerMinute,
+    apiTokenWritesPerMinute: s.apiTokenWritesPerMinute,
+    calendarSyncIntervalSeconds: s.calendarSyncIntervalSeconds,
+    notificationSweepIntervalSeconds: s.notificationSweepIntervalSeconds,
+    accountingDispatchIntervalSeconds: s.accountingDispatchIntervalSeconds,
+    syncRetentionDays: s.syncRetentionDays,
+    uploadMaxBytes: s.uploadMaxBytes,
+  });
+  const mcpInternalUrl = env.MCP_INTERNAL_URL?.trim() || undefined;
+  let mcpPort = 0;
+  if (!mcpInternalUrl) {
+    mcpPort = readIntSetting(env, s.mcpPort);
+    // A free port picked by the MCP process can't be known here.
+    if (mcpPort === 0)
+      throw new Error("MCP_PORT=0 needs MCP_INTERNAL_URL to say where the MCP server listens");
+  }
   return {
     xero,
     intakeEmailSecret,
-    port: Number(env.PORT ?? 4000),
+    port: n.port,
     hostname: env.API_HOST?.trim() || "127.0.0.1",
     appUrl,
     /** Extra origins allowed to sign in (e.g. a second hostname for the same server). */
@@ -79,30 +84,30 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
      * Where this process reaches the MCP server, for the assistant's tools (docs/assistant.md). In
      * compose it is the `mcp` service; its host must be in the MCP server's `MCP_ALLOWED_HOSTS`.
      */
-    assistantMcpUrl: env.MCP_INTERNAL_URL?.trim() || `http://127.0.0.1:${env.MCP_PORT ?? 4100}/mcp`,
+    assistantMcpUrl: mcpInternalUrl ?? `http://127.0.0.1:${mcpPort}/mcp`,
     /** Requests per minute per personal API token, per API process (`0` = off). Sessions are not limited. */
     apiTokenRateLimit: {
-      reads: limitSetting(env, "API_TOKEN_READ_LIMIT_PER_MINUTE", DEFAULT_TOKEN_READS_PER_MINUTE),
-      writes: limitSetting(env, "API_TOKEN_WRITE_LIMIT_PER_MINUTE", DEFAULT_TOKEN_WRITES_PER_MINUTE),
+      reads: n.apiTokenReadsPerMinute,
+      writes: n.apiTokenWritesPerMinute,
     },
-    /** How often connected calendars are polled for changes. */
-    calendarSyncIntervalMs: Math.max(60, Number(env.CALENDAR_SYNC_INTERVAL_SECONDS ?? 300)) * 1000,
+    /** How often connected calendars are polled for changes (60 seconds at least). Default 5 minutes. */
+    calendarSyncIntervalMs: n.calendarSyncIntervalSeconds * 1000,
     /**
      * How often the due-date notification sweep runs in this process (`0` turns it off, e.g. on all
      * but one of several API instances, though running it on each is safe). Default 15 minutes.
      */
-    notificationSweepIntervalMs: limitSetting(env, "NOTIFICATION_SWEEP_INTERVAL_SECONDS", 900) * 1000,
+    notificationSweepIntervalMs: n.notificationSweepIntervalSeconds * 1000,
     /**
      * How often queued accounting postings are sent through installed adapters (`0` turns it off).
      * Only runs when the accounting module is on and an adapter is installed. Default 5 minutes.
      */
-    accountingDispatchIntervalMs: limitSetting(env, "ACCOUNTING_DISPATCH_INTERVAL_SECONDS", 300) * 1000,
+    accountingDispatchIntervalMs: n.accountingDispatchIntervalSeconds * 1000,
     /**
      * Prune sync history older than this many days (`SYNC_RETENTION_DAYS`; `0` or unset = off, the
      * default). Clients behind the pruned history bootstrap again (docs/self-hosting.md).
      */
-    syncRetentionDays: syncRetentionDays(env),
-    uploads: uploadConfig(env),
+    syncRetentionDays: n.syncRetentionDays,
+    uploads: uploadConfig(env, n.uploadMaxBytes),
     /** Modules switched on in this environment. Throws on an unknown id or a missing dependency. */
     activeModules,
   };
@@ -112,14 +117,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
  * Attachment storage: local disk by default (`UPLOAD_DIR`, a volume in compose), or an
  * S3-compatible bucket with `UPLOAD_STORAGE=s3`. `UPLOAD_MAX_BYTES` caps one upload.
  */
-export function uploadConfig(env: NodeJS.ProcessEnv = process.env): {
+export function uploadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  /** Already validated by `loadConfig` alongside the other settings. */
+  validatedMaxBytes?: number,
+): {
   maxBytes: number;
   storage: StorageConfig;
 } {
-  const maxBytes = limitSetting(env, "UPLOAD_MAX_BYTES", DEFAULT_UPLOAD_MAX_BYTES);
-  if (maxBytes < 1) throw new Error("UPLOAD_MAX_BYTES must be at least 1");
-  // Uploads are held in memory for S3 (and S3 single PUTs stop at 5 GB); keep it sane.
-  if (maxBytes > 1024 * 1024 * 1024) throw new Error("UPLOAD_MAX_BYTES can be at most 1 GiB (1073741824)");
+  // Uploads are held in memory for S3 (and S3 single PUTs stop at 5 GB): 1 byte to 1 GiB.
+  const maxBytes = validatedMaxBytes ?? readIntSetting(env, API_INT_SETTINGS.uploadMaxBytes);
   const driver = (env.UPLOAD_STORAGE?.trim() || "local").toLowerCase();
   if (driver === "local") {
     return { maxBytes, storage: { kind: "local", dir: env.UPLOAD_DIR?.trim() || defaultUploadDir() } };

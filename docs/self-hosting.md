@@ -112,7 +112,41 @@ A reset link lets whoever holds it sign in as that person, including their conne
 | `KNOTWORKING_SYNC_SUMMARY_CUTOVER`                   | `1` stores sync history without document, task, comment and attachment bodies. Breaks API clients that read bodies from `/sync`. See [Sync history cutover](#sync-history-cutover)                                |
 | `SYNC_RETENTION_DAYS`                                | Prune workspace sync history older than this many whole days (unset or `0`: keep it all, the default). Apps offline for longer reload a fresh copy. See [Sync history retention](#sync-history-retention)         |
 | `UPLOAD_MAX_BYTES`                                   | Largest single attachment in bytes (default `10485760`, 10 MB; at most 1 GiB). See [File uploads](#file-uploads)                                                                                                  |
+| `NOTIFICATION_SWEEP_INTERVAL_SECONDS`                | How often due training, cleaning, maintenance and other records are added to people's Inbox (seconds, default 900, `0` = off). See [Numeric settings](#numeric-settings)                                          |
+| `ACCOUNTING_DISPATCH_INTERVAL_SECONDS`               | How often queued accounting postings are sent (seconds, default 300, `0` = off). See [xero.md](xero.md)                                                                                                           |
+| `CALENDAR_SYNC_INTERVAL_SECONDS`                     | How often connected calendars are polled (seconds, default 300, at least 60). See [calendar.md](calendar.md)                                                                                                      |
 | `UPLOAD_STORAGE`, `S3_*`                             | Keep attachments in an S3-compatible bucket instead of the `uploads` volume. See [File uploads](#file-uploads)                                                                                                    |
+
+### Numeric settings
+
+Counts, sizes and intervals must be plain whole numbers: `300`, not `5m`, `1MB`, `1e3`, `0x10`, `+7` or `1.5`. Unset or blank means the default. Anything else, or a number outside the range below, stops the service at startup with an error that names each invalid setting, its range and its unit. `0` is only accepted where the table says what it means. Intervals stop at 2147483 seconds (about 24.8 days), the longest timer Node.js keeps.
+
+| Setting                                | Service | Unit                        | Default          | Range             | `0` means                  |
+| -------------------------------------- | ------- | --------------------------- | ---------------- | ----------------- | -------------------------- |
+| `CALENDAR_SYNC_INTERVAL_SECONDS`       | api     | seconds                     | `300`            | 60 to 2147483     | not allowed                |
+| `NOTIFICATION_SWEEP_INTERVAL_SECONDS`  | api     | seconds                     | `900`            | 0 to 2147483      | due-date sweep off         |
+| `ACCOUNTING_DISPATCH_INTERVAL_SECONDS` | api     | seconds                     | `300`            | 0 to 2147483      | automatic dispatch off     |
+| `API_TOKEN_READ_LIMIT_PER_MINUTE`      | api     | requests per minute         | `600`            | 0 to 1000000      | no limit                   |
+| `API_TOKEN_WRITE_LIMIT_PER_MINUTE`     | api     | requests per minute         | `120`            | 0 to 1000000      | no limit                   |
+| `UPLOAD_MAX_BYTES`                     | api     | bytes                       | `10485760`       | 1 to 1073741824   | not allowed                |
+| `SYNC_RETENTION_DAYS`                  | api     | days                        | `0`              | 0 to 36500        | keep all sync history      |
+| `DATABASE_POOL_SIZE`                   | api     | connections per API process | `10`             | 1 to 1000         | not allowed                |
+| `PORT`                                 | api     | TCP port                    | `4000`           | 0 to 65535        | any free port              |
+| `MCP_MAX_BODY_BYTES`                   | mcp     | bytes                       | `1000000`        | 1024 to 100000000 | not allowed                |
+| `MCP_MAX_BATCH`                        | mcp     | messages per request        | `10`             | 1 to 100          | not allowed                |
+| `MCP_RATE_LIMIT_PER_MINUTE`            | mcp     | tool calls per minute       | `120`            | 0 to 1000000      | no limit                   |
+| `MCP_PORT`                             | mcp     | TCP port                    | `4100`           | 0 to 65535        | any free port              |
+| `TRUSTED_PROXIES`                      | web     | proxies                     | `1` (in compose) | 0 to 10           | trust no `X-Forwarded-For` |
+
+`PORT`, `MCP_PORT` and `TRUSTED_PROXIES` are fixed by the Docker images and `compose.yaml`; the rest can be set in `deploy/.env`.
+
+**Upgrading from a release before these checks.** Values that used to be quietly adjusted or misread now stop the service at startup with a message naming the setting and its range. Check `deploy/.env` for:
+
+- `CALENDAR_SYNC_INTERVAL_SECONDS` below 60, including `0`: it was raised to 60 and never turned calendar sync off. Use 60 or more; calendar sync is off when no Google or Microsoft OAuth client is configured.
+- `MCP_MAX_BODY_BYTES` below 1024 (it was raised to 1024) or with a unit such as `1MB` (it was read as nothing). Use a plain number of bytes.
+- Units or notation in any numeric setting (`5m`, `10MB`, `1e6`, `0x10`, `1.5`): use plain whole numbers in the unit shown above.
+- Values above the new maxima: `MCP_MAX_BATCH` over 100 (the MCP SDK's own limit) and rate limits over 1,000,000 per minute.
+- `MCP_PORT=0` on the API without `MCP_INTERNAL_URL`: the API can't know which port the MCP server picked.
 
 ### File uploads
 
@@ -229,7 +263,8 @@ SMTP to be unset. Leave it off in shared environments. Production ignores the sw
 The stack also runs a **Model Context Protocol server** (`mcp` service) so AI agents such as Claude Code can read and write tasks, projects, documents and comments. Caddy serves it at `APP_URL/mcp`, so there is nothing to configure and it uses the same HTTPS certificate. Agents authenticate with a personal API token (`knw_…`) that a member creates for themselves, which can be read-only; the MCP server forwards it to the API, stores nothing, and the API never lets tokens use admin or calendar endpoints. See [mcp.md](mcp.md) for creating a token, client setup and the security notes.
 
 - `MCP_ALLOWED_HOSTS` (optional): hostnames accepted in the `Host`/`Origin` headers, comma-separated, no ports. The default is localhost plus the hostnames of `APP_URL` and `TRUSTED_ORIGINS`, which is right unless you reach the server under another name.
-- `MCP_MAX_BATCH` (optional, default 10): the most JSON-RPC calls accepted in one HTTP request.
+- `MCP_MAX_BATCH` (optional, default 10, 1 to 100): the most JSON-RPC calls accepted in one HTTP request.
+- `MCP_MAX_BODY_BYTES` (optional, default 1000000, 1024 to 100000000): the largest request body in bytes.
 - `MCP_RATE_LIMIT_PER_MINUTE` (optional, default 120, `0` = off): tool calls allowed per API token per minute, counted per MCP process.
 - `API_TOKEN_READ_LIMIT_PER_MINUTE` (optional, default 600, `0` = off) and `API_TOKEN_WRITE_LIMIT_PER_MINUTE` (default 120): requests the **API** allows per API token per minute (reads and writes counted separately; sign-in sessions are not limited). Counted in memory per API process, so a restart resets them and several API replicas each allow the full amount.
 - `KNOTWORKING_DEFAULT_WORKSPACE` (optional): workspace slug agents use when they don't name one.

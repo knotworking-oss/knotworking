@@ -112,12 +112,14 @@ For a self-hosted server, the API itself isn't reachable from outside, but the w
 | `KNOTWORKING_MCP_TOOLS`         | `all`                   | **stdio only.** `read` offers only read-only tools (see [Choosing tools](#choosing-tools)).                                                                                            |
 | `KNOTWORKING_MCP_LIST`          | `catalogue`             | **stdio only.** `all` lists every tool natively instead of the catalogue core (see [Choosing tools](#choosing-tools)).                                                                 |
 | `KNOTWORKING_MCP_MODULES`       | all the token's         | **stdio only.** Comma-separated modules whose tools to offer, e.g. `bi,purchasing,items`.                                                                                              |
-| `MCP_PORT`                      | `4100`                  | HTTP port. Not `PORT`: that belongs to the API and is shared through `.env`.                                                                                                           |
+| `MCP_PORT`                      | `4100`                  | HTTP port, 0 to 65535 (0 = any free port). Not `PORT`: that belongs to the API and is shared through `.env`.                                                                           |
 | `MCP_HOST`                      | `127.0.0.1`             | HTTP bind address (`0.0.0.0` in the Docker image).                                                                                                                                     |
 | `MCP_ALLOWED_HOSTS`             | see below               | Comma-separated hostnames (no ports) accepted in the `Host` and `Origin` headers. When unset: `localhost`, `127.0.0.1`, `[::1]` plus the hostnames of `APP_URL` and `TRUSTED_ORIGINS`. |
-| `MCP_MAX_BODY_BYTES`            | `1000000`               | Largest accepted HTTP request body.                                                                                                                                                    |
-| `MCP_MAX_BATCH`                 | `10`                    | HTTP: most JSON-RPC messages in one batched request; larger batches get `400`.                                                                                                         |
-| `MCP_RATE_LIMIT_PER_MINUTE`     | `120`                   | HTTP: tool calls per token per minute (token bucket); over it the request gets `429` with `Retry-After`. `0` turns the limit off. Only `tools/call` counts.                            |
+| `MCP_MAX_BODY_BYTES`            | `1000000`               | Largest accepted HTTP request body in bytes, 1024 to 100000000; larger bodies get `413`.                                                                                               |
+| `MCP_MAX_BATCH`                 | `10`                    | HTTP: most JSON-RPC messages in one batched request, 1 to 100; larger batches get `400`.                                                                                               |
+| `MCP_RATE_LIMIT_PER_MINUTE`     | `120`                   | HTTP: tool calls per token per minute (token bucket), 0 to 1000000; over it the request gets `429` with `Retry-After`. `0` turns the limit off. Only `tools/call` counts.              |
+
+Numeric settings must be plain whole numbers (`2000000`, not `2MB`, `2e6` or `1.5`); the server refuses to start otherwise and names the setting and its range. Unset or blank means the default.
 
 ## 3. Connect a client
 

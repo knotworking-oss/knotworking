@@ -194,17 +194,51 @@ describe("expired sync cursor recovery", () => {
     expect(api.syncCalls).toEqual(["5"]);
   });
 
-  it("coalesces expirations into one recovery", async () => {
+  it("coalesces expirations into one recovery and skips pulls from the expired cursor meanwhile", async () => {
     const live = new WorkspaceSync("acme", boot("5", []), () => {});
     const bootstrap = deferred<Bootstrap>();
-    api.sync.push(expired, expired);
+    api.sync.push(expired);
     api.boot.push(() => bootstrap.promise);
     live.pull();
     await vi.waitFor(() => expect(api.bootCalls).toHaveLength(1));
-    live.pull();
-    await vi.waitFor(() => expect(api.syncCalls).toEqual(["5", "5"]));
+    live.pull("9"); // a nudge during recovery
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(api.syncCalls).toEqual(["5"]);
     bootstrap.resolve(boot("20", []));
     await vi.waitFor(() => expect(live.store.cursor).toBe("20"));
+    await vi.waitFor(() => expect(api.syncCalls).toEqual(["5", "20"]));
     expect(api.bootCalls).toHaveLength(1);
+  });
+
+  it("backs off when a recovered snapshot is still below the floor instead of looping", async () => {
+    vi.useFakeTimers();
+    try {
+      const refresh = vi.fn();
+      const live = new WorkspaceSync("acme", boot("5", []), refresh);
+      // Every pull expires; each bootstrap returns a cursor that is still too old.
+      api.sync.push(expired, expired, expired);
+      api.boot.push(
+        () => Promise.resolve(boot("6", [])),
+        () => Promise.resolve(boot("7", [])),
+      );
+      live.pull();
+      await vi.advanceTimersByTimeAsync(0);
+      // One immediate recovery, then its pull expired again: nothing more until the backoff.
+      expect(api.bootCalls).toHaveLength(1);
+      expect(api.syncCalls).toEqual(["5", "6"]);
+      expect(refresh).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(400);
+      expect(api.bootCalls).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(api.bootCalls).toHaveLength(2);
+      expect(api.syncCalls).toEqual(["5", "6", "7"]);
+      // A successful pull clears the streak.
+      await vi.advanceTimersByTimeAsync(60_000);
+      live.pull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(live.store.cursor).toBe("7");
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

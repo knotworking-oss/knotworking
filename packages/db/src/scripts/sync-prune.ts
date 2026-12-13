@@ -10,6 +10,8 @@
  * Options: --days=N (default SYNC_RETENTION_DAYS) --batch-size=1000 --max-batches=N
  * --workspace=<id> --resume=<workspaceId>. Prints a JSON report (row counts and new floors, never
  * content) with `next`, the workspace to pass as --resume when --max-batches stopped the run early.
+ * Resume is meant for --apply runs: applied progress is kept in each workspace's floor, so a resumed
+ * dry run re-counts the interrupted workspace from its floor.
  */
 import { createMigrationDb } from "../migrate";
 import {
@@ -24,7 +26,8 @@ function parseArgs(argv: string[]) {
   const options: Omit<SyncPruneOptions, "olderThan"> = {};
   let days = syncRetentionDays();
   const positive = (flag: string, value: string) => {
-    if (!/^[1-9]\d*$/.test(value)) throw new Error(`${flag} needs a positive integer`);
+    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))
+      throw new Error(`${flag} needs a positive integer`);
     return Number(value);
   };
   for (const arg of argv) {
@@ -51,9 +54,16 @@ function parseArgs(argv: string[]) {
   return { ...options, olderThan: syncRetentionCutoff(days) };
 }
 
+// Validate before connecting, so a bad flag never opens (or creates) a database.
+let options: ReturnType<typeof parseArgs>;
+try {
+  options = parseArgs(process.argv.slice(2));
+} catch (err) {
+  console.error(`✗ ${err instanceof Error ? err.message : String(err)}`);
+  process.exit(1);
+}
 const handle = createMigrationDb();
 try {
-  const options = parseArgs(process.argv.slice(2));
   console.log(
     `→ sync prune before ${options.olderThan.toISOString()} (${options.apply ? "apply" : "dry run"}, ${handle.driver})…`,
   );

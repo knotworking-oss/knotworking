@@ -17,7 +17,7 @@ import type { Auth } from "../auth";
 import { captureResetLink } from "../auth";
 import type { CurrentWorkspace } from "../env";
 import { ApiError, notFound } from "../errors";
-import type { Mailer } from "../mailer";
+import { reportMailFailure, type Mailer } from "../mailer";
 import { forgetTrustedDevices } from "./two-factor";
 
 const rank: Record<WorkspaceRole, number> = { owner: 3, admin: 2, member: 1, guest: 0 };
@@ -135,7 +135,7 @@ export async function changeRole(
   });
 }
 
-/** Removes access immediately: membership is deactivated and the person is signed out everywhere. */
+/** Removes access to this workspace. Only ending the last active membership clears all sessions. */
 export async function deactivateMember(
   db: Database,
   actor: CurrentWorkspace & { userId: string },
@@ -212,7 +212,6 @@ async function belongsElsewhere(db: Executor, workspaceId: string, userId: strin
 export async function createPasswordResetLink(
   db: Database,
   auth: Auth,
-  mailer: Mailer,
   appUrl: string,
   actor: CurrentWorkspace & { userId: string },
   userId: string,
@@ -238,11 +237,11 @@ export async function createPasswordResetLink(
   }
   const [user] = await db.select().from(users).where(eq(users.id, userId));
   if (!user) throw notFound("Member");
-  const url = await captureResetLink(() =>
+  const { url, emailed } = await captureResetLink(() =>
     auth.api.requestPasswordReset({ body: { email: user.email, redirectTo: `${appUrl}/reset-password` } }),
   );
   if (!url) throw new ApiError(500, "reset_failed", "Couldn't create a reset link");
-  return { url, emailed: mailer.configured };
+  return { url, emailed };
 }
 
 /**
@@ -317,7 +316,7 @@ export async function resetMemberTwoFactor(
         `If you didn't ask for this, tell a workspace owner and change your password.`,
     });
   } catch (err) {
-    console.error(`[mail] couldn't send the two-factor reset notice to ${user.email}:`, err);
+    reportMailFailure("two-factor notice", err);
     mailError = "The member couldn't be emailed. Let them know yourself.";
   }
   return { emailed: mailer.configured && !mailError, mailError };

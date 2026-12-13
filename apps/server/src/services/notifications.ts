@@ -55,7 +55,7 @@ import { getTableConfig, type AnyPgTable } from "drizzle-orm/pg-core";
 import { notFound } from "../errors";
 import { facilityPredicate } from "../middleware/facilities";
 import { loadFacilityAccess } from "./facility-access";
-import type { Mailer } from "../mailer";
+import { reportMailFailure, type Mailer } from "../mailer";
 import { sopTargetUserIds } from "./sop-audience";
 import { getActiveWorkspaceModules } from "./workspace-modules";
 import { taskFollowerIds } from "./task-followers";
@@ -1192,7 +1192,7 @@ export async function sendNotificationEmails(
           emailLastError: "Email delivery failed",
         })
         .where(owned);
-      console.error("[notifications] email delivery failed", err);
+      reportMailFailure("notification", err);
     }
   }
 }
@@ -1221,7 +1221,9 @@ export function startNotificationEmailWorker(db: Database, intervalMs = 10_000) 
   let running: Promise<void> | undefined;
   const tick = () => {
     running ??= drainNotificationEmails(db)
-      .catch((err) => console.error("notification delivery worker failed", err))
+      .catch((err) => {
+        reportMailFailure("notification", err);
+      })
       .finally(() => {
         running = undefined;
       });
@@ -1289,7 +1291,7 @@ export function deliverNotifications(db: Database, created: NotificationRow[]): 
         );
       }
     } catch (err) {
-      console.error("[notifications] email delivery failed", err);
+      reportMailFailure("notification", err);
     }
   })();
 }

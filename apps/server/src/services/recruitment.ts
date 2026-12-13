@@ -35,7 +35,6 @@ import {
   type RecruitmentSettingsUpdateInput,
 } from "@knotworking/core";
 import {
-  attachments,
   lockWorkspaceLog,
   meetings,
   recordChanges,
@@ -74,6 +73,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
+import { eraseCandidateFiles } from "./attachment-deletions";
 import {
   insertNotifications,
   memberAccess,
@@ -914,8 +914,7 @@ export async function updateCandidate(
 /**
  * Erases a candidate's personal data in place: the name becomes a placeholder; email, phone,
  * source and notes are cleared, with the free text of their history, feedback and offers; their
- * files are deleted. Ratings, stages, statuses and dates stay. Returns the storage keys of the
- * deleted files, for the caller to remove once the transaction commits.
+ * files become inaccessible and storage cleanup is queued. Ratings, stages, statuses and dates stay.
  */
 async function anonymiseInTx(
   tx: Transaction,
@@ -966,23 +965,11 @@ async function anonymiseInTx(
         .set({ notes: null })
         .where(inArray(recruitmentInterviewFeedback.interviewId, interviewIds));
   }
-  const files = await tx
-    .update(attachments)
-    .set({ deletedAt: now })
-    .where(
-      and(
-        eq(attachments.workspaceId, workspaceId),
-        eq(attachments.entityType, "recruitment_candidate"),
-        eq(attachments.entityId, row.id),
-        isNull(attachments.deletedAt),
-      ),
-    )
-    .returning({ storageKey: attachments.storageKey });
+  await eraseCandidateFiles(tx, workspaceId, row.id);
   await recordChanges(tx, workspaceId, actorId, [
     recruitmentCandidateChange(updated!),
     ...(await candidateApplicationChanges(tx, row.id)),
   ]);
-  return files.map((f) => f.storageKey);
 }
 
 /** A manager's erasure of one candidate now (an erasure request). Refused while an application is live. */
@@ -992,10 +979,10 @@ export async function anonymiseCandidate(
   viewer: RecruitmentViewer,
   id: string,
 ) {
-  const storageKeys = await db.transaction(async (tx) => {
+  await db.transaction(async (tx) => {
     await lockWorkspaceLog(tx, workspaceId);
     const row = await findCandidate(tx, workspaceId, viewer, id);
-    if (row.anonymisedAt) return [] as string[];
+    if (row.anonymisedAt) return eraseCandidateFiles(tx, workspaceId, row.id);
     const [live] = await tx
       .select({ n: count() })
       .from(recruitmentApplications)
@@ -1014,7 +1001,7 @@ export async function anonymiseCandidate(
       );
     return anonymiseInTx(tx, workspaceId, viewer.id, row);
   });
-  return { candidate: await getCandidate(db, workspaceId, viewer, id), storageKeys };
+  return getCandidate(db, workspaceId, viewer, id);
 }
 
 /** The first of the month `months` before `now`'s month, minus nothing: the instant `months` ago. */
@@ -1031,11 +1018,13 @@ export function monthsBefore(now: Date, months: number) {
 /**
  * Retention: anonymises candidates with no active or hired application whose last application
  * closed (or, with none, who were added) more than the workspace's `rejectedRetentionMonths` ago.
- * Runs inside the notification sweep's transaction. Returns the storage keys to delete.
+ * Runs inside the notification sweep's transaction.
  */
 export async function anonymiseExpiredCandidates(tx: Transaction, workspaceId: string, now: Date) {
+  // Serialise the policy and eligibility check with applications, manual erasure and file writes.
+  await lockWorkspaceLog(tx, workspaceId);
   const settings = await settingsRow(tx, workspaceId);
-  if (!settings?.rejectedRetentionMonths) return { anonymised: 0, storageKeys: [] as string[] };
+  if (!settings?.rejectedRetentionMonths) return [];
   const cutoff = monthsBefore(now, settings.rejectedRetentionMonths);
   const lastClosed = tx
     .select({
@@ -1065,10 +1054,8 @@ export async function anonymiseExpiredCandidates(tx: Transaction, workspaceId: s
       ),
     )
     .limit(500);
-  const storageKeys: string[] = [];
-  for (const { candidate } of due)
-    storageKeys.push(...(await anonymiseInTx(tx, workspaceId, null, candidate)));
-  return { anonymised: due.length, storageKeys };
+  for (const { candidate } of due) await anonymiseInTx(tx, workspaceId, null, candidate);
+  return due.map(({ candidate }) => candidate.id);
 }
 
 // ─── Applications ────────────────────────────────────────────────────────────

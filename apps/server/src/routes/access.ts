@@ -11,6 +11,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv, WorkspaceEnv } from "../env";
 import { ApiError } from "../errors";
+import { reportMailFailure } from "../mailer";
 import { requireAdmin } from "../middleware/roles";
 import {
   acceptInvitation,
@@ -47,9 +48,15 @@ export const publicRoutes = new Hono<AppEnv>()
       calendarProviders: Object.keys(c.var.calendar.providers) as ("google" | "microsoft")[],
     }),
   )
-  .post("/setup", validate("json", setupSchema), async (c) =>
-    c.json(await runSetup(c.var.db, c.req.valid("json"), c.var.setupToken), 201),
-  )
+  .post("/setup", validate("json", setupSchema), async (c) => {
+    const result = await runSetup(c.var.db, c.req.valid("json"), c.var.setupToken).catch(async (err) => {
+      // Another replica finished setup: this one's code is no longer useful.
+      if (err instanceof ApiError && err.code === "already_set_up") await c.var.onSetupComplete?.();
+      throw err;
+    });
+    await c.var.onSetupComplete?.();
+    return c.json(result, 201);
+  })
   .get("/invitations/:token", async (c) => c.json(await describeInvitation(c.var.db, c.req.param("token"))))
   .post("/invitations/:token/accept", validate("json", invitationAcceptSchema), async (c) =>
     c.json(await acceptInvitation(c.var.db, c.req.param("token"), c.req.valid("json"))),
@@ -130,7 +137,6 @@ export const accessRoutes = new Hono<WorkspaceEnv>()
       await createPasswordResetLink(
         c.var.db,
         c.var.auth,
-        c.var.mailer,
         c.var.appUrl,
         { ...c.var.workspace, userId: c.var.user.id },
         c.req.valid("param").userId,
@@ -221,9 +227,9 @@ export const accessRoutes = new Hono<WorkspaceEnv>()
         text: `${c.var.user.name} invited you to join ${c.var.workspace.name} on Knotworking.\n\nAccept the invitation (valid for 7 days):\n${url}`,
       });
     } catch (err) {
-      console.error(`[mail] couldn't send invitation to ${invitation.email}:`, err);
+      const diagnostic = reportMailFailure("invitation", err);
       emailed = false;
-      mailError = `The invitation email couldn't be sent (${err instanceof Error ? err.message : "unknown error"}).`;
+      mailError = `The invitation email couldn't be sent${diagnostic}.`;
     }
     return c.json({ invitation, url, emailed, mailError }, 201);
   })

@@ -14,7 +14,7 @@ describe("createMailer", () => {
     for (const ms of Object.values(SMTP_TIMEOUTS)) expect(ms).toBeGreaterThan(0);
   });
 
-  it("is unconfigured (and only logs) without SMTP_URL", async () => {
+  it("is unconfigured without SMTP_URL", async () => {
     const mailer = createMailer({});
     expect(mailer.configured).toBe(false);
     await expect(mailer.send({ to: "a@b.test", subject: "s", text: "t" })).resolves.toBeUndefined();

@@ -14,7 +14,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { APIError } from "better-auth/api";
 import { bearer, twoFactor } from "better-auth/plugins";
 import { detachAccount, ensureConnections } from "./calendar/connections";
-import type { Mailer } from "./mailer";
+import { reportMailFailure, type Mailer } from "./mailer";
 import { revokeAllApiTokens } from "./services/api-tokens";
 import { acceptPendingInvitations, hasPendingInvitation } from "./services/invitations";
 import { forgetTrustedDevices } from "./services/two-factor";
@@ -41,13 +41,17 @@ export interface AuthConfig {
 /** The product name Better Auth uses, e.g. as the issuer authenticator apps show for the account. */
 export const APP_NAME = "Knotworking";
 
-const resetLinkCapture = new AsyncLocalStorage<{ url?: string }>();
+interface ResetDelivery {
+  url?: string;
+  emailed: boolean;
+}
+const resetLinkCapture = new AsyncLocalStorage<ResetDelivery>();
 
-/** Runs `fn` and returns the password-reset link Better Auth generated during it. */
-export async function captureResetLink(fn: () => Promise<unknown>): Promise<string | undefined> {
-  const store: { url?: string } = {};
+/** Only the authorised admin flow captures the URL and actual delivery outcome. */
+export async function captureResetLink(fn: () => Promise<unknown>) {
+  const store: ResetDelivery = { emailed: false };
   await resetLinkCapture.run(store, fn);
-  return store.url;
+  return store;
 }
 
 /**
@@ -100,11 +104,18 @@ export function createAuth(config: AuthConfig) {
       async sendResetPassword({ user, url }) {
         const capture = resetLinkCapture.getStore();
         if (capture) capture.url = url;
-        await mailer.send({
-          to: user.email,
-          subject: "Reset your Knotworking password",
-          text: `Hi ${user.name},\n\nUse this link to choose a new password (valid for 1 hour):\n${url}\n\nIf you didn't ask for this, you can ignore this email.`,
-        });
+        try {
+          await mailer.send({
+            to: user.email,
+            subject: "Reset your Knotworking password",
+            text: `Hi ${user.name},\n\nUse this link to choose a new password (valid for 1 hour):\n${url}\n\nIf you didn't ask for this, you can ignore this email.`,
+          });
+          if (capture) capture.emailed = mailer.configured;
+        } catch (err) {
+          // The link already exists. Keep it available to the admin and keep
+          // self-service responses independent of the existence of the account.
+          reportMailFailure("password reset", err);
+        }
       },
     },
     socialProviders: {

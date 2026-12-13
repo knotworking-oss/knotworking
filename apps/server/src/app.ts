@@ -123,8 +123,9 @@ export interface AppOptions {
   trustedOrigins?: string[];
   providers?: ("google" | "github" | "microsoft")[];
   calendar: CalendarDeps;
-  /** One-time code required to run first-run setup (printed in the API log). */
+  /** One-time code delivered privately to the operator. */
   setupToken?: string;
+  onSetupComplete?: () => Promise<void>;
   /** Defaults to one that watches `db`. */
   syncHub?: SyncHub;
   log?: boolean;
@@ -251,6 +252,7 @@ export function createApp({
   appUrl,
   calendar,
   setupToken,
+  onSetupComplete,
   syncHub = new SyncHub(db),
   trustedOrigins = [],
   providers = [],
@@ -308,6 +310,7 @@ export function createApp({
     c.set("providers", providers);
     c.set("calendar", calendar);
     c.set("setupToken", setupToken);
+    c.set("onSetupComplete", onSetupComplete);
     c.set("syncHub", syncHub);
     c.set("streamRevalidateMs", streamRevalidateMs);
     c.set("storage", storage);

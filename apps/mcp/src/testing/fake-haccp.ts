@@ -159,16 +159,14 @@ export function mountFakeHaccp(
       ...header,
       facilityId: null,
       coveredFacilityIds: deps.facilities.visible().map((f) => f.id),
-      facilities: deps.facilities
-        .visible()
-        .map(({ id, code, name }) => ({
-          id,
-          code,
-          name,
-          validation: null,
-          verification: null,
-          review: null,
-        })),
+      facilities: deps.facilities.visible().map(({ id, code, name }) => ({
+        id,
+        code,
+        name,
+        validation: null,
+        verification: null,
+        review: null,
+      })),
       reviewState: approved ? "ok" : null,
       currentVersion: approved ? fullVersion(approved) : null,
       upcomingVersion: null,
@@ -342,16 +340,14 @@ export function mountFakeHaccp(
           ...header,
           facilityId: null,
           coveredFacilityIds: deps.facilities.visible().map((f) => f.id),
-          facilities: deps.facilities
-            .visible()
-            .map(({ id, code, name }) => ({
-              id,
-              code,
-              name,
-              validation: null,
-              verification: null,
-              review: null,
-            })),
+          facilities: deps.facilities.visible().map(({ id, code, name }) => ({
+            id,
+            code,
+            name,
+            validation: null,
+            verification: null,
+            review: null,
+          })),
           currentVersion: approved
             ? {
                 id: approved.id,

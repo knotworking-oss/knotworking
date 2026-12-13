@@ -9,7 +9,10 @@ import {
   type Database,
 } from "@knotworking/db";
 import { sql } from "drizzle-orm";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { ApiError } from "../errors";
 
 const safeEqual = (a: string, b: string) => {
@@ -21,6 +24,39 @@ const safeEqual = (a: string, b: string) => {
 export async function needsSetup(db: Database) {
   const [row] = await db.select({ n: sql<number>`count(*)::int` }).from(users);
   return (row?.n ?? 0) === 0;
+}
+
+/** Issue a fresh code for this process. Only the operator hint may go to stdout. */
+export async function prepareSetup(db: Database, configured = process.env.SETUP_TOKEN) {
+  if (!(await needsSetup(db))) return;
+  if (configured?.trim()) {
+    return { token: configured.trim(), hint: "Open /setup and enter your configured SETUP_TOKEN." };
+  }
+
+  // A new private directory on every start avoids predictable paths and stale secrets.
+  const dir = await mkdtemp(join(tmpdir(), "knotworking-setup-"));
+  const path = join(dir, "code");
+  const token = randomBytes(24).toString("base64url");
+  let removed = false;
+  const dispose = async () => {
+    if (removed) return;
+    try {
+      await rm(dir, { recursive: true, force: true });
+      removed = true;
+    } catch {
+      // Setup may already have committed. Never turn that success into an HTTP error.
+      console.error("Could not remove the temporary setup file. Remove it from the API host.");
+    }
+  };
+  try {
+    await writeFile(path, token + "\n", { mode: 0o600, flag: "wx" });
+  } catch {
+    await dispose();
+    throw new Error(
+      "Could not write the private setup code file. Check the temporary directory or supply SETUP_TOKEN.",
+    );
+  }
+  return { token, hint: `Open /setup. Setup code file (API host): ${path}`, dispose };
 }
 
 /** URL slug for a workspace name; never one of the reserved top-level routes (`api`, `mcp`, …). */
@@ -43,14 +79,14 @@ export async function runSetup(db: Database, input: SetupInput, setupToken: stri
     throw new ApiError(
       403,
       "setup_locked",
-      "Setup is locked. Restart the API to print a new setup link in its log.",
+      "Setup is locked. If this is a fresh installation, ask the server operator to restart the API.",
     );
   }
   if (!safeEqual(input.token.trim(), setupToken)) {
     throw new ApiError(
       403,
       "bad_setup_token",
-      "That setup code isn't right — copy the link from the API log",
+      "That setup code isn't right. Ask the server operator for the current code.",
     );
   }
   return db.transaction(async (tx) => {

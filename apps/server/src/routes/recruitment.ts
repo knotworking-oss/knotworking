@@ -26,6 +26,7 @@ import type { WorkspaceEnv } from "../env";
 import { forbidTokens } from "../middleware/auth";
 import { assertModule, hideUnreadableLinks, requireModuleLevel } from "../middleware/modules";
 import { personOrToken } from "../middleware/token-actions";
+import { tryAttachmentDeletions, attachmentDeletionStatus } from "../services/attachment-deletions";
 import { emailNotifier } from "../services/notifications";
 import {
   anonymiseCandidate,
@@ -78,14 +79,6 @@ const hideMeetings = <T extends { interviews: unknown[] }>(c: Context<WorkspaceE
   ...app,
   interviews: app.interviews.map((i) => hideUnreadableLinks(c, i, links)),
 });
-
-/** Deletes the files of an anonymised candidate once the erasure has committed. */
-const removeFiles = (c: Context<WorkspaceEnv>, keys: string[]) =>
-  Promise.all(
-    keys.map((key) =>
-      c.var.storage.delete(key).catch((err) => console.error(`Could not remove ${key}`, err)),
-    ),
-  );
 
 /**
  * Recruitment (`recruitment`). Openings are readable with `read`; candidates, applications,
@@ -192,14 +185,16 @@ export const recruitmentRoutes = new Hono<WorkspaceEnv>()
     manage,
     validate("param", idParam),
     async (c) => {
-      const { candidate, storageKeys } = await anonymiseCandidate(
+      const candidate = await anonymiseCandidate(
         c.var.db,
         c.var.workspace.id,
         viewerOf(c),
         c.req.valid("param").id,
       );
-      await removeFiles(c, storageKeys);
-      return c.json(candidate);
+      const workspaceId = c.var.workspace.id;
+      await tryAttachmentDeletions(c.var.db, c.var.storage, { workspaceId, candidateIds: [candidate.id] });
+      const status = await attachmentDeletionStatus(c.var.db, workspaceId, candidate.id);
+      return c.json({ ...candidate, fileCleanup: status.pending ? "pending" : "complete" });
     },
   )
   // ── Applications ──

@@ -10,7 +10,9 @@ Facilities do three things:
 
 **Site programmes** stays the food safety prerequisite programme module; it isn't the facility register.
 
-Facility scope narrows; it never isolates. Shared master data (items, recipes, customers, suppliers, people) stays workspace-wide, and modules that don't declare scoped records keep their workspace-wide visibility. Use separate workspaces when people need real data isolation. The design and the phase plan are in [plans/multi-site.md](plans/multi-site.md).
+Facility scope narrows; it never isolates. Shared master data (items, recipes, customers, suppliers) stays workspace-wide, and modules that don't declare scoped records keep their workspace-wide visibility. Use separate workspaces when people need real data isolation. The design and the phase plan are in [plans/multi-site.md](plans/multi-site.md).
+
+Full staff profiles, job role assignments and training records follow the person’s home facility. Profiles with no home facility are shared. A shift or clock-in at another facility can make the person visible on that register without sharing their full profile. Job role definitions and training courses are shared across the workspace.
 
 ## The register
 

@@ -159,6 +159,13 @@ describe("S3 storage (fake endpoint)", () => {
     expect(requests[0]!.url).toBe(`https://uploads.s3.eu-west-1.amazonaws.com/${key(4)}`);
   });
 
+  it("acknowledges missing keys but keeps missing buckets and proxy failures retryable", async () => {
+    const missing = (body: string) => new S3Storage(config, async () => new Response(body, { status: 404 }));
+    await missing("<Error><Code>NoSuchKey</Code></Error>").delete(key(1));
+    for (const body of ["<Error><Code>NoSuchBucket</Code></Error>", "Not found"])
+      await expect(missing(body).delete(key(1))).rejects.toThrow("S3 DELETE failed: 404");
+  });
+
   it("surfaces S3 errors instead of pretending success", async () => {
     const storage = new S3Storage({ ...config, accessKeyId: "WRONG" }, fakeFetch);
     await expect(

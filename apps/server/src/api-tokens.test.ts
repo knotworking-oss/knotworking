@@ -1,10 +1,47 @@
-import { apiTokens, createPasswordUser, syncChanges, users } from "@knotworking/db";
+import {
+  addWorkspaceMember,
+  apiTokens,
+  createPasswordUser,
+  syncChanges,
+  users,
+  workspaces,
+} from "@knotworking/db";
 import { count, eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createApiToken } from "./services/api-tokens";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
 const WS = "/v1/workspaces/acme";
+
+it("limits deactivation to one workspace while another membership is active", async () => {
+  const ctx = await makeApp({ seed: true });
+  try {
+    const admin = await signIn(ctx, "ada@knotworking.dev");
+    const email = "marcus@knotworking.dev";
+    const { cookie } = await signIn(ctx, email);
+    const { user } = await (await ctx.req("/v1/me", { cookie })).json();
+    const [other] = await ctx.handle.db
+      .insert(workspaces)
+      .values({ slug: "second", name: "Second" })
+      .returning();
+    await addWorkspaceMember(ctx.handle.db, other!.id, user.id, "member");
+    const { token } = await createApiToken(ctx.handle.db, user.id, { name: "shared", scope: "read" });
+    const credentials = [{ cookie }, { headers: { authorization: `Bearer ${token}` } }];
+    const change = (action: string) =>
+      ctx.req(`${WS}/members/${user.id}/${action}`, { method: "POST", cookie: admin.cookie });
+
+    expect((await change("deactivate")).status).toBe(200);
+    for (const auth of credentials) {
+      expect((await ctx.req(`${WS}/bootstrap`, auth)).status).toBe(404);
+      expect((await ctx.req("/v1/workspaces/second/bootstrap", auth)).status).toBe(200);
+    }
+    expect((await signIn(ctx, email)).status).toBe(200);
+    expect((await change("reactivate")).status).toBe(200);
+    for (const auth of credentials) expect((await ctx.req(`${WS}/bootstrap`, auth)).status).toBe(200);
+  } finally {
+    await ctx.handle.close();
+  }
+}, 60_000);
 
 describe("personal API tokens", () => {
   let ctx: TestCtx;

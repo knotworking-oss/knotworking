@@ -40,7 +40,7 @@ import {
   type Transaction,
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, inArray, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
-import type { Mailer } from "../mailer";
+import { reportMailFailure, type Mailer } from "../mailer";
 import { ApiError, badRequest, notFound } from "../errors";
 import { insertAttachment } from "./attachments";
 import type { ParsedUpload } from "../upload";
@@ -1534,7 +1534,7 @@ export async function sendServiceDeskEmails(db: Database, ids?: string[]) {
         ).map((r) => r.id);
     for (const id of candidates) await sendOne(db, deps, id);
   } catch (err) {
-    console.error("[service-desk] email delivery failed", err);
+    reportMailFailure("service desk", err);
   }
 }
 
@@ -1649,7 +1649,7 @@ async function sendOne(db: Database, deps: Delivery, id: string) {
       ),
       emailLastError: "Email delivery failed",
     });
-    console.error("[service-desk] email delivery failed", err);
+    reportMailFailure("service desk", err);
   }
 }
 

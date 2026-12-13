@@ -7,7 +7,7 @@ describe("invitations when email delivery fails", () => {
   const failingMailer = {
     configured: true,
     async send() {
-      throw new Error("connect ECONNREFUSED 127.0.0.1:2525");
+      throw Object.assign(new Error("private SMTP response"), { code: "ECONNREFUSED" });
     },
   };
   beforeAll(async () => {

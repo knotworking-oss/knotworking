@@ -13,8 +13,8 @@ import {
   recruitmentSettings,
   staff,
 } from "@knotworking/db";
-import { and, eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { and, eq, inArray } from "drizzle-orm";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sweepDueNotifications } from "./services/notification-sweep";
 import { monthsBefore } from "./services/recruitment";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
@@ -262,6 +262,11 @@ describe("recruitment", () => {
       ).status,
     ).toBe(404);
     expect((await call(`/attachments/${ids.cv}/content`, "GET", undefined, priya)).status).toBe(404);
+
+    expect(await code(await call(`/recruitment/candidates/${ids.candidate}/anonymise`, "POST"))).toBe(
+      "application_in_progress",
+    );
+    expect((await call(`/attachments/${ids.cv}/content`)).status).toBe(200);
 
     // Adding Priya to the hiring team opens it to her, and she hears about the next application.
     const opening = await ok(await call(`/recruitment/openings/${ids.opening}`));
@@ -631,11 +636,12 @@ describe("recruitment", () => {
       .update(recruitmentApplications)
       .set({ closedAt: monthsBefore(new Date(), 7) })
       .where(eq(recruitmentApplications.id, ids.second!));
-    const removed: string[] = [];
+    const [original] = await ctx.handle.db.select().from(attachments).where(eq(attachments.id, secondFile));
+    const removed = vi.spyOn(ctx.storage, "delete");
     await sweepDueNotifications(ctx.handle.db, {
       activeModules: [...modules],
       workspaceId,
-      storage: { delete: async (key: string) => void removed.push(key) },
+      storage: ctx.storage,
     });
     const sam = await ok(await call(`/recruitment/candidates/${ids.secondCandidate}`));
     expect(sam).toMatchObject({
@@ -650,8 +656,12 @@ describe("recruitment", () => {
       await call(`/attachments?entityType=recruitment_candidate&entityId=${ids.secondCandidate}`),
     );
     expect(files.attachments).toEqual([]);
-    expect(removed).toHaveLength(1);
-    expect(removed).not.toContain(cvKey);
+    expect(removed).toHaveBeenCalledExactlyOnceWith(original!.storageKey);
+    removed.mockRestore();
+    expect(await ctx.storage.get(original!.storageKey)).toBeNull();
+    expect(await ctx.storage.get(cvKey)).not.toBeNull();
+    const [scrubbed] = await ctx.handle.db.select().from(attachments).where(eq(attachments.id, secondFile));
+    expect(scrubbed).toMatchObject({ filename: "", entityId: null, storageKey: "" });
     expect((await call(`/attachments/${secondFile}`)).status).toBe(404);
     // The rejection reason and stage stay for statistics; the free-text note is gone.
     const app = await ok(await call(`/recruitment/applications/${ids.second}`));
@@ -669,7 +679,7 @@ describe("recruitment", () => {
     ).toBe("candidate_anonymised");
   });
 
-  it("lets a manager anonymise a candidate on request, but not mid-application", async () => {
+  it("scrubs files during an outage and retries a manager’s erasure without changing the revision", async () => {
     const created = await ok(
       await call("/recruitment/candidates", "POST", {
         firstName: "Erin",
@@ -681,8 +691,94 @@ describe("recruitment", () => {
     expect(
       (await call(`/recruitment/candidates/${created.id}/anonymise`, "POST", undefined, marcus)).status,
     ).toBe(403);
-    const done = await ok(await call(`/recruitment/candidates/${created.id}/anonymise`, "POST"));
-    expect(done).toMatchObject({ firstName: "Anonymised", email: null });
+    const cv = (await (await upload(ada, created.id, "Erin-Erase.pdf")).json()) as { id: string };
+    const readFile = async () =>
+      (await ctx.handle.db.select().from(attachments).where(eq(attachments.id, cv.id)))[0]!;
+    const { storageKey } = await readFile();
+    const path = `/recruitment/candidates/${created.id}/anonymise`;
+    const failed = vi.spyOn(ctx.storage, "delete").mockRejectedValueOnce(new Error("offline"));
+    const done = await ok(await call(path, "POST"));
+    failed.mockRestore();
+    expect(done).toMatchObject({ firstName: "Anonymised", email: null, fileCleanup: "pending" });
+    const summary = await ok(await call("/attachments/cleanup"));
+    expect(summary).toEqual({ pending: 1, failed: 1, oldestQueuedAt: expect.any(String) });
+    expect((await call(`/attachments/${cv.id}/content`)).status).toBe(404);
+    expect(await ctx.storage.get(storageKey)).not.toBeNull();
+    expect(await readFile()).toMatchObject({
+      filename: "",
+      uploaderId: null,
+      size: 0,
+      storageKey: "",
+      entityId: null,
+    });
+    expect(await ok(await call(path, "POST"))).toMatchObject({
+      revision: done.revision,
+      fileCleanup: "complete",
+    });
+    expect(await ok(await call("/attachments/cleanup"))).toEqual({
+      pending: 0,
+      failed: 0,
+      oldestQueuedAt: null,
+    });
+    expect(await ctx.storage.get(storageKey)).toBeNull();
+    expect((await upload(ada, created.id)).status).toBe(409);
+  });
+
+  it("cleans replaced, previously deleted and legacy candidate files, even if a key is missing", async () => {
+    const candidate = await ok(
+      await call("/recruitment/candidates", "POST", { firstName: "Ari", lastName: "Example" }),
+      201,
+    );
+    const original = (await (await upload(ada, candidate.id, "Ari-Example-old.pdf")).json()) as {
+      id: string;
+    };
+    const legacy = (await (await upload(ada, candidate.id, "Ari-Example-legacy.pdf")).json()) as {
+      id: string;
+    };
+    const removed = (await (await upload(ada, candidate.id, "Ari-Example-deleted.pdf")).json()) as {
+      id: string;
+    };
+    const db = ctx.handle.db;
+    const files = (ids: string[]) => db.select().from(attachments).where(inArray(attachments.id, ids));
+    const previous = await files([original.id, legacy.id, removed.id]);
+    // Simulate an old soft deletion, before storage jobs existed.
+    await db.update(attachments).set({ deletedAt: new Date() }).where(eq(attachments.id, legacy.id));
+    await ctx.storage.delete(previous.find((f) => f.id === legacy.id)!.storageKey);
+    const outage = vi.spyOn(ctx.storage, "delete").mockRejectedValue(new Error("offline"));
+    const form = new FormData();
+    form.append("file", new File(["new"], "Ari-Example-new.pdf", { type: "application/pdf" }));
+    const response = await ctx.app.request(`/v1/workspaces/acme/attachments/${original.id}/replace`, {
+      method: "POST",
+      body: form,
+      headers: { cookie: ada, origin: "http://localhost:3000" },
+    });
+    expect(response.status).toBe(201);
+    const replacement = (await response.json()) as { attachment: { id: string } };
+    expect((await call(`/attachments/${removed.id}`, "DELETE")).status).toBe(204);
+    outage.mockRestore();
+    expect(await ok(await call("/attachments/cleanup"))).toMatchObject({ pending: 2, failed: 2 });
+    const [current] = await files([replacement.attachment.id]);
+    expect(current!.replacesId).toBe(original.id);
+    expect(await ctx.storage.get(current!.storageKey)).not.toBeNull();
+    const path = `/recruitment/candidates/${candidate.id}/anonymise`;
+    expect(await ok(await call(path, "POST"))).toMatchObject({ fileCleanup: "complete" });
+    const all = [...previous, current!];
+    for (const row of await files(all.map((f) => f.id))) {
+      expect(row).toMatchObject({
+        filename: "",
+        contentType: "",
+        size: 0,
+        uploaderId: null,
+        entityType: null,
+        entityId: null,
+        kind: null,
+        replacesId: null,
+        storageKey: "",
+        deletedAt: expect.any(Date),
+      });
+    }
+    for (const row of all) expect(await ctx.storage.get(row.storageKey)).toBeNull();
+    expect(await ok(await call("/attachments/cleanup"))).toMatchObject({ pending: 0, failed: 0 });
   });
 
   it("clears interview titles and locations that could name an anonymised candidate", async () => {

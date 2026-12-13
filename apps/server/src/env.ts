@@ -73,6 +73,7 @@ export interface Services {
   providers: ("google" | "github" | "microsoft")[];
   calendar: CalendarDeps;
   setupToken: string | undefined;
+  onSetupComplete: (() => Promise<void>) | undefined;
   /** Server push: tells `/events` listeners when a workspace's sync log advances. */
   syncHub: SyncHub;
   /** How often an open `/events` stream re-checks its credential and membership (ms). */

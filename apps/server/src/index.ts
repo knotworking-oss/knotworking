@@ -1,7 +1,7 @@
 import { AssistantHub } from "./assistant-hub";
+import { startAttachmentDeletionWorker } from "./services/attachment-deletions";
 import { startNotificationEmailWorker } from "./services/notifications";
 import { startServiceDeskEmailWorker } from "./services/service-desk";
-import { randomBytes } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { createDb } from "@knotworking/db";
 import { createApp } from "./app";
@@ -15,7 +15,7 @@ import { startNotificationSweep } from "./services/notification-sweep";
 import { startAccountingDispatcher } from "./accounting/dispatcher";
 import { createXeroConnectionService, startXeroAttemptSweep } from "./accounting/xero-connection";
 import { createAccountingAdapterRegistry } from "./accounting/registry";
-import { needsSetup } from "./services/setup";
+import { prepareSetup } from "./services/setup";
 import { loadConfig } from "./config";
 import { createMailer } from "./mailer";
 import { createStorage } from "./storage";
@@ -29,11 +29,7 @@ const auth = createAuth({ db: handle.db, mailer, ...config });
 const calendar = createCalendarDeps(handle.db, auth, config.activeModules.includes("calendar") ? config : {});
 const storage = createStorage(config.uploads.storage);
 
-// First-run setup needs a one-time code from this log, so whoever reaches a
-// fresh install first can't claim it.
-const setupToken = (await needsSetup(handle.db))
-  ? process.env.SETUP_TOKEN || randomBytes(18).toString("base64url")
-  : undefined;
+const setup = await prepareSetup(handle.db);
 const assistantHub = new AssistantHub(handle.db);
 const xero =
   config.xero && config.activeModules.includes("accounting")
@@ -50,7 +46,8 @@ const app = createApp({
   trustedOrigins: config.trustedOrigins,
   providers: enabledProviders(config),
   calendar,
-  setupToken,
+  setupToken: setup?.token,
+  onSetupComplete: setup?.dispose,
   apiTokenRateLimit: config.apiTokenRateLimit,
   storage,
   uploadMaxBytes: config.uploads.maxBytes,
@@ -80,6 +77,7 @@ const stopCycles = config.activeModules.includes("cycles")
 const stopFieldService = config.activeModules.includes("field_service")
   ? startFieldServiceSweep(handle.db, config.activeModules)
   : async () => {};
+const stopAttachmentDeletions = startAttachmentDeletionWorker(handle.db, storage);
 const stopEmails = startNotificationEmailWorker(handle.db);
 const stopServiceDeskEmails = config.activeModules.includes("service_desk")
   ? startServiceDeskEmailWorker(handle.db)
@@ -103,14 +101,13 @@ const stopAccounting = accountingDispatch
 
 const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hostname }, (info) => {
   console.log(`▲ Knotworking API listening on http://localhost:${info.port} (${handle.driver})`);
-  console.log(`  public URL ${config.appUrl} · email ${mailer.configured ? "SMTP" : "logged to console"}`);
+  console.log(`  public URL ${config.appUrl} · email ${mailer.configured ? "SMTP" : "disabled"}`);
   console.log(`  modules ${config.activeModules.join(", ") || "none (platform only)"}`);
   const up = config.uploads;
   console.log(
     `  uploads ${up.storage.kind === "s3" ? `S3 bucket ${up.storage.bucket}` : `on disk at ${up.storage.dir}`} · max ${Math.round(up.maxBytes / 1024 / 1024)} MB`,
   );
-  if (setupToken)
-    console.log(`\n  ➜ Finish setting up Knotworking: ${config.appUrl}/setup?token=${setupToken}\n`);
+  if (setup) console.log(setup.hint);
   const cal = Object.keys(calendar.providers);
   console.log(
     `  due-date notifications ${config.notificationSweepIntervalMs ? `every ${config.notificationSweepIntervalMs / 1000}s` : "off"}`,
@@ -125,6 +122,7 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
 });
 
 const shutdown = async () => {
+  await setup?.dispose?.();
   // End running assistant replies (and revoke their tokens) before the database closes.
   await assistantHub.drain();
   assistantHub.stop();
@@ -135,6 +133,7 @@ const shutdown = async () => {
   await stopCycles();
   await stopFieldService();
   await stopAutomation();
+  await stopAttachmentDeletions();
   await stopEmails();
   await stopServiceDeskEmails();
   server.close();

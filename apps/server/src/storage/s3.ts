@@ -131,6 +131,7 @@ export class S3Storage implements Storage {
     const { host: _host, ...sent } = headers;
     return this.fetchImpl(url, {
       method,
+      signal: method === "DELETE" ? AbortSignal.timeout(10_000) : undefined,
       headers: { ...sent, authorization },
       body: body ? new Uint8Array(body) : undefined,
     });
@@ -161,9 +162,11 @@ export class S3Storage implements Storage {
 
   async delete(key: string) {
     const res = await this.request("DELETE", key);
-    await res.body?.cancel();
-    // S3 answers 204 whether or not the key existed; some compatibles say 404.
-    if (!res.ok && res.status !== 404) throw new Error(`S3 DELETE failed: ${res.status}`);
+    // A missing key is fine. A missing bucket or an unknown proxy 404 needs investigation.
+    if (res.status === 404) {
+      if (/<Code>NoSuchKey<\/Code>/.test(await safeText(res))) return;
+    } else await res.body?.cancel();
+    if (!res.ok) throw new Error(`S3 DELETE failed: ${res.status}`);
   }
 }
 

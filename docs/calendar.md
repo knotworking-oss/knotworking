@@ -22,7 +22,7 @@ Knotworking has a shared **Calendar** of team meetings. Each member can also con
 - **Shared events.** A shared event you organize stays two-way synced. One organized by someone else is read-only in Knotworking and keeps updating from your copy.
 - **Storage.** OAuth tokens are stored encrypted (with `BETTER_AUTH_SECRET`) and refreshed automatically. If `BETTER_AUTH_SECRET` is changed or lost (for example in a restore without your `deploy/.env`), the stored tokens can no longer be decrypted and every calendar must be reconnected, so back the secret up (see [self-hosting.md](self-hosting.md#6-backups)).
 - **Disconnecting.** It stops syncing and removes your mirrored events. Meetings already sent to your calendar stay in both places but are no longer linked. The calendar stays disconnected until you click **Connect** again, even if you still sign in with that Google or Microsoft account. To also withdraw Knotworking's access on the provider's side, remove it in your Google or Microsoft account's security settings.
-- **Deactivated members.** Their calendars stop syncing.
+- **Deactivated members.** Scheduled calendar sync stops when a person has no active workspace memberships. It can continue if they still belong to another workspace.
 
 ### Current limits
 

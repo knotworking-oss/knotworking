@@ -13,7 +13,8 @@ import { ApiError, notFound } from "../errors";
 import { assertExpenseReceiptRead } from "../services/expenses";
 import { assertCandidateVisible, recruitmentViewer } from "../services/recruitment";
 import { assertModule } from "../middleware/modules";
-import { requireWriter } from "../middleware/roles";
+import { attachmentDeletionStatus, discardStagedUploads } from "../services/attachment-deletions";
+import { requireAdmin, requireWriter } from "../middleware/roles";
 import { makeAttachmentLink } from "../services/attachment-links";
 import { assertAttachmentFacility } from "../services/attachment-targets";
 import {
@@ -167,6 +168,9 @@ export async function serveAttachment(
  * token is refused for them by `requireSession`.
  */
 export const attachmentRoutes = new Hono<WorkspaceEnv>()
+  .get("/attachments/cleanup", requireAdmin, async (c) =>
+    c.json(await attachmentDeletionStatus(c.var.db, c.var.workspace.id)),
+  )
   /**
    * A record's files: `?entityType=supplier&entityId=…`. Needs `read` on the record's module;
    * the answer says whether the record is `locked` (signed off, so files can't be deleted).
@@ -195,7 +199,10 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       await assertCandidateFiles(c, upload.fields, "write");
       await assertTargetFacility(c, upload.fields, "write");
     } catch (err) {
-      await c.var.storage.delete(upload.file.storageKey).catch(() => {});
+      await discardStagedUploads(c.var.storage, [upload.file.storageKey], {
+        db: c.var.db,
+        workspaceId: c.var.workspace.id,
+      });
       throw err;
     }
     return c.json(
@@ -277,7 +284,10 @@ export const attachmentRoutes = new Hono<WorkspaceEnv>()
       await assertCandidateFiles(c, row, "write");
       await assertTargetFacility(c, row, "write");
     } catch (err) {
-      await c.var.storage.delete(upload.file.storageKey).catch(() => {});
+      await discardStagedUploads(c.var.storage, [upload.file.storageKey], {
+        db: c.var.db,
+        workspaceId: c.var.workspace.id,
+      });
       throw err;
     }
     return c.json(

@@ -118,14 +118,24 @@ opening becomes `filled`.
 ## Retention and erasure
 
 **Anonymise rejected candidates after N months** (Settings, 1 to 120, empty to keep them) is applied
-by the daily notification sweep. It covers candidates with no active or hired application whose
+by the notification sweep while Recruitment is active. The sweep runs every 15 minutes by default
+and selects up to 500 candidates per workspace per pass. Disabling the sweep pauses automatic
+anonymisation. It covers candidates with no active or hired application whose
 last application closed more than N months ago, and candidates with no applications who were added
 that long ago. Anonymising does the following:
 
 - The name becomes "Anonymised candidate", and the email, phone, source and notes are cleared.
 - The notes in their history, interview feedback and offers are cleared, and their interviews'
   titles and locations are reset (free text that could name them).
-- Their files are deleted, both the records and the stored objects.
+- Files become inaccessible. The same transaction clears their filenames, uploader, file details
+  and candidate links, including earlier versions and previously removed files. A blank record
+  reserves each attachment ID so it cannot be reused.
+- Storage deletion is queued in that transaction. Until it succeeds the queue keeps the object key,
+  workspace and candidate IDs and retry times. The confirmation reports pending deletion when
+  necessary. Repeating `POST /recruitment/candidates/:id/anonymise` retries failed files without
+  changing the candidate revision. Its `fileCleanup` value is `pending` or `complete`. Completion
+  covers the configured live store only. See [file cleanup](self-hosting.md#attachment-cleanup)
+  for previous installations, backups, retention holds and S3 versions.
 
 Ratings, stages, statuses and dates stay, so pipeline numbers still add up. A manager can also
 **Anonymise** a candidate at once, for example after an erasure request. That is person-only, and

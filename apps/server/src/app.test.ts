@@ -347,7 +347,7 @@ describe("first-run setup", () => {
     password: "correct-horse-battery",
   };
 
-  it("requires the one-time setup code from the API log", async () => {
+  it("requires the one-time setup code", async () => {
     expect((await (await ctx.req("/v1/public/auth-config")).json()).needsSetup).toBe(true);
     const res = await ctx.req("/v1/public/setup", { method: "POST", json: { ...input, token: "guess" } });
     expect(res.status).toBe(403);

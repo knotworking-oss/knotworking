@@ -1,3 +1,4 @@
+import { API_INT_SETTINGS, readIntSetting } from "@knotworking/core";
 import { and, asc, eq, gt, gte, lt, lte, max, sql } from "drizzle-orm";
 import type { Executor } from "./client";
 import { syncChanges, syncFloors, workspaces } from "./schema";
@@ -11,9 +12,9 @@ import { getSyncFloor, lockWorkspaceLog } from "./sync";
  * older cursors with 410 `sync_cursor_expired` and the client bootstraps again. Choose the period
  * from the longest time a client may stay offline and still catch up without a fresh snapshot.
  */
-export const SYNC_RETENTION_DAYS_ENV = "SYNC_RETENTION_DAYS";
+export const SYNC_RETENTION_DAYS_ENV = API_INT_SETTINGS.syncRetentionDays.name;
 /** A hundred years: keeps the cutoff a valid date and catches typos like an extra few zeros. */
-export const MAX_SYNC_RETENTION_DAYS = 36_500;
+export const MAX_SYNC_RETENTION_DAYS = API_INT_SETTINGS.syncRetentionDays.max;
 
 /**
  * Reads `SYNC_RETENTION_DAYS`: a whole number of days, `0` or unset for off. Anything else (`5d`,
@@ -21,14 +22,7 @@ export const MAX_SYNC_RETENTION_DAYS = 36_500;
  * a different amount of history.
  */
 export function syncRetentionDays(env: Record<string, string | undefined> = process.env): number {
-  const raw = env[SYNC_RETENTION_DAYS_ENV]?.trim();
-  if (!raw) return 0;
-  const days = /^\d+$/.test(raw) ? Number(raw) : Number.NaN;
-  if (!Number.isSafeInteger(days) || days > MAX_SYNC_RETENTION_DAYS)
-    throw new Error(
-      `${SYNC_RETENTION_DAYS_ENV} must be a whole number of days from 0 (off) to ${MAX_SYNC_RETENTION_DAYS}; got "${raw}"`,
-    );
-  return days;
+  return readIntSetting(env, API_INT_SETTINGS.syncRetentionDays);
 }
 
 /** The moment before which changes may be pruned, for a retention of `days` (> 0). */

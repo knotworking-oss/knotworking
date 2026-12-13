@@ -1,4 +1,4 @@
-import { CLIENT_IP_HEADER } from "@knotworking/core";
+import { CLIENT_IP_HEADER, readIntSetting, WEB_INT_SETTINGS } from "@knotworking/core";
 import type { NextRequest } from "next/server";
 
 /**
@@ -26,11 +26,13 @@ const SPOOFABLE = [
  * How many reverse proxies sit in front of this server and append to
  * X-Forwarded-For (compose.yaml runs Caddy, so 1). The client address is the
  * entry that the outermost trusted proxy recorded; anything further left could
- * have been sent by the browser. In development Next.js fills it in itself.
+ * have been sent by the browser. In development Next.js fills it in itself. A whole number from 0
+ * to 10; anything else (`one`, `-1`, `1.5`) is refused rather than silently trusting nothing.
  */
-const TRUSTED_PROXIES = Number(
-  process.env.TRUSTED_PROXIES ?? (process.env.NODE_ENV === "production" ? 0 : 1),
-);
+const TRUSTED_PROXIES = readIntSetting(process.env, {
+  ...WEB_INT_SETTINGS.trustedProxies,
+  default: process.env.NODE_ENV === "production" ? 0 : 1,
+});
 
 function clientIp(req: NextRequest) {
   if (TRUSTED_PROXIES <= 0) return undefined; // unknown → the API rate-limits conservatively

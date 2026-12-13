@@ -1,4 +1,4 @@
-import { newId } from "@knotworking/core";
+import { MCP_INT_SETTINGS, newId, SERVICE_ENV } from "@knotworking/core";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createMcpApp } from "./app";
@@ -626,14 +626,54 @@ describe("loadConfig", () => {
   it.each([
     ["MCP_MAX_BATCH", "0"],
     ["MCP_MAX_BATCH", "ten"],
+    ["MCP_MAX_BATCH", "101"],
     ["MCP_RATE_LIMIT_PER_MINUTE", "-1"],
     ["MCP_RATE_LIMIT_PER_MINUTE", "1.5"],
+    ["MCP_RATE_LIMIT_PER_MINUTE", "1000001"],
+    ["MCP_MAX_BODY_BYTES", "1MB"],
+    ["MCP_MAX_BODY_BYTES", "1e6"],
+    ["MCP_MAX_BODY_BYTES", "0x100000"],
+    ["MCP_MAX_BODY_BYTES", "-1"],
+    ["MCP_MAX_BODY_BYTES", "1048576.5"],
+    ["MCP_MAX_BODY_BYTES", "0"],
+    ["MCP_MAX_BODY_BYTES", "1023"],
+    ["MCP_MAX_BODY_BYTES", "100000001"],
+    ["MCP_PORT", "99999"],
+    ["MCP_PORT", "0"],
+    ["MCP_PORT", "4100abc"],
   ])("rejects an invalid %s=%s at startup", (name, value) => {
-    expect(() => loadConfig({ [name]: value })).toThrow(new RegExp(name));
+    expect(() => loadConfig({ [name]: value })).toThrow(
+      new RegExp(`${name} must be a whole number from \\d+ to \\d+`),
+    );
   });
 
-  it("rejects an invalid port", () => {
-    expect(() => loadConfig({ MCP_PORT: "99999" })).toThrow(/MCP_PORT/);
+  it("reads MCP_MAX_BODY_BYTES in bytes (default 1000000, 1024 to 100000000)", () => {
+    expect(loadConfig({}).maxBodyBytes).toBe(1_000_000);
+    expect(loadConfig({ MCP_MAX_BODY_BYTES: " " }).maxBodyBytes).toBe(1_000_000);
+    expect(loadConfig({ MCP_MAX_BODY_BYTES: "1024" }).maxBodyBytes).toBe(1024);
+    expect(loadConfig({ MCP_MAX_BODY_BYTES: "100000000" }).maxBodyBytes).toBe(100_000_000);
+  });
+
+  it("names every invalid setting in one error", () => {
+    expect(() => loadConfig({ MCP_MAX_BODY_BYTES: "1MB", MCP_MAX_BATCH: "0" })).toThrow(
+      /^Invalid settings:\n- MCP_MAX_BODY_BYTES must be a whole number from 1024 to 100000000 \(bytes\); got "1MB"\n- MCP_MAX_BATCH must/,
+    );
+  });
+
+  it("reads only the variables SERVICE_ENV.mcp lists (so compose can pass them all)", () => {
+    const read = new Set<string>();
+    loadConfig(
+      new Proxy({ MCP_INTERNAL_URL: "http://mcp:4100/mcp" } as NodeJS.ProcessEnv, {
+        get: (target, key) => {
+          if (typeof key === "string") read.add(key);
+          return target[key as string];
+        },
+      }),
+    );
+    const listed = new Set<string>(SERVICE_ENV.mcp);
+    expect([...read].filter((name) => !listed.has(name))).toEqual([]);
+    for (const setting of Object.values(MCP_INT_SETTINGS))
+      expect(listed.has(setting.name), setting.name).toBe(true);
   });
 });
 

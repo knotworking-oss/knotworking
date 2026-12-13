@@ -1,4 +1,4 @@
-import { parseActiveModules, type ModuleId } from "@knotworking/core";
+import { MCP_INT_SETTINGS, parseActiveModules, readIntSettings, type ModuleId } from "@knotworking/core";
 import { localhostAllowedHostnames } from "@modelcontextprotocol/server";
 
 export interface McpConfig {
@@ -19,15 +19,6 @@ export interface McpConfig {
   rateLimitPerMinute: number;
   /** Modules switched on in this environment (`KNOTWORKING_MODULES`, the API's setting). */
   activeModules: ModuleId[];
-}
-
-/** A whole-number env var; unset or empty gives `fallback`, anything invalid fails at startup. */
-function intEnv(name: string, value: string | undefined, fallback: number, min: number): number {
-  if (value === undefined || value.trim() === "") return fallback;
-  const n = Number(value);
-  if (!Number.isInteger(n) || n < min)
-    throw new Error(`Invalid ${name}: ${value} (whole number, at least ${min})`);
-  return n;
 }
 
 const hostnameOf = (url: string) => {
@@ -51,9 +42,9 @@ const list = (value: string | undefined) =>
  * the repo's root `.env`.
  */
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
-  const port = Number(env.MCP_PORT || 4100);
-  if (!Number.isInteger(port) || port < 0 || port > 65535)
-    throw new Error(`Invalid MCP_PORT: ${env.MCP_PORT}`);
+  // Whole-number settings (range, unit and what 0 means: MCP_INT_SETTINGS, docs/mcp.md), with every
+  // invalid one named in a single startup error.
+  const { port, maxBodyBytes, maxBatch, rateLimitPerMinute } = readIntSettings(env, MCP_INT_SETTINGS);
 
   // Explicit list wins. Otherwise: localhost, plus the hostnames people already use for the web app
   // (APP_URL and TRUSTED_ORIGINS) when the compose file passes them through.
@@ -77,9 +68,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): McpConfig {
     port,
     allowedHosts,
     defaultWorkspace: env.KNOTWORKING_DEFAULT_WORKSPACE?.trim() || undefined,
-    maxBodyBytes: Math.max(1024, Number(env.MCP_MAX_BODY_BYTES || 1_000_000)),
-    maxBatch: intEnv("MCP_MAX_BATCH", env.MCP_MAX_BATCH, 10, 1),
-    rateLimitPerMinute: intEnv("MCP_RATE_LIMIT_PER_MINUTE", env.MCP_RATE_LIMIT_PER_MINUTE, 120, 0),
+    maxBodyBytes,
+    maxBatch,
+    rateLimitPerMinute,
     activeModules: parseActiveModules(env.KNOTWORKING_MODULES, (message) => console.warn(message)),
   };
 }

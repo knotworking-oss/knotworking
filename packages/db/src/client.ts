@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
+import { API_INT_SETTINGS, readIntSetting } from "@knotworking/core";
 import type { PgDatabase, PgQueryResultHKT } from "drizzle-orm/pg-core";
 import { drizzle as drizzlePglite } from "drizzle-orm/pglite";
 import { drizzle as drizzlePostgres } from "drizzle-orm/postgres-js";
@@ -43,7 +44,8 @@ export function createDb(
 ): DbHandle {
   if (url && /^postgres(ql)?:\/\//.test(url)) {
     const client = postgres(sanitizePostgresUrl(url), {
-      max: Number(process.env.DATABASE_POOL_SIZE ?? 10),
+      // DATABASE_POOL_SIZE: connections per process, 1 to 1000 (default 10).
+      max: readIntSetting(process.env, API_INT_SETTINGS.databasePoolSize),
       // Transaction-mode poolers (Neon "-pooler" hosts, Supabase port 6543) don't support
       // prepared statements. TLS comes from `?sslmode=require` in the URL.
       prepare: !isTransactionPooler(url, options.ignorePooledOverride ? "" : process.env.DATABASE_POOLED),

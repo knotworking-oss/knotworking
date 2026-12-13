@@ -1,4 +1,4 @@
-import { CLIENT_IP_HEADER } from "@knotworking/core";
+import { API_INT_SETTINGS, CLIENT_IP_HEADER } from "@knotworking/core";
 import type { Context, MiddlewareHandler } from "hono";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "../env";
@@ -83,8 +83,8 @@ export interface ApiTokenRateLimitOptions {
 }
 
 /** Defaults for {@link ApiTokenRateLimitOptions}: a busy agent, not a bulk exporter. */
-export const DEFAULT_TOKEN_READS_PER_MINUTE = 600;
-export const DEFAULT_TOKEN_WRITES_PER_MINUTE = 120;
+export const DEFAULT_TOKEN_READS_PER_MINUTE = API_INT_SETTINGS.apiTokenReadsPerMinute.default;
+export const DEFAULT_TOKEN_WRITES_PER_MINUTE = API_INT_SETTINGS.apiTokenWritesPerMinute.default;
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 

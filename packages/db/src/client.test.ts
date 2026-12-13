@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { isTransactionPooler, migrationDatabaseUrl, sanitizePostgresUrl } from "./client";
+import { createDb, isTransactionPooler, migrationDatabaseUrl, sanitizePostgresUrl } from "./client";
 
 describe("sanitizePostgresUrl", () => {
   it("strips Neon's channel_binding but keeps sslmode", () => {
@@ -70,5 +70,24 @@ describe("isTransactionPooler", () => {
   it("can be forced with DATABASE_POOLED", () => {
     process.env.DATABASE_POOLED = "true";
     expect(isTransactionPooler("postgres://localhost/knotworking")).toBe(true);
+  });
+});
+
+describe("DATABASE_POOL_SIZE", () => {
+  // postgres.js connects lazily, so creating a client here opens no connection.
+  const url = "postgres://user:password@127.0.0.1:1/knotworking";
+  afterEach(() => delete process.env.DATABASE_POOL_SIZE);
+
+  it("defaults to 10 when unset or blank and accepts 1 to 1000", async () => {
+    for (const value of [undefined, "", "1", "1000"]) {
+      if (value === undefined) delete process.env.DATABASE_POOL_SIZE;
+      else process.env.DATABASE_POOL_SIZE = value;
+      await createDb(url).close();
+    }
+  });
+
+  it.each(["0", "-1", "1.5", "5m", "1e2", "1001", "ten"])("refuses %j before connecting", (value) => {
+    process.env.DATABASE_POOL_SIZE = value;
+    expect(() => createDb(url)).toThrow(/^DATABASE_POOL_SIZE must be a whole number from 1 to 1000/);
   });
 });

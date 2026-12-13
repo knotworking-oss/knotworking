@@ -72,6 +72,8 @@ services:
       SYNC_RETENTION_DAYS:
       # Where the API reaches the MCP server for the assistant's tools (docs/assistant.md).
       MCP_INTERNAL_URL: http://mcp:4100/mcp
+      # Due-date notification sweep interval in seconds (default 900; 0 = off in this process).
+      NOTIFICATION_SWEEP_INTERVAL_SECONDS:
       # Per-token API requests per minute (personal API tokens only; 0 = off). Counted per API process.
       API_TOKEN_READ_LIMIT_PER_MINUTE: ${API_TOKEN_READ_LIMIT_PER_MINUTE:-600}
       API_TOKEN_WRITE_LIMIT_PER_MINUTE: ${API_TOKEN_WRITE_LIMIT_PER_MINUTE:-120}
@@ -81,6 +83,7 @@ services:
       KNOTWORKING_MODULES:
       XERO_CLIENT_ID:
       XERO_CLIENT_SECRET:
+      # Accounting dispatch interval in seconds (default 300; 0 = off in this process).
       ACCOUNTING_DISPATCH_INTERVAL_SECONDS:
       UPLOAD_DIR: /app/data/uploads
       UPLOAD_MAX_BYTES: ${UPLOAD_MAX_BYTES:-10485760}
@@ -127,9 +130,11 @@ services:
       APP_URL: ${APP_URL:?Set APP_URL in deploy/.env}
       TRUSTED_ORIGINS: ${TRUSTED_ORIGINS:-}
       MCP_ALLOWED_HOSTS:
-      # Per-token tool calls per minute (default 120, 0 = off) and largest JSON-RPC batch (default 10).
+      # Per-token tool calls per minute (default 120, 0 = off), largest JSON-RPC batch (default 10)
+      # and largest request body in bytes (default 1000000).
       MCP_RATE_LIMIT_PER_MINUTE:
       MCP_MAX_BATCH:
+      MCP_MAX_BODY_BYTES:
       # No value: passed through only when set in deploy/.env.
       KNOTWORKING_DEFAULT_WORKSPACE:
       # Same value as the api service: tools of inactive modules are not offered to agents.

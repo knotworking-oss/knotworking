@@ -119,11 +119,11 @@ The legacy run matches the original measurement (103 bodies, 117,104 bytes). Aft
 |    10 |      23 |     23 |            46 |         19,731 |          0 |                     46 |                      26 |
 |    11 |      23 |     23 |            46 |         19,744 |          0 |                     46 |                      26 |
 
-280 rows were written in total; from round 3 the log holds 46–49 rows and about 20 KB. Each round asserts the exact count: the rows of the last two rounds. The floor is always the last cursor of the round that fell out of the window.
+268 rows were written over the twelve rounds, plus 2 setup rows (270 in all: 224 pruned and 46 retained at the end); from round 3 the log holds 46–49 rows and about 20 KB. Each round asserts the exact count: the rows of the last two rounds. The floor is always the last cursor of the round that fell out of the window.
 
 **Equivalence.** After every round, for the owner and the restricted member, three replicas are compared with a fresh authorised bootstrap: one that pulled every round, one restored from a copy taken exactly at the new floor, and one from the round before that (below the floor). A device offline since before round 0 reconnects at the end. Each replica is a `SyncStore` pulling `format=summary` that, like [WorkspaceSync](../../apps/web/src/lib/workspace-sync.ts), bootstraps again on 410 and after the changes in `refetchOn`. Compared: every collection the web client keeps as a table, without the fields its projection drops, plus visible facility ids. Document and task bodies come from detail reads, checked against the last version written. Results:
 
-- Each replica equals the fresh snapshot every round. Clients at the floor never get 410, and those below it get exactly one.
+- Each replica equals the fresh snapshot every round. Clients at the floor never get 410, and those below it get exactly one. In rounds with no access-related change above the floor, the client at the floor catches up incrementally without bootstrapping again (asserted, and required to happen at least once). No summary page carries a body field, for the owner or the member.
 - The owner's client at the floor receives exactly the retained ids above the floor, in order. Ids strictly increase within and across pages, and no replica receives a change twice.
 - Tombstones for documents deleted after the floor, including children of deleted parents, reach clients at the floor. Nothing deleted comes back after a fresh bootstrap.
 - After the facility restriction, the member receives no row of the other facility. After losing Docs, it receives no document row and no body: a detail read returns 403 and the replica holds no documents.

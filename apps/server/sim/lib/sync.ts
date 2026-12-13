@@ -10,10 +10,15 @@ export class SyncReplayExpired extends Error {
   }
 }
 
-/** The floor from a 410 `sync_cursor_expired` response; null for any other response. */
+/**
+ * The floor from a 410 `sync_cursor_expired` response; null for any other response, including a
+ * malformed one or a floor of 0 (which no pruned log can have), so callers treat it as a failure.
+ */
 export function expiredFloor(res: { status: number; body: any }): string | null {
   if (res.status !== 410 || res.body?.error?.code !== SYNC_CURSOR_EXPIRED) return null;
-  return String(res.body.error.details.floor);
+  const floor = res.body?.error?.details?.floor;
+  if ((typeof floor !== "string" && typeof floor !== "number") || !/^\d+$/.test(String(floor))) return null;
+  return BigInt(floor) > 0n ? String(floor) : null;
 }
 
 /**
@@ -30,7 +35,8 @@ export async function* replaySync(
     try {
       page = await fetchPage(after);
     } catch (err) {
-      if (!(err instanceof SyncReplayExpired) || after !== "0") throw err;
+      // Restart from the floor once: only the first request may expire, and the floor is > 0.
+      if (!(err instanceof SyncReplayExpired) || after !== "0" || BigInt(err.floor) <= 0n) throw err;
       after = err.floor;
       continue;
     }

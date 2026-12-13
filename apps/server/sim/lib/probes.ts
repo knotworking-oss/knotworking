@@ -338,12 +338,27 @@ export async function scaleProbe(w: World, plant: Plant, m: Master) {
     fromFloor: string | null = null;
   const t0 = performance.now();
   for (let i = 0; i < 2000; i++) {
-    const r = await w.call(md, "GET", `/sync?after=${after}&limit=500`, undefined, [200, 410]);
+    // Only the first request may expire; any other 410 is recorded as an unexpected status.
+    const r = await w.call(
+      md,
+      "GET",
+      `/sync?after=${after}&limit=500`,
+      undefined,
+      after === "0" ? [200, 410] : [200],
+    );
     const floor = after === "0" ? expiredFloor(r) : null;
     if (floor !== null) {
       after = fromFloor = floor;
       continue;
     }
+    if (r.status === 410)
+      w.findings.record({
+        kind: "invariant",
+        day: w.day,
+        who: "scale",
+        what: "sync replay expired without a usable floor",
+        detail: { after },
+      });
     if (r.status !== 200) break;
     pages++;
     changes += r.body.changes.length;
@@ -353,7 +368,7 @@ export async function scaleProbe(w: World, plant: Plant, m: Master) {
   const replayMs = Math.round(performance.now() - t0);
   // Replay must reach the head: cursor at the end equals the bootstrap cursor.
   const boot = await w.call(md, "GET", "/bootstrap");
-  if (String(boot.body?.cursor) !== String(after) && changes > 0)
+  if (String(boot.body?.cursor) !== String(after) && (changes > 0 || fromFloor !== null))
     w.findings.record({
       kind: "invariant",
       day: w.day,

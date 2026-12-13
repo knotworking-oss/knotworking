@@ -105,11 +105,21 @@ describe("authorization probes on a populated workspace", () => {
       const types = new Map<string, number>();
       const grants: SyncChange[] = [];
       let hasPrivateStaffData = false;
+      let fromFloor = false;
       for await (const c of replaySync(async (after) => {
-        const page = await w.call(u, "GET", `/sync?after=${after}&limit=500`, undefined, [200, 410]);
+        const page = await w.call(
+          u,
+          "GET",
+          `/sync?after=${after}&limit=500`,
+          undefined,
+          after === "0" ? [200, 410] : [200],
+        );
         // A pruned database answers 410 at cursor 0; the replay then starts from the floor.
-        const floor = expiredFloor(page);
-        if (floor !== null) throw new SyncReplayExpired(floor);
+        const floor = after === "0" ? expiredFloor(page) : null;
+        if (floor !== null) {
+          fromFloor = true;
+          throw new SyncReplayExpired(floor);
+        }
         if (page.status !== 200) throw new Error(`Sync replay failed: ${page.status}`);
         return page.body;
       })) {
@@ -123,6 +133,7 @@ describe("authorization probes on a populated workspace", () => {
         grants,
         boot,
         hasPrivateStaffData,
+        fromFloor,
       };
     };
     const mdScan = await scan(md),
@@ -149,6 +160,8 @@ describe("authorization probes on a populated workspace", () => {
         );
     }
     expect(mdScan.hasPrivateStaffData).toBe(true);
+    // On a pruned log the day-one grants may be gone; then the guest grant probe proves nothing.
+    if (mdScan.fromFloor) expect(mdScan.grants.length).toBeGreaterThan(0);
     for (const [who, result] of [
       ["member", plainScan],
       ["guest", guestScan],

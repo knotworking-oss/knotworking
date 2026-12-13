@@ -169,6 +169,9 @@ class Replica {
     const page = (await res.json()) as SyncPage;
     let last = BigInt(after);
     for (const change of page.changes) {
+      // Summary pages never carry bodies, to anyone.
+      for (const field of ["content", "description", "body", "filename"])
+        expect(change.data ?? {}, `${change.entity} ${change.entityId}`).not.toHaveProperty(field);
       const id = BigInt(change.id);
       expect(id > last, "ids strictly increase within and across pages").toBe(true);
       last = id;
@@ -310,7 +313,7 @@ describe("the 103-body reproduction after cutover, backfill and pruning", () => 
   }, 120_000);
   afterAll(async () => {
     vi.unstubAllEnvs();
-    await ctx.handle.close();
+    await ctx?.handle.close();
   });
 
   const draft = (n: number) => text(`Synthetic draft ${n} ${"x".repeat(1024)}`);
@@ -504,7 +507,7 @@ describe("sustained writes with retention: bounded log, equivalent replicas", ()
   }, 120_000);
   afterAll(async () => {
     vi.unstubAllEnvs();
-    await ctx.handle.close();
+    await ctx?.handle.close();
   });
 
   const send = async (method: string, path: string, json?: unknown, cookie = ada) => {
@@ -586,16 +589,15 @@ describe("sustained writes with retention: bounded log, equivalent replicas", ()
     };
 
     const checkAccess = (who: Who, changes: SyncChange[]) => {
+      // Body fields are checked on every summary page in Replica.page, for every replica.
       if (who !== "marcus") return;
       for (const c of changes) {
         if (marcusRestricted) expect(c.entity === "facility" && c.entityId === facilityB).toBe(false);
         if (!marcusDocs) expect(c.entity).not.toBe("document");
-        // Summary pages never carry bodies, to anyone.
-        for (const field of ["content", "description", "body", "filename"])
-          expect(c.data ?? {}).not.toHaveProperty(field);
       }
     };
 
+    let incrementalAtFloor = 0;
     for (let round = 0; round < ROUNDS; round++) {
       // ── Writes ──
       const root = await send("POST", "/documents", {
@@ -738,6 +740,12 @@ describe("sustained writes with retention: bounded log, equivalent replicas", ()
           const got = await atFloor.pull();
           checkAccess(who, got);
           expect(atFloor.expiries, `${who} at the floor`).toBe(0);
+          // Without an access-related change above the floor it must catch up incrementally,
+          // or the comparison below would only compare two fresh bootstraps.
+          if (!got.some((c) => refetchOn.has(c.entity))) {
+            expect(atFloor.bootstraps, `${who} at the floor catches up incrementally`).toBe(0);
+            incrementalAtFloor++;
+          }
           expect(normalize(atFloor.store.getConfirmed()), `${who} at the floor`).toEqual(expected);
           if (who === "ada") {
             // The owner sees everything: every retained change above the floor, once, in order.
@@ -788,6 +796,8 @@ describe("sustained writes with retention: bounded log, equivalent replicas", ()
     }
     // Marcus's small pages over filtered documents were empty and still moved the cursor on.
     expect(live.marcus.emptyPages).toBeGreaterThan(0);
+    // The at-floor comparison exercised plain incremental catch-up, not only re-bootstraps.
+    expect(incrementalAtFloor).toBeGreaterThan(0);
     // Access changes were followed by fresh snapshots, as the web client does.
     expect(live.marcus.bootstraps).toBeGreaterThanOrEqual(2);
     // Bounded: once retention applies, the log stops growing with the writes.

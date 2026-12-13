@@ -6,7 +6,7 @@ import { createMaster, createPeople } from "./lib/setup";
 import { Plant } from "./lib/plant";
 import { makeRng } from "./lib/rng";
 import { runDays } from "./lib/run";
-import { replaySync } from "./lib/sync";
+import { expiredFloor, replaySync, SyncReplayExpired } from "./lib/sync";
 import { moduleOfRoute, workspaceSubPath } from "../src/modules/routes";
 import { signIn } from "../src/test-utils";
 
@@ -106,8 +106,11 @@ describe("authorization probes on a populated workspace", () => {
       const grants: SyncChange[] = [];
       let hasPrivateStaffData = false;
       for await (const c of replaySync(async (after) => {
-        const page = await w.call(u, "GET", `/sync?after=${after}&limit=500`);
-        if (!page.ok) throw new Error(`Sync replay failed: ${page.status}`);
+        const page = await w.call(u, "GET", `/sync?after=${after}&limit=500`, undefined, [200, 410]);
+        // A pruned database answers 410 at cursor 0; the replay then starts from the floor.
+        const floor = expiredFloor(page);
+        if (floor !== null) throw new SyncReplayExpired(floor);
+        if (page.status !== 200) throw new Error(`Sync replay failed: ${page.status}`);
         return page.body;
       })) {
         types.set(c.entity, (types.get(c.entity) ?? 0) + 1);

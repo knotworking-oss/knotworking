@@ -1,12 +1,39 @@
-import type { SyncChange, SyncPage } from "@knotworking/core";
+import { SYNC_CURSOR_EXPIRED, type SyncChange, type SyncPage } from "@knotworking/core";
 
-/** Replay the entire log: redaction can leave an empty page with a later cursor and more to read. */
+/**
+ * `/sync` answered 410 `sync_cursor_expired`: retention (`SYNC_RETENTION_DAYS`,
+ * docs/plans/sync-retention.md) pruned history after the cursor, and the response names the floor.
+ */
+export class SyncReplayExpired extends Error {
+  constructor(readonly floor: string) {
+    super(`Sync history is pruned up to cursor ${floor}`);
+  }
+}
+
+/** The floor from a 410 `sync_cursor_expired` response; null for any other response. */
+export function expiredFloor(res: { status: number; body: any }): string | null {
+  if (res.status !== 410 || res.body?.error?.code !== SYNC_CURSOR_EXPIRED) return null;
+  return String(res.body.error.details.floor);
+}
+
+/**
+ * Replay the entire retained log: redaction can leave an empty page with a later cursor and more
+ * to read. On a pruned database `fetchPage("0")` throws `SyncReplayExpired` and the replay starts
+ * from the floor instead, which returns every retained change.
+ */
 export async function* replaySync(
   fetchPage: (after: string) => Promise<SyncPage>,
 ): AsyncGenerator<SyncChange> {
   let after = "0";
   while (true) {
-    const page = await fetchPage(after);
+    let page: SyncPage;
+    try {
+      page = await fetchPage(after);
+    } catch (err) {
+      if (!(err instanceof SyncReplayExpired) || after !== "0") throw err;
+      after = err.floor;
+      continue;
+    }
     yield* page.changes;
     if (!page.hasMore) return;
     if (BigInt(page.cursor) <= BigInt(after)) throw new Error("Sync replay cursor did not advance");

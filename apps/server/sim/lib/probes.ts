@@ -1,4 +1,5 @@
 import { newId } from "@knotworking/core";
+import { expiredFloor } from "./sync";
 import type { World } from "./world";
 import type { Plant } from "./plant";
 import type { Master } from "./setup";
@@ -329,14 +330,21 @@ export async function scaleProbe(w: World, plant: Plant, m: Master) {
         detail: { ms },
       });
   }
-  // Full sync replay: what a new device does on first connect.
+  // Full sync replay: what a new device does on first connect. On a pruned database cursor 0 gets
+  // 410 `sync_cursor_expired` and the replay starts from the retention floor instead.
   let after = "0",
     pages = 0,
-    changes = 0;
+    changes = 0,
+    fromFloor: string | null = null;
   const t0 = performance.now();
   for (let i = 0; i < 2000; i++) {
-    const r = await w.call(md, "GET", `/sync?after=${after}&limit=500`);
-    if (!r.ok) break;
+    const r = await w.call(md, "GET", `/sync?after=${after}&limit=500`, undefined, [200, 410]);
+    const floor = after === "0" ? expiredFloor(r) : null;
+    if (floor !== null) {
+      after = fromFloor = floor;
+      continue;
+    }
+    if (r.status !== 200) break;
     pages++;
     changes += r.body.changes.length;
     after = r.body.cursor;
@@ -356,7 +364,7 @@ export async function scaleProbe(w: World, plant: Plant, m: Master) {
   return {
     reads: rows.sort((a, b) => b.ms - a.ms).slice(0, 8),
     bootstrapBytes: rows.find((r) => r.path === "/bootstrap")?.bytes,
-    syncReplay: { pages, changes, ms: replayMs },
+    syncReplay: { pages, changes, ms: replayMs, ...(fromFloor ? { fromFloor } : {}) },
   };
 }
 

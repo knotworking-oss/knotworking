@@ -1,8 +1,8 @@
-import { newId, type SyncChange, type SyncPage } from "@knotworking/core";
+import { newId, SYNC_CURSOR_EXPIRED, type SyncChange, type SyncPage } from "@knotworking/core";
 import { getChangesAfter, recordChanges, workspaces } from "@knotworking/db";
 import { createTestDb } from "@knotworking/db/testing";
 import { describe, expect, it, vi } from "vitest";
-import { replaySync } from "../sim/lib/sync";
+import { expiredFloor, replaySync, SyncReplayExpired } from "../sim/lib/sync";
 import { redactChanges } from "./services/redact";
 
 async function collect(changes: AsyncIterable<SyncChange>) {
@@ -62,6 +62,25 @@ describe("audit sync replay", () => {
       .mockResolvedValueOnce({ changes: [], cursor: "501", hasMore: false });
     expect(await collect(replaySync(fetchPage))).toEqual([grant]);
     expect(fetchPage.mock.calls.map(([after]) => after)).toEqual(["0", "500", "501"]);
+  });
+
+  it("starts from the retention floor on a pruned database", async () => {
+    const expired = { status: 410, body: { error: { code: SYNC_CURSOR_EXPIRED, details: { floor: "40" } } } };
+    expect(expiredFloor(expired)).toBe("40");
+    expect(expiredFloor({ status: 410, body: { error: { code: "gone" } } })).toBeNull();
+    expect(expiredFloor({ status: 200, body: { changes: [] } })).toBeNull();
+    const fetchPage = vi
+      .fn<(after: string) => Promise<SyncPage>>()
+      .mockRejectedValueOnce(new SyncReplayExpired("40"))
+      .mockResolvedValueOnce({ changes: [], cursor: "41", hasMore: false });
+    expect(await collect(replaySync(fetchPage))).toEqual([]);
+    expect(fetchPage.mock.calls.map(([after]) => after)).toEqual(["0", "40"]);
+    // Expiring mid-replay (pruned meanwhile) is not silently skipped.
+    const midway = vi
+      .fn<(after: string) => Promise<SyncPage>>()
+      .mockResolvedValueOnce({ changes: [], cursor: "10", hasMore: true })
+      .mockRejectedValueOnce(new SyncReplayExpired("40"));
+    await expect(collect(replaySync(midway))).rejects.toBeInstanceOf(SyncReplayExpired);
   });
 
   it("fails the audit when a page cannot be read", async () => {

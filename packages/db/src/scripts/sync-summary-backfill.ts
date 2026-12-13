@@ -14,13 +14,23 @@ import { backfillSyncSummaries, type SyncSummaryBackfillOptions } from "../sync-
 
 function parseArgs(argv: string[]): SyncSummaryBackfillOptions {
   const options: SyncSummaryBackfillOptions = {};
+  const positive = (flag: string, value: string) => {
+    if (!/^[1-9]\d*$/.test(value)) throw new Error(`${flag} needs a positive integer`);
+    return Number(value);
+  };
   for (const arg of argv) {
+    // Only the bare flag applies: `--apply=false` must not rewrite anything.
+    if (arg === "--apply") {
+      options.apply = true;
+      continue;
+    }
     const [flag, value = ""] = arg.split(/=(.*)/s, 2) as [string, string | undefined];
-    if (flag === "--apply") options.apply = true;
-    else if (flag === "--batch-size") options.batchSize = Number(value);
-    else if (flag === "--max-batches") options.maxBatches = Number(value);
-    else if (flag === "--workspace") options.workspaceId = value;
-    else if (flag === "--resume") {
+    if (flag === "--batch-size") options.batchSize = positive(flag, value);
+    else if (flag === "--max-batches") options.maxBatches = positive(flag, value);
+    else if (flag === "--workspace") {
+      if (!value) throw new Error("--workspace=<id>");
+      options.workspaceId = value;
+    } else if (flag === "--resume") {
       const [workspaceId, after] = value.split(":");
       if (!workspaceId || !after || !/^\d+$/.test(after)) throw new Error("--resume=<workspaceId>:<after>");
       options.resume = { workspaceId, after };

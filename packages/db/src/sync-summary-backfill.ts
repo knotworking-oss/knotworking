@@ -76,6 +76,10 @@ export async function backfillSyncSummaries(
   const batchSize = options.batchSize ?? 500;
   if (!Number.isInteger(batchSize) || batchSize < 1) throw new Error("batchSize must be a positive integer");
   const maxBatches = options.maxBatches ?? Number.POSITIVE_INFINITY;
+  if (maxBatches !== Number.POSITIVE_INFINITY && (!Number.isInteger(maxBatches) || maxBatches < 1))
+    throw new Error("maxBatches must be a positive integer");
+  // An empty id would otherwise fall back to every workspace.
+  if (options.workspaceId === "") throw new Error("workspaceId must not be empty");
   const report: SyncSummaryBackfillReport = {
     apply,
     scanned: 0,

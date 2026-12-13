@@ -124,3 +124,22 @@ describe("task comment invalidations (summary sync)", () => {
     expect(shouldRefreshModulePage("/acme/docs/d1", comment("delete", null))).toBe(false);
   });
 });
+
+describe("open document deletion", () => {
+  const doc = (action: "upsert" | "delete", entityId: string): SyncChange[] => [
+    {
+      id: "1",
+      entity: "document",
+      entityId,
+      action,
+      data: null,
+      actorId: null,
+      createdAt: "2026-01-01T00:00:00Z",
+    },
+  ];
+  it("reloads only the deleted document's page, never on edits", () => {
+    expect(shouldRefreshModulePage("/acme/docs/d1", doc("delete", "d1"))).toBe(true);
+    expect(shouldRefreshModulePage("/acme/docs/d1", doc("delete", "d2"))).toBe(false);
+    expect(shouldRefreshModulePage("/acme/docs/d1", doc("upsert", "d1"))).toBe(false);
+  });
+});

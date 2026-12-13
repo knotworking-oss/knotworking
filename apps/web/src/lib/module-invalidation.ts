@@ -74,6 +74,14 @@ const pages: Record<string, ModuleId> = {
 export function shouldRefreshModulePage(pathname: string, changes: readonly SyncChange[]): boolean {
   const [, , section, subsection] = pathname.split("/");
   if (section === "intake" && changes.some((c) => c.entity === "team")) return true;
+  // An open document reloads (and so 404s) when it is deleted elsewhere. Upserts stay excluded so the
+  // editor keeps an unsaved draft and its save precondition.
+  if (
+    section === "docs" &&
+    subsection &&
+    changes.some((c) => c.entity === "document" && c.action === "delete" && c.entityId === subsection)
+  )
+    return true;
   if (
     section === "task" &&
     changes.some(

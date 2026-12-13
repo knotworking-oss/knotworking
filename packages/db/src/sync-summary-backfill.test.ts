@@ -88,6 +88,12 @@ describe("sync summary backfill", () => {
     );
   });
 
+  it("rejects options that would widen or misdirect a run", async () => {
+    await expect(backfillSyncSummaries(handle.db, { maxBatches: Number.NaN })).rejects.toThrow("maxBatches");
+    await expect(backfillSyncSummaries(handle.db, { maxBatches: 0 })).rejects.toThrow("maxBatches");
+    await expect(backfillSyncSummaries(handle.db, { workspaceId: "" })).rejects.toThrow("workspaceId");
+  });
+
   it("dry-runs by default: counts per field, changes nothing", async () => {
     const before = await skeleton();
     const data = await handle.db

@@ -1,5 +1,6 @@
 import { parseActiveModules } from "@knotworking/core";
 import { DEFAULT_UPLOAD_MAX_BYTES } from "@knotworking/core";
+import { syncRetentionDays } from "@knotworking/db";
 import { DEFAULT_TOKEN_READS_PER_MINUTE, DEFAULT_TOKEN_WRITES_PER_MINUTE } from "./middleware/rate-limit";
 import { defaultUploadDir, type StorageConfig } from "./storage";
 
@@ -96,6 +97,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
      * Only runs when the accounting module is on and an adapter is installed. Default 5 minutes.
      */
     accountingDispatchIntervalMs: limitSetting(env, "ACCOUNTING_DISPATCH_INTERVAL_SECONDS", 300) * 1000,
+    /**
+     * Prune sync history older than this many days (`SYNC_RETENTION_DAYS`; `0` or unset = off, the
+     * default). Clients behind the pruned history bootstrap again (docs/self-hosting.md).
+     */
+    syncRetentionDays: syncRetentionDays(env),
     uploads: uploadConfig(env),
     /** Modules switched on in this environment. Throws on an unknown id or a missing dependency. */
     activeModules,

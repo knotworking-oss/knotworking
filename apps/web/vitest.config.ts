@@ -15,7 +15,8 @@ const domUnitTests = [
   "src/lib/content-search.test.ts",
   "src/lib/keyboard-dom.test.ts",
 ];
-const isolatedNodeTests = ["src/lib/quality-audit-records.test.ts"];
+// Suites that mock modules with `vi.mock` another suite also mocks.
+const isolatedNodeTests = ["src/lib/quality-audit-records.test.ts", "src/lib/workspace-sync.test.ts"];
 
 export default defineConfig({
   resolve: {

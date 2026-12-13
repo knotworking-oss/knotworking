@@ -20,6 +20,7 @@
     "db:seed": "pnpm --filter @knotworking/db seed",
     "db:setup": "pnpm db:migrate && pnpm db:seed",
     "db:sync-summary-backfill": "pnpm --filter @knotworking/db sync:summary-backfill",
+    "db:sync-prune": "pnpm --filter @knotworking/db sync:prune",
     "db:reset": "pnpm --filter @knotworking/db reset && pnpm db:setup",
     "desktop": "pnpm --filter @knotworking/desktop desktop:dev",
     "ui:add": "cd apps/web && pnpm dlx shadcn@latest add"

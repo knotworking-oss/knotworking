@@ -68,6 +68,8 @@ services:
       ALLOW_DEMO_SEED:
       # 1 = store sync history without record bodies; breaks legacy-format /sync clients (docs/self-hosting.md).
       KNOTWORKING_SYNC_SUMMARY_CUTOVER:
+      # Prune sync history older than this many days (unset or 0 = keep it all; docs/self-hosting.md).
+      SYNC_RETENTION_DAYS:
       # Where the API reaches the MCP server for the assistant's tools (docs/assistant.md).
       MCP_INTERNAL_URL: http://mcp:4100/mcp
       # Per-token API requests per minute (personal API tokens only; 0 = off). Counted per API process.

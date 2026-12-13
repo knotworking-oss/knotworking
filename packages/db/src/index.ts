@@ -2,6 +2,7 @@ export * from "./client";
 export * from "./migrate";
 export * from "./sync";
 export * from "./sync-summary-backfill";
+export * from "./sync-retention";
 export * from "./stock-balances";
 export * from "./accounts";
 export * from "./schema";

@@ -624,6 +624,23 @@ export const syncChanges = pgTable(
   (t) => [index("sync_changes_workspace_cursor_idx").on(t.workspaceId, t.id)],
 );
 
+/**
+ * Per-workspace retention floor of the sync log (docs/plans/sync-retention.md): the greatest
+ * cursor pruning has discarded. `/sync` refuses `after < floor` (410 `sync_cursor_expired`) so a
+ * client that missed discarded changes bootstraps again. Only pruning writes it, under the
+ * workspace's sync-log lock and in the same transaction as the delete; it never decreases. No row
+ * (every installation before pruning existed): floor 0, nothing discarded.
+ */
+export const syncFloors = pgTable("sync_floors", {
+  workspaceId: uuid("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  floor: bigint("floor", { mode: "bigint" })
+    .notNull()
+    .default(sql`0`),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
 // ─── Modules (one file each) ─────────────────────────────────────────────────
 export * from "./schema/tasks";
 export * from "./schema/docs";

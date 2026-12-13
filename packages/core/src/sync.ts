@@ -17,6 +17,8 @@ import { syncFormats } from "./sync-summary";
  *   4. Stay current: `GET /v1/workspaces/:slug/events` is a server-sent event
  *      stream that nudges the client to pull again (see `SyncNudge`). It never
  *      carries entity data, so access control stays in `/sync`.
+ *   5. Expired cursor: when retention pruned history after the client's cursor, `/sync` answers
+ *      410 `sync_cursor_expired` (see `SYNC_CURSOR_EXPIRED`) and the client starts again at 1.
  *
  * This is the backbone that lets a desktop or mobile client work offline and
  * stay consistent without bespoke endpoints per screen.
@@ -314,6 +316,13 @@ export const syncQuerySchema = z.object({
   /** `summary` leaves document, task, comment and attachment bodies out. Default: legacy full rows. */
   format: z.enum(syncFormats).default("full"),
 });
+
+/**
+ * Error code of `GET /sync` (HTTP 410) when `after` is older than the workspace's retention floor:
+ * changes it would need were pruned (docs/plans/sync-retention.md). The response carries no page;
+ * `details.floor` is the floor. Bootstrap again (its cursor is never below the floor), then pull.
+ */
+export const SYNC_CURSOR_EXPIRED = "sync_cursor_expired";
 
 /** SSE event name on `/events`: the workspace's sync log advanced. */
 export const SYNC_NUDGE_EVENT = "sync";

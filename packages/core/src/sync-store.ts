@@ -277,7 +277,15 @@ export class SyncStore {
     for (let pages = 0; ; pages++) {
       if (pages >= limit) throw new Error("Sync did not converge");
       const after = this.cursorValue;
-      const page = await this.options.pull(after);
+      let page: SyncPage;
+      try {
+        page = await this.options.pull(after);
+      } catch (err) {
+        // A response for a cursor a snapshot already replaced (e.g. an expired one) is stale: retry.
+        if (epoch === this.epoch) throw err;
+        epoch = this.epoch;
+        continue;
+      }
       if (epoch !== this.epoch) {
         epoch = this.epoch; // a snapshot replaced our state mid-pull: start over from its cursor
         continue;

@@ -79,7 +79,9 @@ export function shouldRefreshModulePage(pathname: string, changes: readonly Sync
     changes.some(
       (c) =>
         (c.entity === "task_follower" && c.entityId === subsection) ||
-        (c.entity === "comment" && c.data?.taskId === subsection),
+        // Summary sync carries no comment bodies: the thread is reloaded through its endpoint.
+        // A tombstone names no task, so any comment deletion reloads an open task page.
+        (c.entity === "comment" && (c.action === "delete" || c.data?.taskId === subsection)),
     )
   )
     return true;

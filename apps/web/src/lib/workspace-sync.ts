@@ -2,6 +2,7 @@ import {
   compareCursors,
   SyncStore,
   type SyncChange,
+  type SyncFormat,
   type SyncPage,
   type SyncTables,
 } from "@knotworking/core";
@@ -9,6 +10,9 @@ import type { Bootstrap } from "./api";
 import { ApiError, browserApi, unwrap } from "./auth-client";
 import { projectBootstrap, refetchOn, seedTables } from "./sync-model";
 import { connectSyncPush, type PushStatus } from "./sync-push";
+
+/** The web and desktop clients never need bodies from the log (docs/plans/sync-retention.md). */
+export const SYNC_FORMAT = "summary" satisfies SyncFormat;
 
 /** Changes that also re-render the server-rendered page, after the snapshot is fetched again. */
 const rerenderOn: ReadonlySet<string> = new Set([
@@ -193,9 +197,18 @@ export class WorkspaceSync {
     return this.refetching;
   }
 
+  /**
+   * One page of the log in the summary format: document, task, comment and attachment rows come
+   * without their bodies (each replaces the whole row, so no older body lingers). Pages read
+   * bodies through their own authorised endpoints (`getDocument`, `getTask`, the comment thread,
+   * attachment lists), re-rendered on the invalidations below and in `module-invalidation.ts`.
+   */
   private async fetchPage(after: string): Promise<SyncPage> {
     const page = await unwrap(
-      browserApi().v1.workspaces[":slug"].sync.$get({ param: { slug: this.slug }, query: { after } }),
+      browserApi().v1.workspaces[":slug"].sync.$get({
+        param: { slug: this.slug },
+        query: { after, format: SYNC_FORMAT },
+      }),
     );
     return page as unknown as SyncPage;
   }

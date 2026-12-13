@@ -45,6 +45,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     apiTokenWritesPerMinute: s.apiTokenWritesPerMinute,
     calendarSyncIntervalSeconds: s.calendarSyncIntervalSeconds,
     notificationSweepIntervalSeconds: s.notificationSweepIntervalSeconds,
+    privacyMaintenanceIntervalSeconds: s.privacyMaintenanceIntervalSeconds,
     accountingDispatchIntervalSeconds: s.accountingDispatchIntervalSeconds,
     syncRetentionDays: s.syncRetentionDays,
     uploadMaxBytes: s.uploadMaxBytes,
@@ -97,6 +98,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
      * but one of several API instances, though running it on each is safe). Default 15 minutes.
      */
     notificationSweepIntervalMs: n.notificationSweepIntervalSeconds * 1000,
+    /**
+     * How often visitor and candidate retention runs in this process (privacy maintenance; it
+     * cannot be switched off, and is safe on every instance). Default an hour.
+     */
+    privacyMaintenanceIntervalMs: n.privacyMaintenanceIntervalSeconds * 1000,
     /**
      * How often queued accounting postings are sent through installed adapters (`0` turns it off).
      * Only runs when the accounting module is on and an adapter is installed. Default 5 minutes.

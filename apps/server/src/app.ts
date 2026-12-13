@@ -88,6 +88,7 @@ import { fieldServiceRoutes } from "./routes/field-service";
 import { assetRoutes } from "./routes/assets";
 import { routingRoutes } from "./routes/routings";
 import { notificationRoutes } from "./routes/notifications";
+import { privacyMaintenanceRoutes } from "./routes/privacy-maintenance";
 import { registerNotificationDelivery } from "./services/notifications";
 import { structureRoutes } from "./routes/structure";
 import { intakeRoutes, publicIntakeRoutes } from "./routes/intake";
@@ -197,6 +198,7 @@ const workspaceRouteGroups = [
   assetRoutes,
   routingRoutes,
   notificationRoutes,
+  privacyMaintenanceRoutes,
   itemRoutes,
   sopRoutes,
   stockRoutes,

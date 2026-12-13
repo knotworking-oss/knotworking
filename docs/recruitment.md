@@ -118,9 +118,13 @@ opening becomes `filled`.
 ## Retention and erasure
 
 **Anonymise rejected candidates after N months** (Settings, 1 to 120, empty to keep them) is applied
-by the notification sweep while Recruitment is active. The sweep runs every 15 minutes by default
-and selects up to 500 candidates per workspace per pass. Disabling the sweep pauses automatic
-anonymisation. It covers candidates with no active or hired application whose
+by [privacy maintenance](self-hosting.md#privacy-maintenance), a worker of its own in every API
+process (hourly by default, `PRIVACY_MAINTENANCE_INTERVAL_SECONDS`). It runs whether or not
+Recruitment is on, in the installation or the workspace, and whether or not the notification sweep
+is: candidates kept while the module was on still expire after it is switched off. Each workspace
+is worked in batches of 100 candidates until nothing is due (at most 50 batches a pass; the next
+pass continues). Months are calendar months, so 31 March less one month is 28 or 29 February. It
+covers candidates with no active or hired application whose
 last application closed more than N months ago, and candidates with no applications who were added
 that long ago. Anonymising does the following:
 

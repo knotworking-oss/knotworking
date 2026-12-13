@@ -113,6 +113,7 @@ A reset link lets whoever holds it sign in as that person, including their conne
 | `SYNC_RETENTION_DAYS`                                | Prune workspace sync history older than this many whole days (unset or `0`: keep it all, the default). Apps offline for longer reload a fresh copy. See [Sync history retention](#sync-history-retention)         |
 | `UPLOAD_MAX_BYTES`                                   | Largest single attachment in bytes (default `10485760`, 10 MB; at most 1 GiB). See [File uploads](#file-uploads)                                                                                                  |
 | `NOTIFICATION_SWEEP_INTERVAL_SECONDS`                | How often due training, cleaning, maintenance and other records are added to people's Inbox (seconds, default 900, `0` = off). See [Numeric settings](#numeric-settings)                                          |
+| `PRIVACY_MAINTENANCE_INTERVAL_SECONDS`               | How often visitors and candidates past their workspace's retention period are removed (seconds, default 3600, at least 60; cannot be off). See [Privacy maintenance](#privacy-maintenance)                        |
 | `ACCOUNTING_DISPATCH_INTERVAL_SECONDS`               | How often queued accounting postings are sent (seconds, default 300, `0` = off). See [xero.md](xero.md)                                                                                                           |
 | `CALENDAR_SYNC_INTERVAL_SECONDS`                     | How often connected calendars are polled (seconds, default 300, at least 60). See [calendar.md](calendar.md)                                                                                                      |
 | `UPLOAD_STORAGE`, `S3_*`                             | Keep attachments in an S3-compatible bucket instead of the `uploads` volume. See [File uploads](#file-uploads)                                                                                                    |
@@ -125,6 +126,7 @@ Counts, sizes and intervals must be plain whole numbers: `300`, not `5m`, `1MB`,
 | -------------------------------------- | ------- | --------------------------- | ---------------- | ----------------- | -------------------------- |
 | `CALENDAR_SYNC_INTERVAL_SECONDS`       | api     | seconds                     | `300`            | 60 to 2147483     | not allowed                |
 | `NOTIFICATION_SWEEP_INTERVAL_SECONDS`  | api     | seconds                     | `900`            | 0 to 2147483      | due-date sweep off         |
+| `PRIVACY_MAINTENANCE_INTERVAL_SECONDS` | api     | seconds                     | `3600`           | 60 to 2147483     | not allowed                |
 | `ACCOUNTING_DISPATCH_INTERVAL_SECONDS` | api     | seconds                     | `300`            | 0 to 2147483      | automatic dispatch off     |
 | `API_TOKEN_READ_LIMIT_PER_MINUTE`      | api     | requests per minute         | `600`            | 0 to 1000000      | no limit                   |
 | `API_TOKEN_WRITE_LIMIT_PER_MINUTE`     | api     | requests per minute         | `120`            | 0 to 1000000      | no limit                   |
@@ -172,6 +174,38 @@ S3_SECRET_ACCESS_KEY=…
 ```
 
 Keep the bucket **private** (no public-read policy): the API signs each request itself and serves the bytes after checking access. Give the key access to that bucket only (`PutObject`, `GetObject`, `DeleteObject`). Uploads are held in the API's memory up to `UPLOAD_MAX_BYTES` before they are sent. Switching between disk and S3 does not move existing files; copy them across yourself (keys are `<workspace id>/<file id>` in both).
+
+### Privacy maintenance
+
+Each API process runs a privacy maintenance worker a minute after startup and then every
+`PRIVACY_MAINTENANCE_INTERVAL_SECONDS` (default 3600). It applies each workspace's retention
+periods:
+
+- **Visitors** (Attendance settings, default 24 months): visits, "visitor arrived" notifications and
+  refused offline visitor entries are deleted. Lists hide them from the moment they fall due.
+- **Candidates** (Recruitment settings, off unless set): candidates with no active or hired
+  application whose last application closed that long ago are anonymised, and their files are
+  queued for [attachment cleanup](#attachment-cleanup).
+
+It runs for every workspace, including idle ones, whether or not the modules are on and whether or
+not the notification sweep is (`NOTIFICATION_SWEEP_INTERVAL_SECONDS=0` does not pause it).
+There is no `0`: a retention period that silently stops applying is a privacy failure. Raise the
+interval on all but one instance if you want fewer passes. Each batch is one short transaction
+(500 visitor rows or 100 candidates). A workspace is worked until nothing is due, or 50 batches of
+each kind, and the next pass continues. Several API instances are safe: each batch takes the
+workspace's maintenance lock, an instance that finds it taken leaves that workspace to the other
+for the pass, and every step is idempotent.
+
+Signed-in owners and admins can check `GET /api/v1/workspaces/<slug>/privacy-maintenance`:
+`lastRunAt`, `lastSuccessAt`, `lastFailureAt`, `lastSuccess` (what that pass removed, and
+`drained: false` when it stopped at its batch limit with more due) and `due` (what is past its
+period now). Counts and times only. `POST …/privacy-maintenance/run` runs the workspace's pass at
+once. If `lastSuccessAt` falls behind the interval, or `due` stays above zero, check the API
+logs for `[privacy]` lines (they name the workspace ID only).
+
+Roll-call entries keep the names they copied when the roll call started. Roll calls are
+fire-safety evidence; removing those names needs a retention policy approved by the owner, which
+is not set yet. See [modules.md](modules.md#attendance-module).
 
 ### Attachment cleanup
 

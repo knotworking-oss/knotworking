@@ -1292,6 +1292,9 @@ const ROUTES: Record<string, Classification> = {
   "PUT /v1/workspaces/:slug/notifications/preferences": "token-ok",
   // Runs the due-date sweep for the workspace now: admins, in person (`requireAdmin`).
   "POST /v1/workspaces/:slug/notifications/sweep": "token-forbidden",
+  // Admin: visitor and candidate retention status and an immediate run.
+  "GET /v1/workspaces/:slug/privacy-maintenance": "token-forbidden",
+  "POST /v1/workspaces/:slug/privacy-maintenance/run": "token-forbidden",
 
   // Meetings: reads are workspace data; writes act through the owner's Google/Microsoft calendar.
   "GET /v1/workspaces/:slug/meetings/:id": "token-ok",

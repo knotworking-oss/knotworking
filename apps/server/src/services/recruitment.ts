@@ -74,6 +74,7 @@ import {
 } from "drizzle-orm";
 import { ApiError, badRequest, notFound } from "../errors";
 import { eraseCandidateFiles } from "./attachment-deletions";
+import { monthsBefore } from "./retention-dates";
 import {
   insertNotifications,
   memberAccess,
@@ -101,8 +102,9 @@ import { insertStaff } from "./ports/people";
  *   status, plus the hiring team at write time so `redactChanges` can keep them to the team and
  *   managers. Candidates carry only their id and revision (managers only). Interviews, feedback
  *   and offers aren't in the log: their changes advance the application.
- * - **Retention.** `anonymiseExpiredCandidates` (from the notification sweep) erases candidates whose
- *   applications all closed (rejected or withdrawn) longer ago than the workspace's setting.
+ * - **Retention.** `anonymiseExpiredCandidates` (from the privacy maintenance worker, independent of
+ *   notifications and of whether the module is on) erases candidates whose applications all closed
+ *   (rejected or withdrawn) longer ago than the workspace's setting.
  * - **Every write** takes the workspace's sync-log lock (`lockWorkspaceLog`) and checks the revision
  *   the caller saw where it names one.
  */
@@ -1004,29 +1006,16 @@ export async function anonymiseCandidate(
   return getCandidate(db, workspaceId, viewer, id);
 }
 
-/** The first of the month `months` before `now`'s month, minus nothing: the instant `months` ago. */
-export function monthsBefore(now: Date, months: number) {
-  const d = new Date(now.getTime());
-  const day = d.getUTCDate();
-  d.setUTCDate(1);
-  d.setUTCMonth(d.getUTCMonth() - months);
-  const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
-  d.setUTCDate(Math.min(day, last));
-  return d;
-}
-
 /**
- * Retention: anonymises candidates with no active or hired application whose last application
- * closed (or, with none, who were added) more than the workspace's `rejectedRetentionMonths` ago.
- * Runs inside the notification sweep's transaction.
+ * Candidates the retention policy has made due: no active or hired application, and their last
+ * application closed (or, with none, they were added) before the workspace's
+ * `rejectedRetentionMonths`. Null when the workspace keeps candidates (no setting).
  */
-export async function anonymiseExpiredCandidates(tx: Transaction, workspaceId: string, now: Date) {
-  // Serialise the policy and eligibility check with applications, manual erasure and file writes.
-  await lockWorkspaceLog(tx, workspaceId);
-  const settings = await settingsRow(tx, workspaceId);
-  if (!settings?.rejectedRetentionMonths) return [];
+async function expiredCandidatesQuery(db: Executor, workspaceId: string, now: Date) {
+  const settings = await settingsRow(db, workspaceId);
+  if (!settings?.rejectedRetentionMonths) return null;
   const cutoff = monthsBefore(now, settings.rejectedRetentionMonths);
-  const lastClosed = tx
+  const lastClosed = db
     .select({
       candidateId: recruitmentApplications.candidateId,
       last: max(recruitmentApplications.closedAt).as("last"),
@@ -1040,20 +1029,52 @@ export async function anonymiseExpiredCandidates(tx: Transaction, workspaceId: s
     )
     .groupBy(recruitmentApplications.candidateId)
     .as("last_closed");
+  return {
+    lastClosed,
+    where: and(
+      eq(recruitmentCandidates.workspaceId, workspaceId),
+      isNull(recruitmentCandidates.deletedAt),
+      isNull(recruitmentCandidates.anonymisedAt),
+      sql`coalesce(${lastClosed.live}, 0) = 0`,
+      sql`coalesce(${lastClosed.last}, ${recruitmentCandidates.createdAt}) < ${cutoff.toISOString()}::timestamptz`,
+    ),
+  };
+}
+
+/** How many candidates are due for anonymisation now (the privacy maintenance backlog). */
+export async function countExpiredCandidates(db: Executor, workspaceId: string, now: Date) {
+  const query = await expiredCandidatesQuery(db, workspaceId, now);
+  if (!query) return 0;
+  const [row] = await db
+    .select({ n: count() })
+    .from(recruitmentCandidates)
+    .leftJoin(query.lastClosed, eq(query.lastClosed.candidateId, recruitmentCandidates.id))
+    .where(query.where);
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * Retention: anonymises up to `limit` candidates the policy has made due (see
+ * `expiredCandidatesQuery`) and returns their ids. Run by the privacy maintenance worker, whether
+ * or not the recruitment module is on now; it repeats until fewer than `limit` come back.
+ */
+export async function anonymiseExpiredCandidates(
+  tx: Transaction,
+  workspaceId: string,
+  now: Date,
+  limit = 100,
+) {
+  // Serialise the policy and eligibility check with applications, manual erasure and file writes.
+  await lockWorkspaceLog(tx, workspaceId);
+  const query = await expiredCandidatesQuery(tx, workspaceId, now);
+  if (!query) return [];
   const due = await tx
     .select({ candidate: recruitmentCandidates })
     .from(recruitmentCandidates)
-    .leftJoin(lastClosed, eq(lastClosed.candidateId, recruitmentCandidates.id))
-    .where(
-      and(
-        eq(recruitmentCandidates.workspaceId, workspaceId),
-        isNull(recruitmentCandidates.deletedAt),
-        isNull(recruitmentCandidates.anonymisedAt),
-        sql`coalesce(${lastClosed.live}, 0) = 0`,
-        sql`coalesce(${lastClosed.last}, ${recruitmentCandidates.createdAt}) < ${cutoff.toISOString()}::timestamptz`,
-      ),
-    )
-    .limit(500);
+    .leftJoin(query.lastClosed, eq(query.lastClosed.candidateId, recruitmentCandidates.id))
+    .where(query.where)
+    .orderBy(asc(recruitmentCandidates.id))
+    .limit(limit);
   for (const { candidate } of due) await anonymiseInTx(tx, workspaceId, null, candidate);
   return due.map(({ candidate }) => candidate.id);
 }

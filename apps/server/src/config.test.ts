@@ -55,6 +55,7 @@ describe("numeric settings", () => {
         PORT: "",
         CALENDAR_SYNC_INTERVAL_SECONDS: " ",
         NOTIFICATION_SWEEP_INTERVAL_SECONDS: "",
+        PRIVACY_MAINTENANCE_INTERVAL_SECONDS: "",
         ACCOUNTING_DISPATCH_INTERVAL_SECONDS: "",
         SYNC_RETENTION_DAYS: "",
         UPLOAD_MAX_BYTES: "",
@@ -67,6 +68,7 @@ describe("numeric settings", () => {
         apiTokenRateLimit: { reads: 600, writes: 120 },
         calendarSyncIntervalMs: 300_000,
         notificationSweepIntervalMs: 900_000,
+        privacyMaintenanceIntervalMs: 3_600_000,
         accountingDispatchIntervalMs: 300_000,
         syncRetentionDays: 0,
       });
@@ -109,6 +111,17 @@ describe("numeric settings", () => {
     expect(() => loadConfig({ ...base, CALENDAR_SYNC_INTERVAL_SECONDS: "59" })).toThrow(
       "CALENDAR_SYNC_INTERVAL_SECONDS",
     );
+    // Privacy maintenance (retention) cannot be switched off, even with the notification sweep off.
+    expect(() => loadConfig({ ...base, PRIVACY_MAINTENANCE_INTERVAL_SECONDS: "0" })).toThrow(
+      /PRIVACY_MAINTENANCE_INTERVAL_SECONDS must be a whole number from 60 to 2147483 \(seconds\)/,
+    );
+    expect(
+      loadConfig({
+        ...base,
+        NOTIFICATION_SWEEP_INTERVAL_SECONDS: "0",
+        PRIVACY_MAINTENANCE_INTERVAL_SECONDS: "60",
+      }),
+    ).toMatchObject({ notificationSweepIntervalMs: 0, privacyMaintenanceIntervalMs: 60_000 });
     // 0 still asks the system for a free port, as it did before these checks.
     expect(loadConfig({ ...base, PORT: "0" }).port).toBe(0);
     expect(() => loadConfig({ ...base, PORT: "65536" })).toThrow(
@@ -133,6 +146,7 @@ describe("numeric settings", () => {
     "PORT",
     "CALENDAR_SYNC_INTERVAL_SECONDS",
     "NOTIFICATION_SWEEP_INTERVAL_SECONDS",
+    "PRIVACY_MAINTENANCE_INTERVAL_SECONDS",
     "ACCOUNTING_DISPATCH_INTERVAL_SECONDS",
     "API_TOKEN_READ_LIMIT_PER_MINUTE",
     "API_TOKEN_WRITE_LIMIT_PER_MINUTE",

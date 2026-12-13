@@ -641,6 +641,26 @@ export const syncFloors = pgTable("sync_floors", {
   updatedAt: ts("updated_at").notNull().defaultNow(),
 });
 
+/**
+ * The privacy maintenance worker's last pass over each workspace (visitor and candidate expiry,
+ * apps/server/src/services/privacy-maintenance.ts), for the admin status. Times and counts only.
+ */
+export const privacyMaintenanceRuns = pgTable("privacy_maintenance_runs", {
+  workspaceId: uuid("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  lastRunAt: ts("last_run_at").notNull(),
+  lastSuccessAt: ts("last_success_at"),
+  lastFailureAt: ts("last_failure_at"),
+  /** The last successful pass removed everything due; false when it stopped at its batch limit. */
+  drained: boolean("drained").notNull().default(true),
+  /** What the last successful pass removed. */
+  visitsDeleted: integer("visits_deleted").notNull().default(0),
+  visitorNotificationsDeleted: integer("visitor_notifications_deleted").notNull().default(0),
+  visitorRejectionsDeleted: integer("visitor_rejections_deleted").notNull().default(0),
+  candidatesAnonymised: integer("candidates_anonymised").notNull().default(0),
+});
+
 // ─── Modules (one file each) ─────────────────────────────────────────────────
 export * from "./schema/tasks";
 export * from "./schema/docs";

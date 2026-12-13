@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { attendanceKioskRejections, staff, users } from "@knotworking/db";
 import { eq } from "drizzle-orm";
 import { HOST_SEARCHES_PER_MINUTE } from "./routes/kiosk";
+import { runPrivacyMaintenance } from "./services/privacy-maintenance";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
 const WS = "/v1/workspaces/acme";
@@ -766,8 +767,11 @@ describe("attendance kiosk extras", () => {
         .update(attendanceKioskRejections)
         .set({ at: longAgo })
         .where(eq(attendanceKioskRejections.id, refused.id));
-      // Any visitor write purges what is past retention.
+      // Visitor activity no longer purges: privacy maintenance does, on its own timer.
       await ok(await kiosk("POST", "/visitors/sign-in", { firstName: "Ida", lastName: "Lovelace" }), 201);
+      const still = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
+      expect(still.rejections.some((r: any) => r.id === refused.id)).toBe(true);
+      expect((await runPrivacyMaintenance(ctx.handle.db)).visitorRejections).toBeGreaterThanOrEqual(1);
       const after = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
       expect(after.rejections.some((r: any) => r.id === refused.id)).toBe(false);
       // Clock refusals stay.

@@ -16,7 +16,8 @@ import {
 import { and, eq, inArray } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sweepDueNotifications } from "./services/notification-sweep";
-import { monthsBefore } from "./services/recruitment";
+import { runPrivacyMaintenance } from "./services/privacy-maintenance";
+import { monthsBefore } from "./services/retention-dates";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
 const modules = ["tasks", "calendar", "people", "recruitment"] as const;
@@ -624,7 +625,7 @@ describe("recruitment", () => {
     expect((await search(tomas, "Jane")).recruitmentCandidates).toBeUndefined();
   });
 
-  it("anonymises rejected candidates after the retention period, from the sweep", async () => {
+  it("anonymises rejected candidates after the retention period, from privacy maintenance", async () => {
     const cvKey = (await ctx.handle.db.select().from(attachments).where(eq(attachments.id, ids.cv!)))[0]!
       .storageKey;
     const secondCv = await upload(ada, ids.secondCandidate!, "sam-cv.pdf");
@@ -638,11 +639,10 @@ describe("recruitment", () => {
       .where(eq(recruitmentApplications.id, ids.second!));
     const [original] = await ctx.handle.db.select().from(attachments).where(eq(attachments.id, secondFile));
     const removed = vi.spyOn(ctx.storage, "delete");
-    await sweepDueNotifications(ctx.handle.db, {
-      activeModules: [...modules],
-      workspaceId,
-      storage: ctx.storage,
-    });
+    // The notification sweep no longer erases anyone.
+    await sweepDueNotifications(ctx.handle.db, { activeModules: [...modules], workspaceId });
+    expect((await ok(await call(`/recruitment/candidates/${ids.secondCandidate}`))).anonymisedAt).toBeNull();
+    await runPrivacyMaintenance(ctx.handle.db, { workspaceId, storage: ctx.storage });
     const sam = await ok(await call(`/recruitment/candidates/${ids.secondCandidate}`));
     expect(sam).toMatchObject({
       firstName: "Anonymised",

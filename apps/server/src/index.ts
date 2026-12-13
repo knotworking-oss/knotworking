@@ -12,6 +12,7 @@ import { startCalendarScheduler } from "./calendar/scheduler";
 import { startCycleSweep } from "./services/cycles";
 import { startFieldServiceSweep } from "./services/field-service";
 import { startNotificationSweep } from "./services/notification-sweep";
+import { startPrivacyMaintenance } from "./services/privacy-maintenance";
 import { startSyncRetentionSweep } from "./services/sync-retention";
 import { startAccountingDispatcher } from "./accounting/dispatcher";
 import { createXeroConnectionService, startXeroAttemptSweep } from "./accounting/xero-connection";
@@ -68,7 +69,6 @@ const stopSweep = config.notificationSweepIntervalMs
   ? startNotificationSweep(handle.db, {
       activeModules: config.activeModules,
       intervalMs: config.notificationSweepIntervalMs,
-      storage,
     })
   : () => {};
 
@@ -79,6 +79,11 @@ const stopFieldService = config.activeModules.includes("field_service")
   ? startFieldServiceSweep(handle.db, config.activeModules)
   : async () => {};
 const stopAttachmentDeletions = startAttachmentDeletionWorker(handle.db, storage);
+// Visitor and candidate retention: always on, whatever notifications or modules are set to.
+const stopPrivacyMaintenance = startPrivacyMaintenance(handle.db, {
+  intervalMs: config.privacyMaintenanceIntervalMs,
+  storage,
+});
 // Off unless SYNC_RETENTION_DAYS is set: without it no history is pruned and no cursor expires.
 const stopSyncRetention = config.syncRetentionDays
   ? startSyncRetentionSweep(handle.db, { days: config.syncRetentionDays })
@@ -117,6 +122,7 @@ const server = serve({ fetch: app.fetch, port: config.port, hostname: config.hos
   console.log(
     `  sync history ${config.syncRetentionDays ? `pruned after ${config.syncRetentionDays} days` : "kept (no retention)"}`,
   );
+  console.log(`  privacy maintenance every ${config.privacyMaintenanceIntervalMs / 1000}s`);
   console.log(
     `  due-date notifications ${config.notificationSweepIntervalMs ? `every ${config.notificationSweepIntervalMs / 1000}s` : "off"}`,
   );
@@ -142,6 +148,7 @@ const shutdown = async () => {
   await stopFieldService();
   await stopAutomation();
   await stopAttachmentDeletions();
+  await stopPrivacyMaintenance();
   await stopSyncRetention();
   await stopEmails();
   await stopServiceDeskEmails();

@@ -260,6 +260,46 @@ describe("SyncStore", () => {
     expect(store.cursor).toBe("6");
   });
 
+  it("discards an error for a cursor a reset already replaced, and keeps pending edits", async () => {
+    const calls: string[] = [];
+    let fail!: (err: Error) => void;
+    const store = new SyncStore({
+      tables: seed(),
+      cursor: "1",
+      pull: (after) => {
+        calls.push(after);
+        if (after === "1") return new Promise<SyncPage>((_, reject) => (fail = reject));
+        return Promise.resolve({
+          changes: [change("task", "x", { title: "X" }, "9")],
+          cursor: "9",
+          hasMore: false,
+        });
+      },
+    });
+    void store.mutate({
+      apply: (t) => upsertRow(t, "task", { id: "p", title: "Pending" }),
+      send: () => new Promise(() => {}),
+    });
+    const pulling = store.pull();
+    store.reset(tablesFromRows({ task: [{ id: "a", title: "Fresh" }] }), "8");
+    fail(new Error("410 sync_cursor_expired"));
+    await pulling;
+    expect(calls).toEqual(["1", "8"]);
+    expect(store.cursor).toBe("9");
+    expect(titles(store)).toEqual(["Fresh", "X", "Pending"]);
+    expect(store.pendingCount).toBe(1);
+  });
+
+  it("still rejects a failed pull when no reset replaced its cursor", async () => {
+    const store = new SyncStore({
+      tables: seed(),
+      cursor: "1",
+      pull: () => Promise.reject(new Error("410 sync_cursor_expired")),
+    });
+    await expect(store.pull()).rejects.toThrow("410");
+    expect(store.cursor).toBe("1");
+  });
+
   it("notifies subscribers and reports applied changes", async () => {
     const seen: string[] = [];
     let notified = 0;

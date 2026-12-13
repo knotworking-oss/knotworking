@@ -1,5 +1,7 @@
 import {
+  backoffDelay,
   compareCursors,
+  SYNC_CURSOR_EXPIRED,
   SyncStore,
   type SyncChange,
   type SyncFormat,
@@ -39,6 +41,12 @@ export class WorkspaceSync {
   private changeListeners = new Set<(changes: readonly SyncChange[]) => void>();
   private refetching: Promise<void> | null = null;
   private refetchRequested = false;
+  private recovering: Promise<void> | null = null;
+  /** Recoveries since the last successful pull; a repeat expiry backs off instead of looping. */
+  private expiries = 0;
+  private recoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Counts snapshot resets, so an expiry reported for state a newer snapshot replaced is ignored. */
+  private resets = 0;
   private countsRefresh: Promise<void> | null = null;
   private countsRequested = false;
   status: PushStatus = "connecting";
@@ -150,15 +158,29 @@ export class WorkspaceSync {
   adopt(boot: Bootstrap) {
     if (boot === this.base) return;
     if (compareCursors(boot.cursor, this.store.cursor) < 0) return;
-    this.base = boot;
-    this.store.reset(seedTables(boot), boot.cursor);
+    this.replace(boot);
   }
 
   /** Pulls `/sync` if `cursor` (from a nudge) is ahead of ours, or unconditionally without one. */
   pull = (cursor?: string) => {
     if (cursor && compareCursors(cursor, this.store.cursor) <= 0) return;
-    this.store.pull().catch((err) => this.failed(err));
+    // The cursor is known to be expired until recovery replaces it; recovery pulls when done.
+    if (this.recovering || this.recoveryTimer) return;
+    const resets = this.resets;
+    this.store.pull().then(
+      () => {
+        this.expiries = 0;
+      },
+      (err) => this.failed(err, resets),
+    );
   };
+
+  /** Replaces confirmed state with a snapshot; pending edits stay on top. */
+  private replace(boot: Bootstrap) {
+    this.base = boot;
+    this.resets++;
+    this.store.reset(seedTables(boot), boot.cursor);
+  }
 
   /** Connects server push. Returns a cleanup function. */
   connect() {
@@ -178,14 +200,8 @@ export class WorkspaceSync {
       try {
         do {
           this.refetchRequested = false;
-          const boot = await unwrap(
-            browserApi().v1.workspaces[":slug"].bootstrap.$get({
-              param: { slug: this.slug },
-              query: { taskWindow: "recent" },
-            }),
-          );
-          this.base = boot;
-          this.store.reset(seedTables(boot), boot.cursor);
+          const boot = await this.fetchBootstrap();
+          this.replace(boot);
           await this.store.pull();
         } while (this.refetchRequested);
       } catch (err) {
@@ -195,6 +211,49 @@ export class WorkspaceSync {
       }
     })();
     return this.refetching;
+  }
+
+  /**
+   * Recovers from an expired cursor (410 `sync_cursor_expired`): retention pruned history after
+   * our cursor, so no pull can catch up (docs/plans/sync-retention.md). Fetches a fresh snapshot
+   * with the same task window, replaces confirmed state with it (`SyncStore.reset`: pending
+   * overlays and their client ids stay on top, and an acknowledged write is only dropped by a pull
+   * that started after its ack), re-renders the server-rendered page so detail reads (documents,
+   * tasks, comments, module pages) run again, then resumes pulling.
+   *
+   * Called after the failed pull settled, never awaited from inside one. Nothing is resent: the
+   * cursor says nothing about which writes landed. Lost access during recovery redirects as usual.
+   */
+  private recover(): Promise<void> {
+    this.recovering ??= (async () => {
+      const expired = this.store.cursor;
+      try {
+        const boot = await this.fetchBootstrap();
+        // Only completed recoveries count: a failed one pulls nothing, so it cannot loop.
+        this.expiries++;
+        // A snapshot that arrived meanwhile (navigation, refetch) and is further along wins.
+        if (this.store.cursor === expired || compareCursors(boot.cursor, this.store.cursor) >= 0) {
+          this.replace(boot);
+        }
+      } catch (err) {
+        this.recovering = null;
+        this.failed(err); // offline: the next nudge or poll pulls, gets 410 again and retries
+        return;
+      }
+      this.recovering = null;
+      this.onLostAccess();
+      this.pull();
+    })();
+    return this.recovering;
+  }
+
+  private fetchBootstrap(): Promise<Bootstrap> {
+    return unwrap(
+      browserApi().v1.workspaces[":slug"].bootstrap.$get({
+        param: { slug: this.slug },
+        query: { taskWindow: "recent" },
+      }),
+    );
   }
 
   /**
@@ -213,7 +272,26 @@ export class WorkspaceSync {
     return page as unknown as SyncPage;
   }
 
-  private failed(err: unknown) {
+  /** `resets`: the snapshot generation the failed pull started from, when known. */
+  private failed(err: unknown, resets = this.resets) {
+    if (err instanceof ApiError && err.status === 410 && err.code === SYNC_CURSOR_EXPIRED) {
+      // A newer snapshot already replaced the state whose cursor expired (and pulls from it).
+      if (resets !== this.resets || this.recovering || this.recoveryTimer) return;
+      if (this.expiries === 0) {
+        void this.recover();
+        return;
+      }
+      // Expired again straight after recovering (a snapshot still below the floor, a concurrent
+      // prune): back off rather than loop through bootstrap, sync and page refreshes.
+      this.recoveryTimer = setTimeout(
+        () => {
+          this.recoveryTimer = null;
+          void this.recover();
+        },
+        backoffDelay(this.expiries - 1, { base: 1000, max: 60_000 }),
+      );
+      return;
+    }
     // Signed out, removed from the workspace, or the workspace now requires two-factor sign-in:
     // let the server-rendered page redirect.
     if (err instanceof ApiError && ([401, 404].includes(err.status) || err.code === "two_factor_required"))

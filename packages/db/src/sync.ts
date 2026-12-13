@@ -7,7 +7,7 @@ import {
 } from "@knotworking/core";
 import { and, asc, eq, gt, max, sql } from "drizzle-orm";
 import type { Executor, Transaction } from "./client";
-import { syncChanges } from "./schema";
+import { syncChanges, syncFloors } from "./schema";
 import { syncSummaryCutover } from "./sync-summary-backfill";
 
 export interface ChangeInput {
@@ -98,12 +98,44 @@ export async function lockWorkspaceLog(tx: Transaction, workspaceId: string) {
   if (workspaceLockHook) await workspaceLockHook(tx, workspaceId);
 }
 
+/**
+ * `after` is older than the workspace's retention floor: changes it would need were discarded
+ * (docs/plans/sync-retention.md). `/sync` answers 410 `sync_cursor_expired` with no partial page and
+ * the client bootstraps again.
+ */
+export class SyncCursorExpiredError extends Error {
+  constructor(readonly floor: string) {
+    super("This sync cursor is older than the retained history; bootstrap again");
+    this.name = "SyncCursorExpiredError";
+  }
+}
+
+/**
+ * The greatest cursor pruning discarded from this workspace's log (0 when nothing was, including
+ * every installation from before pruning existed). A client at exactly the floor still receives
+ * every later change; one before it may have missed discarded ones.
+ */
+export async function getSyncFloor(db: Executor, workspaceId: string): Promise<bigint> {
+  const [row] = await db
+    .select({ floor: syncFloors.floor })
+    .from(syncFloors)
+    .where(eq(syncFloors.workspaceId, workspaceId));
+  return row?.floor ?? 0n;
+}
+
+/**
+ * One page of the log after `after`. Throws `SyncCursorExpiredError` when `after` is below the
+ * retention floor. Run it in the same (repeatable-read) transaction as the caller's access checks:
+ * pruning moves the floor and deletes rows atomically, so one snapshot sees both or neither.
+ */
 export async function getChangesAfter(
   db: Executor,
   workspaceId: string,
   after: bigint,
   limit: number,
 ): Promise<{ changes: StampedSyncChange[]; cursor: string; hasMore: boolean }> {
+  const floor = await getSyncFloor(db, workspaceId);
+  if (after < floor) throw new SyncCursorExpiredError(floor.toString());
   const rows = await db
     .select()
     .from(syncChanges)
@@ -127,12 +159,19 @@ export async function getChangesAfter(
   };
 }
 
+/**
+ * The workspace's high-water mark: its newest change, and never below the retention floor.
+ * Bootstrap, the event stream and the BI cache read it. Pruning keeps each workspace's newest row
+ * and only raises the floor, so this never goes backwards.
+ */
 export async function getLatestCursor(db: Executor, workspaceId: string): Promise<string> {
   const [row] = await db
     .select({ value: max(syncChanges.id) })
     .from(syncChanges)
     .where(eq(syncChanges.workspaceId, workspaceId));
-  return (row?.value ?? 0).toString();
+  const newest = BigInt(row?.value ?? 0);
+  const floor = await getSyncFloor(db, workspaceId);
+  return (newest > floor ? newest : floor).toString();
 }
 
 function storedData(entity: string, data: Record<string, unknown> | null, summaries: boolean) {

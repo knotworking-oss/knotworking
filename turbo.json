@@ -36,6 +36,7 @@
     "PORT",
     "SETUP_TOKEN",
     "SMTP_URL",
+    "SYNC_RETENTION_DAYS",
     "TRUSTED_ORIGINS",
     "TRUSTED_PROXIES"
   ],

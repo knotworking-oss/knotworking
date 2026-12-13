@@ -16,6 +16,7 @@
     "seed": "tsx --env-file-if-exists=../../.env src/scripts/seed.ts",
     "reset": "tsx --env-file-if-exists=../../.env src/scripts/reset.ts",
     "sync:summary-backfill": "tsx --env-file-if-exists=../../.env src/scripts/sync-summary-backfill.ts",
+    "sync:prune": "tsx --env-file-if-exists=../../.env src/scripts/sync-prune.ts",
     "studio": "drizzle-kit studio",
     "typecheck": "tsc --noEmit --checkers 1",
     "test": "vitest run"

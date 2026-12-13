@@ -15,7 +15,8 @@ import { backfillSyncSummaries, type SyncSummaryBackfillOptions } from "../sync-
 function parseArgs(argv: string[]): SyncSummaryBackfillOptions {
   const options: SyncSummaryBackfillOptions = {};
   const positive = (flag: string, value: string) => {
-    if (!/^[1-9]\d*$/.test(value)) throw new Error(`${flag} needs a positive integer`);
+    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))
+      throw new Error(`${flag} needs a positive integer`);
     return Number(value);
   };
   for (const arg of argv) {

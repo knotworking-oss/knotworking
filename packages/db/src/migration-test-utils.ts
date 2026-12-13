@@ -28,6 +28,7 @@ export const MIGRATION_CHECKPOINTS = [
   "0161_planner_window_perf",
   "0163_facility_foundation",
   "0177_attachment_deletions",
+  "0178_sync_floors",
 ] as const;
 
 interface JournalEntry {

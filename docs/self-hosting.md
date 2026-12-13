@@ -110,6 +110,7 @@ A reset link lets whoever holds it sign in as that person, including their conne
 | `DATABASE_POOL_SIZE`, `DATABASE_POOLED`              | Connections per API process (default 10) and a manual override for prepared statements behind poolers. See [database.md](database.md)                                                                             |
 | `ALLOW_DEMO_SEED`                                    | Lets `pnpm db:seed` load the public demo workspace into a non-local database. Ignored when `NODE_ENV=production`. Never set it on a real deployment                                                               |
 | `KNOTWORKING_SYNC_SUMMARY_CUTOVER`                   | `1` stores sync history without document, task, comment and attachment bodies. Breaks API clients that read bodies from `/sync`. See [Sync history cutover](#sync-history-cutover)                                |
+| `SYNC_RETENTION_DAYS`                                | Prune workspace sync history older than this many whole days (unset or `0`: keep it all, the default). Apps offline for longer reload a fresh copy. See [Sync history retention](#sync-history-retention)         |
 | `UPLOAD_MAX_BYTES`                                   | Largest single attachment in bytes (default `10485760`, 10 MB; at most 1 GiB). See [File uploads](#file-uploads)                                                                                                  |
 | `UPLOAD_STORAGE`, `S3_*`                             | Keep attachments in an S3-compatible bucket instead of the `uploads` volume. See [File uploads](#file-uploads)                                                                                                    |
 
@@ -307,6 +308,31 @@ Only cut over when no client still needs bodies from `/sync`: every browser and 
 4. Run the dry run again: it should report `"rows": 0`.
 
 Backups taken before the cutover still hold the bodies. After restoring one, repeat steps 2 to 4 before letting people back in, and expire old backups under your retention policy. Undoing the cutover (unsetting the variable) makes new changes carry bodies again; stripped history can't be restored.
+
+### Sync history retention
+
+Optional and off by default. Every change in a workspace is also appended to its sync log (`sync_changes`), which apps read to catch up after being offline. Without retention the log grows for ever. With `SYNC_RETENTION_DAYS=N` the API deletes changes older than N days once an hour, in small batches, and remembers per workspace the newest change it deleted (its floor). An app whose position is older than the floor gets `410 sync_cursor_expired` from `GET /sync` and reloads a fresh copy of the workspace: the web and desktop apps do this on their own and keep unsaved edits. Scripts using a personal API token that keep a sync cursor should handle the 410 by calling `GET /bootstrap` again.
+
+Choose N from:
+
+- **The longest time an app may stay offline** and still catch up without reloading (laptops over a holiday, a kiosk in a store room). Reloading is safe, but slower and the page refreshes. Leave a margin: 30 days or more is a reasonable start; 90 if people travel.
+- **Measured volume.** Check how big the log is and how fast it grows before and after enabling it:
+
+  ```bash
+  docker compose --env-file deploy/.env exec -T db psql -U knotworking knotworking -c \
+    "select count(*), pg_size_pretty(pg_total_relation_size('sync_changes')), min(created_at) from sync_changes"
+  ```
+
+See what a period would remove without changing anything, from a checkout of the same version with Node 22 and pnpm and `DATABASE_URL` (or `MIGRATE_DATABASE_URL`) pointing at the database. It prints counts and new floors, never content:
+
+```bash
+pnpm db:sync-prune --days=90            # dry run
+pnpm db:sync-prune --days=90 --apply    # optional: prune now rather than waiting for the API
+```
+
+Then set `SYNC_RETENTION_DAYS=90` in `deploy/.env` and restart the API (`docker compose --env-file deploy/.env up -d`). The value must be a whole number of days (`90`, not `90d`); the API refuses to start otherwise. Each workspace keeps its newest change. Postgres reuses the freed space (autovacuum) rather than shrinking the table file. Pruning only removes sync history: records, document revisions, comments and attachments are unaffected, and running it on several API instances is safe. Unsetting it stops pruning; deleted history can't be brought back.
+
+Backups taken before pruning still hold the older history (and, before the [cutover](#sync-history-cutover), its bodies) until they expire under your backup retention. Restoring one brings that history and the older floor back; the next hourly run prunes it again. As with any restore, apps that were connected before it should be reloaded.
 
 ## 6. Backups
 

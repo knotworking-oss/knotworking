@@ -1,5 +1,4 @@
-import { syncChanges, type Executor } from "@knotworking/db";
-import { eq, max } from "drizzle-orm";
+import { getLatestCursor, type Executor } from "@knotworking/db";
 import type { BiViewer } from "./access";
 import type { BiQueryResult, BiWorkspace } from "./query";
 
@@ -23,15 +22,6 @@ const entries = new Map<string, { expires: number; value: BiQueryResult }>();
 let hits = 0;
 let misses = 0;
 
-/** The workspace's latest sync-log position: changes whenever a write is recorded. */
-async function syncPosition(db: Executor, workspaceId: string): Promise<string> {
-  const [row] = await db
-    .select({ id: max(syncChanges.id) })
-    .from(syncChanges)
-    .where(eq(syncChanges.workspaceId, workspaceId));
-  return String(row?.id ?? 0);
-}
-
 /** Who sees what: viewers in the same class get the same answer to the same spec. */
 const accessClass = (viewer: BiViewer) =>
   `${viewer.role}:${Object.entries(viewer.modules)
@@ -53,7 +43,8 @@ export async function cachedBiResult(
     workspace.facilities && !workspace.facilities.all
       ? [...workspace.facilities.ids].sort().join(",")
       : "all",
-    await syncPosition(db, workspace.id),
+    // The high-water mark: never moves backwards, even after retention prunes the log.
+    await getLatestCursor(db, workspace.id),
     workspace.today,
     workspace.timeZone,
     workspace.financialYearStartMonth,

@@ -6,6 +6,7 @@ import {
   sniffImageType,
   summarizeModules,
   summarizeSyncChange,
+  SYNC_CURSOR_EXPIRED,
   SYNC_NUDGE_EVENT,
   syncQuerySchema,
   type SyncChange,
@@ -14,7 +15,7 @@ import {
   workspaceModuleSettingsSchema,
   workspaceSettingsUpdateSchema,
 } from "@knotworking/core";
-import { getChangesAfter, getLatestCursor, type Executor } from "@knotworking/db";
+import { getChangesAfter, getLatestCursor, SyncCursorExpiredError, type Executor } from "@knotworking/db";
 import { Hono } from "hono";
 import type { Context } from "hono";
 import { streamSSE } from "hono/streaming";
@@ -132,12 +133,17 @@ export const workspaceRoutes = new Hono<WorkspaceEnv>()
       const modules = await replicaAccess(tx, c);
       const facilities = await replicaFacilities(tx, c);
       const viewer = { role: c.var.workspace.role, userId: c.var.user.id, modules };
+      // The retention floor is read in this snapshot too: a cursor below it gets 410 and no page.
       const { changes: stamped, ...page } = await getChangesAfter(
         tx,
         c.var.workspace.id,
         BigInt(after),
         limit,
-      );
+      ).catch((err: unknown) => {
+        if (!(err instanceof SyncCursorExpiredError)) throw err;
+        const message = "Sync history before this cursor was pruned; bootstrap again";
+        throw new ApiError(410, SYNC_CURSOR_EXPIRED, message, { floor: err.floor });
+      });
       // Facility first: it drops the stamp, which never leaves the server.
       let changes = redactChanges(
         viewer,

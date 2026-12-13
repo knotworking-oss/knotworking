@@ -42,6 +42,7 @@ import {
 import {
   attendanceDevices,
   attendanceEvents,
+  attendanceKioskRejections,
   attendanceRollCallEntries,
   attendanceRollCalls,
   attendanceSettings,
@@ -55,7 +56,22 @@ import {
   type Database,
   type Executor,
 } from "@knotworking/db";
-import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm";
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  gte,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  lte,
+  ne,
+  notInArray,
+  or,
+  sql,
+} from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import { ApiError, badRequest, notFound } from "../errors";
 import { deliverNotifications, notifyVisitorArrived, type NotificationRow } from "./notifications";
@@ -68,6 +84,32 @@ import { workspaceTimeZone } from "./time-zone";
  * removes them (services/privacy-maintenance.ts); reads hide them until it has.
  */
 export const visitorCutoff = (now: Date, months: number) => monthsBefore(now, months);
+
+/** The workspace's visitor retention in months (one column; the default until settings are saved). */
+export async function visitorRetentionMonths(db: Executor, workspaceId: string) {
+  const [row] = await db
+    .select({ months: attendanceSettings.visitorRetentionMonths })
+    .from(attendanceSettings)
+    .where(eq(attendanceSettings.workspaceId, workspaceId));
+  return row?.months ?? defaultAttendanceSettings.visitorRetentionMonths;
+}
+
+/**
+ * Visits still inside the workspace's retention. Every read or change of a visit uses it, so a
+ * visit past its period (not yet deleted by privacy maintenance) is treated as gone: never listed,
+ * put on a roll call, signed out or linked.
+ */
+export async function liveVisit(db: Executor, workspaceId: string, now = new Date()) {
+  return gte(attendanceVisits.signedInAt, visitorCutoff(now, await visitorRetentionMonths(db, workspaceId)));
+}
+
+/** Refused kiosk entries still shown: clock entries, and visitor entries inside retention. */
+export async function liveKioskRejection(db: Executor, workspaceId: string, now = new Date()) {
+  return or(
+    notInArray(attendanceKioskRejections.type, ["visitor_in", "visitor_out"]),
+    gte(attendanceKioskRejections.at, visitorCutoff(now, await visitorRetentionMonths(db, workspaceId))),
+  )!;
+}
 
 /**
  * Attendance module: clock events, shifts, payroll exports, the on-site register, evacuation roll
@@ -768,6 +810,8 @@ async function siteRoster(db: Executor, workspaceId: string, facilityId: string,
         eq(attendanceVisits.workspaceId, workspaceId),
         eq(attendanceVisits.facilityId, facilityId),
         isNull(attendanceVisits.signedOutAt),
+        // An open visit past retention is never on the register, nor copied into a roll call.
+        gte(attendanceVisits.signedInAt, visitorCutoff(now, settings.visitorRetentionMonths)),
       ),
     )
     .orderBy(asc(attendanceVisits.lastName), asc(attendanceVisits.firstName));
@@ -1098,7 +1142,6 @@ export async function listVisits(
 
 /** One visit, for its printed pass (`404` once it is past the retention period). */
 export async function getVisit(db: Executor, workspaceId: string, id: string) {
-  const { visitorRetentionMonths } = await getAttendanceSettings(db, workspaceId);
   const [row] = await db
     .select()
     .from(attendanceVisits)
@@ -1106,7 +1149,7 @@ export async function getVisit(db: Executor, workspaceId: string, id: string) {
       and(
         eq(attendanceVisits.workspaceId, workspaceId),
         eq(attendanceVisits.id, id),
-        gte(attendanceVisits.signedInAt, visitorCutoff(new Date(), visitorRetentionMonths)),
+        await liveVisit(db, workspaceId),
       ),
     );
   if (!row) throw notFound("Visit");
@@ -1255,6 +1298,7 @@ export async function signOutVisitorByName(
           eq(attendanceVisits.facilityId, origin.facilityId),
           isNull(attendanceVisits.signedOutAt),
           lte(attendanceVisits.signedInAt, at),
+          await liveVisit(tx, workspaceId),
           sql`lower(${attendanceVisits.firstName}) = lower(${input.firstName})`,
           sql`lower(${attendanceVisits.lastName}) = lower(${input.lastName})`,
         ),
@@ -1286,6 +1330,7 @@ export async function signOutVisit(db: Database, workspaceId: string, actorId: s
         eq(attendanceVisits.id, id),
         eq(attendanceVisits.workspaceId, workspaceId),
         isNull(attendanceVisits.signedOutAt),
+        await liveVisit(db, workspaceId),
       ),
     )
     .returning();

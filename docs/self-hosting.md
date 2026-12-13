@@ -182,7 +182,11 @@ Each API process runs a privacy maintenance worker a minute after startup and th
 periods:
 
 - **Visitors** (Attendance settings, default 24 months): visits, "visitor arrived" notifications and
-  refused offline visitor entries are deleted. Lists hide them from the moment they fall due.
+  refused offline visitor entries are deleted. From the moment they fall due, before the worker
+  has run, they are treated as gone: a visit is not listed, printed, shown on the on-site register
+  or the Defence overview, copied into a new roll call, signed out or linked to an HSE permit; a
+  refused visitor entry is not listed or dismissed; a "visitor arrived" notification is not in the
+  Inbox, the unread count or email.
 - **Candidates** (Recruitment settings, off unless set): candidates with no active or hired
   application whose last application closed that long ago are anonymised, and their files are
   queued for [attachment cleanup](#attachment-cleanup).
@@ -200,8 +204,13 @@ Signed-in owners and admins can check `GET /api/v1/workspaces/<slug>/privacy-mai
 `lastRunAt`, `lastSuccessAt`, `lastFailureAt`, `lastSuccess` (what that pass removed, and
 `drained: false` when it stopped at its batch limit with more due) and `due` (what is past its
 period now). Counts and times only. `POST …/privacy-maintenance/run` runs the workspace's pass at
-once. If `lastSuccessAt` falls behind the interval, or `due` stays above zero, check the API
-logs for `[privacy]` lines (they name the workspace ID only).
+once, at most 5 batches of each kind (2,500 visitor rows of each type and 500 candidates), so the
+request stays short; a larger backlog shows `drained: false` and the worker continues it. It
+answers `409 privacy_maintenance_busy` while another API process is working on the workspace,
+and `429 rate_limited` after 5 runs per workspace per minute (counted per API process). If
+`lastSuccessAt` falls behind the interval, or `due` stays above zero, check the API
+logs for `[privacy]` lines. They name the workspace ID and the error's class and SQLSTATE
+(`failed (Error, SQLSTATE 40P01)`), never its message, which can carry names.
 
 Roll-call entries keep the names they copied when the roll call started. Roll calls are
 fire-safety evidence; removing those names needs a retention policy approved by the owner, which

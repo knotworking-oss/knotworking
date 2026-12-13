@@ -20,11 +20,39 @@ import {
 import { and, eq, inArray, isNull } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { sweepDueNotifications } from "./services/notification-sweep";
-import { privacyMaintenanceStatus, runPrivacyMaintenance } from "./services/privacy-maintenance";
+import { MANUAL_RUNS_PER_MINUTE } from "./routes/privacy-maintenance";
+import {
+  failureSummary,
+  MANUAL_MAX_BATCHES,
+  privacyMaintenanceStatus,
+  runPrivacyMaintenance,
+} from "./services/privacy-maintenance";
 import { monthsBefore } from "./services/retention-dates";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
 const DAY = 86_400_000;
+
+// Pass-through, so the route's run can be made to meet another process's lock (PGlite has one session).
+vi.mock("./services/privacy-maintenance", async (importOriginal) => {
+  const original = await importOriginal<typeof import("./services/privacy-maintenance")>();
+  return { ...original, runPrivacyMaintenance: vi.fn(original.runPrivacyMaintenance) };
+});
+
+describe("failureSummary (what a failed pass logs)", () => {
+  it("keeps the class and SQLSTATE, never the message", () => {
+    const pg = Object.assign(new Error("duplicate key value (email)=(someone@example.test)"), {
+      code: "23505",
+    });
+    expect(failureSummary(pg)).toBe("Error, SQLSTATE 23505");
+    const wrapped = Object.assign(new Error("Failed query: ... params: Synthetic Person"), {
+      cause: { code: "40P01" },
+    });
+    expect(failureSummary(wrapped)).toBe("Error, SQLSTATE 40P01");
+    expect(failureSummary(new RangeError("Invalid time value"))).toBe("RangeError");
+    expect(failureSummary({ name: "x y <script>", code: "not a state" })).toBe("Error");
+    expect(failureSummary(null)).toBe("Error");
+  });
+});
 
 describe("monthsBefore (retention cutoffs at month ends)", () => {
   const at = (iso: string) => new Date(iso);
@@ -340,6 +368,23 @@ describe("privacy maintenance", () => {
     expect(await anonymised(hired)).toBe(0);
   }, 180_000);
 
+  it("reports drained only when nothing is left at the batch limit, including exact multiples", async () => {
+    const db = ctx.handle.db;
+    for (const [count, drained] of [
+      [10, true],
+      [11, false],
+    ] as const) {
+      const { id, facilityId } = await idleWorkspace(`exact-${count}`);
+      const old = new Date(Date.now() - 30 * 31 * DAY);
+      await db
+        .insert(attendanceVisits)
+        .values(Array.from({ length: count }, (_, i) => visit(id, facilityId, new Date(old.getTime() - i))));
+      const report = await runPrivacyMaintenance(db, { workspaceId: id, visitorBatch: 5, maxBatches: 2 });
+      expect(report).toMatchObject({ visits: 10, backlog: drained ? 0 : 1 });
+      expect((await privacyMaintenanceStatus(db, id)).lastSuccess?.drained).toBe(drained);
+    }
+  });
+
   it("never processes a record twice when two workers run at once", async () => {
     const db = ctx.handle.db;
     const { id, facilityId } = await idleWorkspace("twice");
@@ -389,6 +434,7 @@ describe("privacy maintenance", () => {
       expect(report.visits).toBeGreaterThanOrEqual(1);
       const printed = [...errors.mock.calls, ...logs.mock.calls].flat().map(String).join("\n");
       expect(printed).not.toMatch(/Synthetic|Visitor Synthetic/);
+      expect(printed).toContain(`maintenance of workspace ${id} failed (RangeError)`);
     } finally {
       errors.mockRestore();
       logs.mockRestore();
@@ -429,5 +475,34 @@ describe("privacy maintenance", () => {
       },
       due: { visits: 0, visitorNotifications: 0, visitorRejections: 0, candidates: 0 },
     });
+    // A manual run is capped well below the worker's batch limit, so the request stays short.
+    expect(vi.mocked(runPrivacyMaintenance)).toHaveBeenLastCalledWith(
+      ctx.handle.db,
+      expect.objectContaining({ maxBatches: MANUAL_MAX_BATCHES, workspaceId: expect.any(String) }),
+    );
+
+    // Another process holds the workspace: 409, not a stale 200.
+    vi.mocked(runPrivacyMaintenance).mockResolvedValueOnce({
+      workspaces: 1,
+      busy: 1,
+      failed: 0,
+      backlog: 0,
+      visits: 0,
+      visitorNotifications: 0,
+      visitorRejections: 0,
+      candidates: 0,
+    });
+    const busy = await ctx.req(`${path}/run`, { method: "POST", cookie: ada.cookie });
+    expect(busy.status).toBe(409);
+    expect((await busy.json()).error.code).toBe("privacy_maintenance_busy");
+
+    // Rate limited per workspace: two runs used so far this minute.
+    for (let i = 2; i < MANUAL_RUNS_PER_MINUTE; i++)
+      expect((await ctx.req(`${path}/run`, { method: "POST", cookie: ada.cookie })).status).toBe(200);
+    const limited = await ctx.req(`${path}/run`, { method: "POST", cookie: ada.cookie });
+    expect(limited.status).toBe(429);
+    expect(limited.headers.get("retry-after")).toBeTruthy();
+    // The status stays readable.
+    expect((await ctx.req(path, { cookie: ada.cookie })).status).toBe(200);
   });
 });

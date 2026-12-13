@@ -10,7 +10,7 @@ import {
 import { and, asc, count, eq, inArray, lt, sql, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import type { Storage } from "../storage";
-import { getAttendanceSettings, visitorCutoff } from "./attendance";
+import { visitorCutoff, visitorRetentionMonths } from "./attendance";
 import { tryAttachmentDeletions } from "./attachment-deletions";
 import { anonymiseExpiredCandidates, countExpiredCandidates } from "./recruitment";
 
@@ -51,6 +51,8 @@ const VISITOR_BATCH = 500;
 const CANDIDATE_BATCH = 100;
 /** Batches per kind per workspace per pass; the next pass continues. */
 const MAX_BATCHES = 50;
+/** Batches per kind for an admin's `POST /privacy-maintenance/run`, so the request stays short. */
+export const MANUAL_MAX_BATCHES = 5;
 
 export interface PrivacyMaintenanceOptions {
   now?: Date;
@@ -133,6 +135,22 @@ function visitorTargets(workspaceId: string, cutoff: Date) {
   ];
 }
 
+/** Whether any row matches `where` (is anything left after the batch limit?). */
+async function anyLeft(db: Executor, table: PgTable, id: PgColumn, where: SQL) {
+  return (await db.select({ id }).from(table).where(where).limit(1)).length > 0;
+}
+
+/**
+ * Safe facts about a failure for the log: the error's class and SQLSTATE, never its message, which
+ * can carry bind values (names, emails).
+ */
+export function failureSummary(err: unknown) {
+  const e = err as { name?: unknown; code?: unknown; cause?: { code?: unknown } } | null;
+  const name = typeof e?.name === "string" && /^\w{1,64}$/.test(e.name) ? e.name : "Error";
+  const code = e?.code ?? e?.cause?.code;
+  return typeof code === "string" && /^[0-9A-Z]{5}$/.test(code) ? `${name}, SQLSTATE ${code}` : name;
+}
+
 /** Deletes up to `limit` rows matching `where`, claimed `for update skip locked`. */
 async function deleteBatch(tx: Executor, table: PgTable, id: PgColumn, where: SQL, limit: number) {
   const claimed = tx.select({ id }).from(table).where(where).limit(limit).for("update", { skipLocked: true });
@@ -150,13 +168,13 @@ async function maintainWorkspace(
   const maxBatches = options.maxBatches ?? MAX_BATCHES;
   let drained = true;
 
-  const { visitorRetentionMonths } = await getAttendanceSettings(db, workspaceId);
-  const cutoff = visitorCutoff(now, visitorRetentionMonths);
+  const cutoff = visitorCutoff(now, await visitorRetentionMonths(db, workspaceId));
   const visitorBatch = options.visitorBatch ?? VISITOR_BATCH;
   for (const target of visitorTargets(workspaceId, cutoff)) {
     for (let batch = 0; ; batch++) {
       if (batch === maxBatches) {
-        drained = false;
+        // Stopped at the limit: drained only if the last full batch happened to take the rest.
+        if (await anyLeft(db, target.table, target.id, target.where)) drained = false;
         break;
       }
       const n = await db.transaction(async (tx) =>
@@ -174,7 +192,7 @@ async function maintainWorkspace(
   const candidateBatch = options.candidateBatch ?? CANDIDATE_BATCH;
   for (let batch = 0; ; batch++) {
     if (batch === maxBatches) {
-      drained = false;
+      if ((await countExpiredCandidates(db, workspaceId, now)) > 0) drained = false;
       break;
     }
     const ids = await db.transaction(async (tx) =>
@@ -240,7 +258,9 @@ export async function runPrivacyMaintenance(
     } catch (err) {
       report.failed++;
       // Query errors can carry bind values (names): log the workspace only.
-      console.error(`[privacy] maintenance of workspace ${id} failed; it will run again`);
+      console.error(
+        `[privacy] maintenance of workspace ${id} failed (${failureSummary(err)}); it will run again`,
+      );
       await db
         .insert(privacyMaintenanceRuns)
         .values({ workspaceId: id, lastRunAt: now, lastFailureAt: now })
@@ -266,9 +286,9 @@ export async function privacyMaintenanceDue(
   workspaceId: string,
   now = new Date(),
 ): Promise<PrivacyCounts> {
-  const { visitorRetentionMonths } = await getAttendanceSettings(db, workspaceId);
   const due = zero();
-  for (const target of visitorTargets(workspaceId, visitorCutoff(now, visitorRetentionMonths))) {
+  const cutoff = visitorCutoff(now, await visitorRetentionMonths(db, workspaceId));
+  for (const target of visitorTargets(workspaceId, cutoff)) {
     const [row] = await db.select({ n: count() }).from(target.table).where(target.where);
     due[target.kind] = Number(row?.n ?? 0);
   }
@@ -311,8 +331,8 @@ export function startPrivacyMaintenance(
   const tick = () => {
     running ??= runPrivacyMaintenance(db, { storage: options.storage })
       .then(() => {})
-      .catch(() => {
-        console.error("[privacy] maintenance pass failed; it will run again");
+      .catch((err: unknown) => {
+        console.error(`[privacy] maintenance pass failed (${failureSummary(err)}); it will run again`);
       })
       .finally(() => {
         running = undefined;

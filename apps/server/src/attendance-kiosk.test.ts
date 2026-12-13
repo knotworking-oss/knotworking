@@ -767,11 +767,19 @@ describe("attendance kiosk extras", () => {
         .update(attendanceKioskRejections)
         .set({ at: longAgo })
         .where(eq(attendanceKioskRejections.id, refused.id));
-      // Visitor activity no longer purges: privacy maintenance does, on its own timer.
+      // Past retention it is hidden at once; visitor activity no longer deletes it, privacy
+      // maintenance does, on its own timer.
       await ok(await kiosk("POST", "/visitors/sign-in", { firstName: "Ida", lastName: "Lovelace" }), 201);
-      const still = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
-      expect(still.rejections.some((r: any) => r.id === refused.id)).toBe(true);
+      const hidden = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
+      expect(hidden.rejections.some((r: any) => r.id === refused.id)).toBe(false);
+      const stored = () =>
+        ctx.handle.db
+          .select()
+          .from(attendanceKioskRejections)
+          .where(eq(attendanceKioskRejections.id, refused.id));
+      expect(await stored()).toHaveLength(1);
       expect((await runPrivacyMaintenance(ctx.handle.db)).visitorRejections).toBeGreaterThanOrEqual(1);
+      expect(await stored()).toHaveLength(0);
       const after = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
       expect(after.rejections.some((r: any) => r.id === refused.id)).toBe(false);
       // Clock refusals stay.

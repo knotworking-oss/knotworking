@@ -131,14 +131,22 @@ Counts, sizes and intervals must be plain whole numbers: `300`, not `5m`, `1MB`,
 | `UPLOAD_MAX_BYTES`                     | api     | bytes                       | `10485760`       | 1 to 1073741824   | not allowed                |
 | `SYNC_RETENTION_DAYS`                  | api     | days                        | `0`              | 0 to 36500        | keep all sync history      |
 | `DATABASE_POOL_SIZE`                   | api     | connections per API process | `10`             | 1 to 1000         | not allowed                |
-| `PORT`                                 | api     | TCP port                    | `4000`           | 1 to 65535        | not allowed                |
+| `PORT`                                 | api     | TCP port                    | `4000`           | 0 to 65535        | any free port              |
 | `MCP_MAX_BODY_BYTES`                   | mcp     | bytes                       | `1000000`        | 1024 to 100000000 | not allowed                |
 | `MCP_MAX_BATCH`                        | mcp     | messages per request        | `10`             | 1 to 100          | not allowed                |
 | `MCP_RATE_LIMIT_PER_MINUTE`            | mcp     | tool calls per minute       | `120`            | 0 to 1000000      | no limit                   |
-| `MCP_PORT`                             | mcp     | TCP port                    | `4100`           | 1 to 65535        | not allowed                |
+| `MCP_PORT`                             | mcp     | TCP port                    | `4100`           | 0 to 65535        | any free port              |
 | `TRUSTED_PROXIES`                      | web     | proxies                     | `1` (in compose) | 0 to 10           | trust no `X-Forwarded-For` |
 
 `PORT`, `MCP_PORT` and `TRUSTED_PROXIES` are fixed by the Docker images and `compose.yaml`; the rest can be set in `deploy/.env`.
+
+**Upgrading from a release before these checks.** Values that used to be quietly adjusted or misread now stop the service at startup with a message naming the setting and its range. Check `deploy/.env` for:
+
+- `CALENDAR_SYNC_INTERVAL_SECONDS` below 60, including `0`: it was raised to 60 and never turned calendar sync off. Use 60 or more; calendar sync is off when no Google or Microsoft OAuth client is configured.
+- `MCP_MAX_BODY_BYTES` below 1024 (it was raised to 1024) or with a unit such as `1MB` (it was read as nothing). Use a plain number of bytes.
+- Units or notation in any numeric setting (`5m`, `10MB`, `1e6`, `0x10`, `1.5`): use plain whole numbers in the unit shown above.
+- Values above the new maxima: `MCP_MAX_BATCH` over 100 (the MCP SDK's own limit) and rate limits over 1,000,000 per minute.
+- `MCP_PORT=0` on the API without `MCP_INTERNAL_URL`: the API can't know which port the MCP server picked.
 
 ### File uploads
 

@@ -35,8 +35,11 @@ export function describeIntSetting(setting: IntSetting): string {
   return `from ${setting.min} to ${setting.max} (${setting.unit}${zero})`;
 }
 
-/** Shows at most a short prefix of what was set, so a pasted secret is not echoed in full. */
-const shown = (raw: string) => JSON.stringify(raw.length > 24 ? `${raw.slice(0, 24)}…` : raw);
+/**
+ * Shows short values only: enough for any numeric typo (`"5m"`, `"10MB"`, `"1048576.5"`), while a
+ * secret pasted into the wrong variable is reported by length, never echoed.
+ */
+const shown = (raw: string) => (raw.length <= 12 ? JSON.stringify(raw) : `a ${raw.length}-character value`);
 
 function parse(env: Env, setting: IntSetting): { value: number } | { error: string } {
   if (setting.min === 0 && !setting.zero)
@@ -75,7 +78,8 @@ export function readIntSettings<K extends string>(
 }
 
 const setting = (name: string, rest: Omit<IntSetting, "name">): IntSetting => ({ name, ...rest });
-const TCP_PORT = { unit: "TCP port", min: 1, max: 65_535 } as const;
+/** 0 asks the system for a free port (tests and ephemeral runs), as before these checks. */
+const TCP_PORT = { unit: "TCP port", min: 0, max: 65_535, zero: "any free port" } as const;
 const PER_MINUTE = { min: 0, max: 1_000_000, zero: "off" } as const;
 
 /** The API process (apps/server, packages/db). */

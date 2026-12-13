@@ -639,7 +639,6 @@ describe("loadConfig", () => {
     ["MCP_MAX_BODY_BYTES", "1023"],
     ["MCP_MAX_BODY_BYTES", "100000001"],
     ["MCP_PORT", "99999"],
-    ["MCP_PORT", "0"],
     ["MCP_PORT", "4100abc"],
   ])("rejects an invalid %s=%s at startup", (name, value) => {
     expect(() => loadConfig({ [name]: value })).toThrow(

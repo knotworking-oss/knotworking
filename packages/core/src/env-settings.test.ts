@@ -64,7 +64,7 @@ describe("readIntSetting", () => {
     expect(() => read({ ...interval, zero: undefined }, "5")).toThrow(/must say what 0 means/);
   });
 
-  it("names the variable, range, unit and meaning of 0, and shortens what was set", () => {
+  it("names the variable, range, unit and meaning of 0, and never echoes a long value", () => {
     expect(() => read(interval, "5m")).toThrow(
       'SWEEP_SECONDS must be a whole number from 0 to 2147483 (seconds; 0 = off); got "5m"',
     );
@@ -75,8 +75,11 @@ describe("readIntSetting", () => {
         return (error as Error).message;
       }
     })();
-    expect(message).toContain(`"${"s".repeat(24)}…"`);
-    expect(message).not.toContain("s".repeat(25));
+    // A secret pasted into the wrong variable is reported by length only.
+    expect(message).toContain("got a 40-character value");
+    expect(message).not.toContain("sss");
+    // Short typos are still shown in full.
+    expect(() => read(interval, "1048576.5")).toThrow('got "1048576.5"');
   });
 });
 
@@ -127,8 +130,8 @@ describe("the settings tables", () => {
         ]),
       ),
     ).toEqual({
-      PORT: [4000, 1, 65535],
-      MCP_PORT: [4100, 1, 65535],
+      PORT: [4000, 0, 65535],
+      MCP_PORT: [4100, 0, 65535],
       API_TOKEN_READ_LIMIT_PER_MINUTE: [600, 0, 1_000_000],
       API_TOKEN_WRITE_LIMIT_PER_MINUTE: [120, 0, 1_000_000],
       CALENDAR_SYNC_INTERVAL_SECONDS: [300, 60, MAX_TIMER_SECONDS],

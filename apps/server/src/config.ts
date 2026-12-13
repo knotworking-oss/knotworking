@@ -47,8 +47,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
     notificationSweepIntervalSeconds: s.notificationSweepIntervalSeconds,
     accountingDispatchIntervalSeconds: s.accountingDispatchIntervalSeconds,
     syncRetentionDays: s.syncRetentionDays,
+    uploadMaxBytes: s.uploadMaxBytes,
   });
   const mcpInternalUrl = env.MCP_INTERNAL_URL?.trim() || undefined;
+  let mcpPort = 0;
+  if (!mcpInternalUrl) {
+    mcpPort = readIntSetting(env, s.mcpPort);
+    // A free port picked by the MCP process can't be known here.
+    if (mcpPort === 0)
+      throw new Error("MCP_PORT=0 needs MCP_INTERNAL_URL to say where the MCP server listens");
+  }
   return {
     xero,
     intakeEmailSecret,
@@ -76,7 +84,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
      * Where this process reaches the MCP server, for the assistant's tools (docs/assistant.md). In
      * compose it is the `mcp` service; its host must be in the MCP server's `MCP_ALLOWED_HOSTS`.
      */
-    assistantMcpUrl: mcpInternalUrl ?? `http://127.0.0.1:${readIntSetting(env, s.mcpPort)}/mcp`,
+    assistantMcpUrl: mcpInternalUrl ?? `http://127.0.0.1:${mcpPort}/mcp`,
     /** Requests per minute per personal API token, per API process (`0` = off). Sessions are not limited. */
     apiTokenRateLimit: {
       reads: n.apiTokenReadsPerMinute,
@@ -99,7 +107,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
      * default). Clients behind the pruned history bootstrap again (docs/self-hosting.md).
      */
     syncRetentionDays: n.syncRetentionDays,
-    uploads: uploadConfig(env),
+    uploads: uploadConfig(env, n.uploadMaxBytes),
     /** Modules switched on in this environment. Throws on an unknown id or a missing dependency. */
     activeModules,
   };
@@ -109,12 +117,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env) {
  * Attachment storage: local disk by default (`UPLOAD_DIR`, a volume in compose), or an
  * S3-compatible bucket with `UPLOAD_STORAGE=s3`. `UPLOAD_MAX_BYTES` caps one upload.
  */
-export function uploadConfig(env: NodeJS.ProcessEnv = process.env): {
+export function uploadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  /** Already validated by `loadConfig` alongside the other settings. */
+  validatedMaxBytes?: number,
+): {
   maxBytes: number;
   storage: StorageConfig;
 } {
   // Uploads are held in memory for S3 (and S3 single PUTs stop at 5 GB): 1 byte to 1 GiB.
-  const maxBytes = readIntSetting(env, API_INT_SETTINGS.uploadMaxBytes);
+  const maxBytes = validatedMaxBytes ?? readIntSetting(env, API_INT_SETTINGS.uploadMaxBytes);
   const driver = (env.UPLOAD_STORAGE?.trim() || "local").toLowerCase();
   if (driver === "local") {
     return { maxBytes, storage: { kind: "local", dir: env.UPLOAD_DIR?.trim() || defaultUploadDir() } };

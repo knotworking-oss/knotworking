@@ -55,11 +55,14 @@ function composeEnvironments(text: string): Map<string, Environment> {
     if (!current || indent !== currentIndent) continue;
     const merge = /^<<: \*([\w-]+)$/.exec(content);
     if (merge) {
-      for (const [key, value] of anchors.get(merge[1]!) ?? []) current.set(key, value);
+      const anchored = anchors.get(merge[1]!);
+      if (!anchored) throw new Error(`compose.yaml merges unknown anchor *${merge[1]}`);
+      for (const [key, value] of anchored) current.set(key, value);
       continue;
     }
+    if (content.startsWith("<<:")) throw new Error(`Unsupported merge in compose.yaml: ${content}`);
     const entry = /^([A-Z][A-Z0-9_]*):(?:\s+(.*?))?(?:\s+#.*)?$/.exec(content);
-    if (entry) current.set(entry[1]!, entry[2]?.replace(/^"(.*)"$/, "$1") ?? null);
+    if (entry) current.set(entry[1]!, entry[2]?.replace(/^(["'])(.*)\1$/, "$2") ?? null);
   }
   return services;
 }

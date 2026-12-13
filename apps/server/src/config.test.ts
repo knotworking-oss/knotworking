@@ -109,7 +109,23 @@ describe("numeric settings", () => {
     expect(() => loadConfig({ ...base, CALENDAR_SYNC_INTERVAL_SECONDS: "59" })).toThrow(
       "CALENDAR_SYNC_INTERVAL_SECONDS",
     );
-    expect(() => loadConfig({ ...base, PORT: "0" })).toThrow(/PORT must be a whole number from 1 to 65535/);
+    // 0 still asks the system for a free port, as it did before these checks.
+    expect(loadConfig({ ...base, PORT: "0" }).port).toBe(0);
+    expect(() => loadConfig({ ...base, PORT: "65536" })).toThrow(
+      /PORT must be a whole number from 0 to 65535/,
+    );
+    expect(() => loadConfig({ ...base, MCP_PORT: "0" })).toThrow(/MCP_PORT=0 needs MCP_INTERNAL_URL/);
+    expect(
+      loadConfig({ ...base, MCP_PORT: "0", MCP_INTERNAL_URL: "http://mcp:4100/mcp" }).assistantMcpUrl,
+    ).toBe("http://mcp:4100/mcp");
+    // Every invalid setting is named in one error, including the upload limit.
+    expect(() =>
+      loadConfig({ ...base, CALENDAR_SYNC_INTERVAL_SECONDS: "5m", UPLOAD_MAX_BYTES: "10MB" }),
+    ).toThrow(/CALENDAR_SYNC_INTERVAL_SECONDS[\s\S]*UPLOAD_MAX_BYTES/);
+    // A secret pasted into a numeric setting is never echoed.
+    const pasted = "s3cr3t-0123456789abcdef0123456789";
+    expect(() => loadConfig({ ...base, PORT: pasted })).toThrow(`got a ${pasted.length}-character value`);
+    expect(() => loadConfig({ ...base, PORT: pasted })).not.toThrow(/s3cr3t/);
     expect(() => loadConfig({ ...base, UPLOAD_MAX_BYTES: "0" })).toThrow("UPLOAD_MAX_BYTES");
   });
 

@@ -34,7 +34,11 @@ import {
   attachmentTargetRegistry,
   isScopedAttachmentTarget,
 } from "./attachment-targets";
-import { queueAttachmentDeletion, tryAttachmentDeletions } from "./attachment-deletions";
+import {
+  discardStagedUploads,
+  queueAttachmentDeletion,
+  tryAttachmentDeletions,
+} from "./attachment-deletions";
 import type { Storage } from "../storage";
 import type { ParsedUpload } from "../upload";
 import { isAdmin } from "./members";
@@ -239,7 +243,7 @@ export async function createAttachment(
       );
     });
   } catch (err) {
-    await storage.delete(upload.file.storageKey).catch((e) => console.error("Could not remove upload", e));
+    await discardStagedUploads(storage, [upload.file.storageKey], { db, workspaceId });
     throw err;
   }
 }
@@ -493,7 +497,7 @@ export async function replaceAttachment(
     }
     return { attachment: result.attachment, replaced: result.replaced, previousId: result.previousId };
   } catch (err) {
-    await storage.delete(upload.file.storageKey).catch((e) => console.error("Could not remove upload", e));
+    await discardStagedUploads(storage, [upload.file.storageKey], { db, workspaceId });
     throw err;
   }
 }

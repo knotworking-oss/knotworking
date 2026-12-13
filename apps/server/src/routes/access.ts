@@ -49,7 +49,11 @@ export const publicRoutes = new Hono<AppEnv>()
     }),
   )
   .post("/setup", validate("json", setupSchema), async (c) => {
-    const result = await runSetup(c.var.db, c.req.valid("json"), c.var.setupToken);
+    const result = await runSetup(c.var.db, c.req.valid("json"), c.var.setupToken).catch(async (err) => {
+      // Another replica finished setup: this one's code is no longer useful.
+      if (err instanceof ApiError && err.code === "already_set_up") await c.var.onSetupComplete?.();
+      throw err;
+    });
     await c.var.onSetupComplete?.();
     return c.json(result, 201);
   })

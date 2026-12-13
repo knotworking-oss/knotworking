@@ -71,8 +71,12 @@ export async function reconcileAttachments(
       } else {
         counts.orphaned++;
         if (options.apply && options.includeOrphans) {
-          await tx.insert(attachmentDeletions).values({ workspaceId, storageKey: key });
-          counts.queued++;
+          const queued = await tx
+            .insert(attachmentDeletions)
+            .values({ workspaceId, storageKey: key })
+            .onConflictDoNothing()
+            .returning({ key: attachmentDeletions.storageKey });
+          counts.queued += queued.length;
         }
       }
     }

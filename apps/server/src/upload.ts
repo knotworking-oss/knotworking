@@ -1,8 +1,10 @@
 import { newId, sniffImageType, type InlineImageType, type IntakeEmailInput } from "@knotworking/core";
+import type { Database } from "@knotworking/db";
 import busboy from "busboy";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeWebReadableStream } from "node:stream/web";
 import { ApiError, badRequest } from "./errors";
+import { discardStagedUploads } from "./services/attachment-deletions";
 import type { Storage } from "./storage";
 
 /** Room for multipart boundaries, part headers and the small form fields. */
@@ -196,13 +198,15 @@ export async function receiveUploads(
   }
 }
 
-export async function discardUploads(storage: Storage, files: readonly ParsedUpload["file"][]) {
-  await Promise.all(
-    files.map(({ storageKey }) =>
-      storage.delete(storageKey).catch((err) => {
-        console.error("Could not remove upload", err);
-      }),
-    ),
+export async function discardUploads(
+  storage: Storage,
+  files: readonly ParsedUpload["file"][],
+  queue?: { db: Database; workspaceId: string },
+) {
+  await discardStagedUploads(
+    storage,
+    files.map((file) => file.storageKey),
+    queue,
   );
 }
 

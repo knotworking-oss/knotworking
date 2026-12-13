@@ -59,9 +59,7 @@ import { findReservedLotProblems, reservedLotDrafts } from "./reservation-alerts
 import { maintenanceDueItems } from "./maintenance";
 import { crmFollowUpDedupeKey, crmFollowUpsDue } from "./crm";
 import { risksDueForReview } from "./risk-register";
-import { anonymiseExpiredCandidates, feedbackDue, memberSeesOpening } from "./recruitment";
-import { tryAttachmentDeletions } from "./attachment-deletions";
-import type { Storage } from "../storage";
+import { feedbackDue, memberSeesOpening } from "./recruitment";
 import { serviceDeskBreaches } from "./service-desk";
 import { contractAlertKey, contractAlerts } from "./contracts";
 import { getSiteDue } from "./site";
@@ -97,8 +95,6 @@ export interface SweepOptions {
   /** Only this workspace (the admin route); default every workspace. */
   workspaceId?: string;
   now?: Date;
-  /** File storage, to delete the files of candidates the recruitment retention anonymises. */
-  storage?: Pick<Storage, "delete">;
 }
 
 export interface SweepResult {
@@ -159,11 +155,6 @@ export async function sweepDueNotifications(db: Database, options: SweepOptions)
       const result = await sweepWorkspace(db, ws.id, options);
       created.push(...result.created);
       email.push(...result.email);
-      if (options.storage && result.candidateIds.length)
-        await tryAttachmentDeletions(db, options.storage, {
-          workspaceId: ws.id,
-          candidateIds: result.candidateIds,
-        });
     } catch (err) {
       console.error(`[notifications] sweep of workspace ${ws.id} failed`, err);
       if (options.workspaceId) throw err;
@@ -191,13 +182,13 @@ async function sweepWorkspace(
   db: Database,
   workspaceId: string,
   options: SweepOptions,
-): Promise<{ created: NotificationRow[]; email: NotificationRow[]; candidateIds: string[] }> {
+): Promise<{ created: NotificationRow[]; email: NotificationRow[] }> {
   return db.transaction(async (tx) => {
     const lockKey = `knotworking:notification-sweep:${workspaceId}`;
     const [lock] = rowsOf<{ locked: boolean }>(
       await tx.execute(sql`select pg_try_advisory_xact_lock(hashtextextended(${lockKey}, 0)) as locked`),
     );
-    if (!lock?.locked) return { created: [], email: [], candidateIds: [] };
+    if (!lock?.locked) return { created: [], email: [] };
 
     const activeModules = await getActiveWorkspaceModules(tx, workspaceId, options.activeModules);
     const active = new Set(activeModules);
@@ -243,12 +234,8 @@ async function sweepWorkspace(
     if (active.has("risk")) await sweepRiskReviews(ctx);
     if (active.has("service_desk")) await sweepServiceDesk(ctx, active.has("customers"));
     if (active.has("contracts")) await sweepContracts(ctx);
-    const candidateIds: string[] = [];
-    if (active.has("recruitment")) {
-      await sweepRecruitmentFeedback(ctx);
-      // Retention: erase candidates whose applications all closed long enough ago.
-      candidateIds.push(...(await anonymiseExpiredCandidates(tx, workspaceId, now)));
-    }
+    // Candidate retention is privacy maintenance (services/privacy-maintenance.ts), not a notification.
+    if (active.has("recruitment")) await sweepRecruitmentFeedback(ctx);
 
     const created = await insertNotifications(
       tx,
@@ -266,7 +253,6 @@ async function sweepWorkspace(
     return {
       created,
       email: created.filter((n) => n.module !== null && seeded.has(n.module)),
-      candidateIds,
     };
   });
 }
@@ -1064,7 +1050,7 @@ async function sweepProduction(ctx: Ctx) {
  */
 export function startNotificationSweep(
   db: Database,
-  options: { activeModules: readonly ModuleId[]; intervalMs: number; storage?: Pick<Storage, "delete"> },
+  options: { activeModules: readonly ModuleId[]; intervalMs: number },
   log: Pick<Console, "error" | "log"> = console,
 ) {
   let running = false;
@@ -1072,10 +1058,7 @@ export function startNotificationSweep(
     if (running) return;
     running = true;
     try {
-      const { created } = await sweepDueNotifications(db, {
-        activeModules: options.activeModules,
-        storage: options.storage,
-      });
+      const { created } = await sweepDueNotifications(db, { activeModules: options.activeModules });
       if (created.length) log.log(`[notifications] sweep created ${created.length} notifications`);
     } catch (err) {
       log.error("[notifications] sweep failed", err);

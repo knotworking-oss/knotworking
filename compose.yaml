@@ -74,6 +74,8 @@ services:
       MCP_INTERNAL_URL: http://mcp:4100/mcp
       # Due-date notification sweep interval in seconds (default 900; 0 = off in this process).
       NOTIFICATION_SWEEP_INTERVAL_SECONDS:
+      # Visitor and candidate retention interval in seconds (default 3600; at least 60, cannot be off).
+      PRIVACY_MAINTENANCE_INTERVAL_SECONDS:
       # Per-token API requests per minute (personal API tokens only; 0 = off). Counted per API process.
       API_TOKEN_READ_LIMIT_PER_MINUTE: ${API_TOKEN_READ_LIMIT_PER_MINUTE:-600}
       API_TOKEN_WRITE_LIMIT_PER_MINUTE: ${API_TOKEN_WRITE_LIMIT_PER_MINUTE:-120}

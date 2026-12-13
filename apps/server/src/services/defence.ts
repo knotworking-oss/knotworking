@@ -39,6 +39,7 @@ import {
   type Executor,
 } from "@knotworking/db";
 import { or, and, asc, count, desc, eq, inArray, isNull, max, type SQL } from "drizzle-orm";
+import { liveVisit } from "./attendance";
 import { createHash } from "node:crypto";
 import { ApiError, badRequest, notFound } from "../errors";
 
@@ -889,6 +890,7 @@ export async function defenceOverview(
           facilityPredicate(requestFacilityAccess(workspaceId), attendanceVisits.facilityId),
           isNull(attendanceVisits.signedOutAt),
           isNull(attendanceVisits.deletedAt),
+          await liveVisit(db, workspaceId),
         ),
       )
       .orderBy(asc(attendanceVisits.signedInAt));

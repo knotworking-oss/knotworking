@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { attendanceKioskRejections, staff, users } from "@knotworking/db";
 import { eq } from "drizzle-orm";
 import { HOST_SEARCHES_PER_MINUTE } from "./routes/kiosk";
+import { runPrivacyMaintenance } from "./services/privacy-maintenance";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
 const WS = "/v1/workspaces/acme";
@@ -766,8 +767,19 @@ describe("attendance kiosk extras", () => {
         .update(attendanceKioskRejections)
         .set({ at: longAgo })
         .where(eq(attendanceKioskRejections.id, refused.id));
-      // Any visitor write purges what is past retention.
+      // Past retention it is hidden at once; visitor activity no longer deletes it, privacy
+      // maintenance does, on its own timer.
       await ok(await kiosk("POST", "/visitors/sign-in", { firstName: "Ida", lastName: "Lovelace" }), 201);
+      const hidden = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
+      expect(hidden.rejections.some((r: any) => r.id === refused.id)).toBe(false);
+      const stored = () =>
+        ctx.handle.db
+          .select()
+          .from(attendanceKioskRejections)
+          .where(eq(attendanceKioskRejections.id, refused.id));
+      expect(await stored()).toHaveLength(1);
+      expect((await runPrivacyMaintenance(ctx.handle.db)).visitorRejections).toBeGreaterThanOrEqual(1);
+      expect(await stored()).toHaveLength(0);
       const after = await ok(await as(ada).get("/attendance/kiosk-rejections?include=all"));
       expect(after.rejections.some((r: any) => r.id === refused.id)).toBe(false);
       // Clock refusals stay.

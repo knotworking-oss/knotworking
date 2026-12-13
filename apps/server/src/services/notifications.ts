@@ -1,4 +1,5 @@
 import {
+  defaultAttendanceSettings,
   addedMentions,
   canApproveSopVersion,
   canSeeFacility,
@@ -30,6 +31,7 @@ import {
   memberModuleAccess,
   notificationPreferences,
   notifications,
+  attendanceSettings,
   productLabels,
   projects,
   productionBatches,
@@ -798,10 +800,17 @@ const subjectDeleted = or(
     return sql`exists (select 1 from ${sql.identifier(t)} s where s.id = ${id} and s.deleted_at is not null)`;
   }),
 )!;
+/**
+ * "Your visitor has arrived" older than the workspace's visitor retention: hidden from the Inbox,
+ * the unread count and email until privacy maintenance deletes it. Month arithmetic on a UTC
+ * timestamp clamps at short month ends in Postgres, as `monthsBefore` does.
+ */
+const visitorArrivalExpired = sql`(${notifications.type} = 'visitor_arrived' and ${notifications.createdAt} < ((now() at time zone 'UTC') - make_interval(months => coalesce((select ${attendanceSettings.visitorRetentionMonths} from ${attendanceSettings} where ${attendanceSettings.workspaceId} = ${notifications.workspaceId}), ${sql.raw(String(defaultAttendanceSettings.visitorRetentionMonths))}))) at time zone 'UTC')`;
 const visible = and(
   or(isNull(notifications.taskId), isNull(tasks.deletedAt)),
   or(sql`${documentOf} is null`, isNull(documents.deletedAt)),
   or(isNull(notifications.module), not(subjectDeleted)),
+  not(visitorArrivalExpired),
 );
 /** Join condition for the document a notification is about, if any (stored in `data`, not in a column). */
 const onDocument = sql`${documents.id} = ${documentOf}`;

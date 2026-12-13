@@ -41,6 +41,7 @@ import {
   type Transaction,
 } from "@knotworking/db";
 import { and, eq, asc, desc, isNull, inArray, count, sql } from "drizzle-orm";
+import { liveVisit } from "./attendance";
 import { ApiError, badRequest, notFound } from "../errors";
 import { assertFacilityAccess, facilityPredicate, narrowFacilityAccess } from "../middleware/facilities";
 import { facilityToday, facilityZones } from "./facility-time";
@@ -785,6 +786,8 @@ async function validatePermitLinks(
           eq(attendanceVisits.id, b.visitId),
           asset.facilityId ? eq(attendanceVisits.facilityId, asset.facilityId) : undefined,
           isNull(attendanceVisits.deletedAt),
+          // Past visitor retention: treated as gone (privacy maintenance deletes it).
+          await liveVisit(db, ws),
         ),
       );
     if (!v) throw notFound("Visitor sign-in");
@@ -977,6 +980,7 @@ async function issueEvidence(
           eq(attendanceVisits.id, b.visitId),
           asset.facilityId ? eq(attendanceVisits.facilityId, asset.facilityId) : undefined,
           isNull(attendanceVisits.deletedAt),
+          await liveVisit(tx, ws),
         ),
       );
     if (!visit || visit.signedOutAt) throw conflict("The linked contractor visit is no longer on site");

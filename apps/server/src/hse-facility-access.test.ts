@@ -1,4 +1,6 @@
 import { DEFAULT_TIME_ZONE, addDays, hseContentSchema, newId, todayInZone } from "@knotworking/core";
+import { attendanceVisits, workspaces } from "@knotworking/db";
+import { eq } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
@@ -370,6 +372,28 @@ describe("HSE and HSE incidents facility access", () => {
       201,
     );
     expect(permitA.facilityId).toBe(siteA);
+
+    // A contractor visit past visitor retention (not yet deleted) can't be linked: it is treated as gone.
+    const [acme] = await ctx.handle.db.select().from(workspaces).where(eq(workspaces.slug, "acme"));
+    const [expiredVisit, liveVisit] = await ctx.handle.db
+      .insert(attendanceVisits)
+      .values(
+        [new Date(Date.now() - 25 * 31 * 86_400_000), new Date()].map((signedInAt) => ({
+          workspaceId: acme!.id,
+          facilityId: siteA,
+          firstName: "Synthetic",
+          lastName: "Contractor",
+          signedInAt,
+        })),
+      )
+      .returning();
+    const withVisit = (visitId: string) => ({
+      commandId: newId(),
+      title: "Permit with visit",
+      body: { ...permitBody(assetA, groupContractor.id, [riskA.id]), visitId },
+    });
+    await fail(call("POST", "/hse/permits", withVisit(expiredVisit!.id)), 404);
+    await ok(call("POST", "/hse/permits", withVisit(liveVisit!.id)), 201);
 
     const permitB = await ok(
       call(

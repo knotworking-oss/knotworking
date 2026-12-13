@@ -53,6 +53,7 @@ import { ApiError, notFound } from "../errors";
 import {
   addOfflineClockEvent,
   getAttendanceSettings,
+  liveKioskRejection,
   lockKioskClientId,
   signInVisitor,
   signOutVisitorByName,
@@ -976,6 +977,8 @@ export async function listKioskRejections(db: Database, workspaceId: string, inc
         eq(attendanceKioskRejections.workspaceId, workspaceId),
         facilityPredicate(requestFacilityAccess(workspaceId), attendanceKioskRejections.facilityId),
         includeDismissed ? undefined : isNull(attendanceKioskRejections.dismissedAt),
+        // Refused visitor entries past visitor retention are hidden until privacy maintenance deletes them.
+        await liveKioskRejection(db, workspaceId),
       ),
     )
     .orderBy(desc(attendanceKioskRejections.at))
@@ -1004,6 +1007,7 @@ export async function dismissKioskRejection(db: Database, workspaceId: string, a
         eq(attendanceKioskRejections.id, id),
         eq(attendanceKioskRejections.workspaceId, workspaceId),
         isNull(attendanceKioskRejections.dismissedAt),
+        await liveKioskRejection(db, workspaceId),
       ),
     )
     .returning();

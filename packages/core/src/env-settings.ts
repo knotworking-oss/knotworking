@@ -110,6 +110,16 @@ export const API_INT_SETTINGS = {
     max: MAX_TIMER_SECONDS,
     zero: "off",
   }),
+  /**
+   * Visitor and candidate retention (privacy maintenance). No zero: a retention period that
+   * silently stops applying is a privacy failure, so the worker always runs.
+   */
+  privacyMaintenanceIntervalSeconds: setting("PRIVACY_MAINTENANCE_INTERVAL_SECONDS", {
+    unit: "seconds",
+    default: 3600,
+    min: 60,
+    max: MAX_TIMER_SECONDS,
+  }),
   accountingDispatchIntervalSeconds: setting("ACCOUNTING_DISPATCH_INTERVAL_SECONDS", {
     unit: "seconds",
     default: 300,
@@ -199,6 +209,7 @@ export const SERVICE_ENV = {
     "API_TOKEN_WRITE_LIMIT_PER_MINUTE",
     "CALENDAR_SYNC_INTERVAL_SECONDS",
     "NOTIFICATION_SWEEP_INTERVAL_SECONDS",
+    "PRIVACY_MAINTENANCE_INTERVAL_SECONDS",
     "ACCOUNTING_DISPATCH_INTERVAL_SECONDS",
     "SYNC_RETENTION_DAYS",
     "UPLOAD_MAX_BYTES",

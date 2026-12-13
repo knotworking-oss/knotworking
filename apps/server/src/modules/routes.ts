@@ -118,6 +118,8 @@ const RULES: readonly [RegExp, ModuleId | "platform"][] = [
   [/^\/facilities(\/|$)/, "platform"],
   [/^\/(bootstrap|sync|events|search|modules|module-settings|settings)$/, "platform"],
   [/^\/(members|invitations|teams|attachments|notifications|token-actions)(\/|$)/, "platform"],
+  // Admin status and run of visitor and candidate retention (every module's data).
+  [/^\/privacy-maintenance(\/|$)/, "platform"],
 ];
 
 export function moduleOfRoute(subPath: string): ModuleId | "platform" | undefined {

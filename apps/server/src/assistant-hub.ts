@@ -1,6 +1,7 @@
 import { ApiError } from "./errors";
 import {
   applyAssistantEvent,
+  assistantReplyToKeep,
   ASSISTANT_MAX_CONCURRENT_TURNS,
   endAssistantReply,
   isFinalAssistantEvent,
@@ -218,6 +219,7 @@ export class AssistantHub {
           break;
         }
       }
+      turn.reply = assistantReplyToKeep(turn.reply);
       await tx
         .update(assistantTurns)
         .set({ reply: turn.reply, lastEventAt: new Date(), endedAt: turn.endedAt })
@@ -275,6 +277,20 @@ export class AssistantHub {
   async cancel(conversationId: string) {
     return this.end(conversationId, "cancelled");
   }
+  /** Stops every reply this person has running in the workspace (before deleting all their chats). */
+  async cancelAll(workspaceId: string, userId: string) {
+    const running = await this.db
+      .select({ conversationId: assistantTurns.conversationId })
+      .from(assistantTurns)
+      .where(
+        and(
+          eq(assistantTurns.workspaceId, workspaceId),
+          eq(assistantTurns.userId, userId),
+          isNull(assistantTurns.endedAt),
+        ),
+      );
+    for (const { conversationId } of running) await this.cancel(conversationId);
+  }
   private async end(
     conversationId: string,
     status: "cancelled" | "error",
@@ -288,7 +304,7 @@ export class AssistantHub {
         .where(and(eq(assistantTurns.conversationId, conversationId), isNull(assistantTurns.endedAt)))
         .for("update");
       if (!turn || (expiredBefore && turn.lastEventAt > expiredBefore)) return false;
-      turn.reply = endAssistantReply(turn.reply, status, error);
+      turn.reply = assistantReplyToKeep(endAssistantReply(turn.reply, status, error));
       await tx
         .update(assistantTurns)
         .set({ reply: turn.reply, endedAt: new Date() })

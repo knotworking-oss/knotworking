@@ -77,17 +77,28 @@ A key is sealed with AES-256-GCM under a key derived from `BETTER_AUTH_SECRET`, 
 
 Errors shown in the chat are the provider's own (with the key removed, and rate-limit retries looked through to the last real failure). Anything else, a database error for instance, is logged on the server and shown as a generic sentence.
 
+## Chat history
+
+Chats are private to the member who started them; owners and admins can't open or list them.
+
+- **Finding them.** The chat menu lists the 50 last used, and **Show older chats** loads the next page until every chat is there. `GET …/assistant/conversations?limit=&cursor=` returns `{ conversations, nextCursor, total }`: pass `nextCursor` back as `cursor` until it is null (`limit` 1–100, default 50).
+- **Deleting them.** One at a time in the chat menu, or **Settings → Assistant → Delete all chats** (`DELETE …/assistant/conversations`, answers `{ deleted }`). That removes the member's own chats in this workspace with their messages, and stops a reply still running. Chats in their other workspaces stay.
+- **Expiry.** Off by default. Owners and admins can set **Workspace settings → Assistant chats** (`assistantRetentionMonths`, 1–120 months, null keeps chats) for every member. The period counts from the chat's last use: a prompt, a rename or a change of model. An expired chat is gone from the API at once, and [privacy maintenance](self-hosting.md#privacy-maintenance) then deletes it, whether or not the assistant is still switched on. Members see the period in Settings → Assistant.
+- **What a finished reply keeps.** The answer, which tools were called with what input, and any error. What a tool returned is shown while the reply is being written but isn't kept when it ends, because it is a copy of workspace records that would outlive them. It is never sent to the model again. Replies stored before this change keep their results until the chat is deleted or expires. The event log behind the live stream holds results for about a day.
+
+Deleting here doesn't reach the model provider, which got the prompts, the results and earlier text of the chat under the member's own account, or backups made earlier.
+
 ## Routes
 
-| Route                                                                           | Who                         |
-| ------------------------------------------------------------------------------- | --------------------------- |
-| `GET /v1/me/assistant/keys`, `PUT/PATCH/DELETE /v1/me/assistant/keys/:provider` | Sign-in session only        |
-| `GET /v1/me/assistant/keys/:provider/models`                                    | Sign-in session only        |
-| `GET/PATCH /v1/me/assistant/settings`                                           | Sign-in session only        |
-| `GET …/assistant/status`, `GET/POST …/assistant/conversations`                  | Session, module `assistant` |
-| `GET/PATCH/DELETE …/assistant/conversations/:id`                                | Session, own chats only     |
-| `POST …/assistant/conversations/:id/messages` `{ text, context? }`, `…/cancel`  | Session, own chats only     |
-| `GET …/assistant/stream` (SSE, `event: assistant`)                              | Session                     |
+| Route                                                                           | Who                     |
+| ------------------------------------------------------------------------------- | ----------------------- |
+| `GET /v1/me/assistant/keys`, `PUT/PATCH/DELETE /v1/me/assistant/keys/:provider` | Sign-in session only    |
+| `GET /v1/me/assistant/keys/:provider/models`                                    | Sign-in session only    |
+| `GET/PATCH /v1/me/assistant/settings`                                           | Sign-in session only    |
+| `GET …/assistant/status`, `GET/POST/DELETE …/assistant/conversations`           | Session, own chats only |
+| `GET/PATCH/DELETE …/assistant/conversations/:id`                                | Session, own chats only |
+| `POST …/assistant/conversations/:id/messages` `{ text, context? }`, `…/cancel`  | Session, own chats only |
+| `GET …/assistant/stream` (SSE, `event: assistant`)                              | Session                 |
 
 Workspace routes are under `/v1/workspaces/:slug`. They refuse API tokens (`forbidTokens` in `app.ts`), so nothing holding a token, not even the assistant's own temporary one, can spend someone's key or read their chats. Conversations are personal: they are written directly, never added to the sync log or bootstrap, and any other member's chat is a 404.
 

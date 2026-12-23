@@ -164,6 +164,9 @@ function ToolCall({ part }: { part: Extract<AssistantPart, { type: "tool" }> }) 
               {part.output || "(no output)"}
             </pre>
           )}
+          {part.output === undefined && part.status === "done" && (
+            <p className="text-muted-foreground">The result isn&apos;t kept after the reply ends.</p>
+          )}
         </div>
       )}
     </div>

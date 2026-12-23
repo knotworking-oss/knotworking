@@ -3,7 +3,12 @@ import type { Metadata } from "next";
 import { PageHeader } from "@/components/page-header";
 import { getBootstrap, getMe, getWorkspaceModuleSettings } from "@/lib/api";
 import { canManageStructure } from "@/lib/workflow";
-import { ClosedTaskWindowForm, GeneralSettingsForm, TwoFactorRequirementForm } from "./general-settings-form";
+import {
+  AssistantRetentionForm,
+  ClosedTaskWindowForm,
+  GeneralSettingsForm,
+  TwoFactorRequirementForm,
+} from "./general-settings-form";
 import { ModuleSettingsForm } from "./module-settings-form";
 import { WorkspaceAvatarForm } from "./workspace-avatar-form";
 
@@ -36,6 +41,14 @@ export default async function GeneralSettingsPage({ params }: { params: Promise<
             key={boot.workspace.closedTaskWindowDays}
             slug={slug}
             days={boot.workspace.closedTaskWindowDays}
+            canManage={canManage}
+          />
+        )}
+        {boot.modules.some((m) => m.id === "assistant") && (
+          <AssistantRetentionForm
+            key={`assistant-${boot.workspace.assistantRetentionMonths}`}
+            slug={slug}
+            months={boot.workspace.assistantRetentionMonths}
             canManage={canManage}
           />
         )}

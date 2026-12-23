@@ -169,7 +169,9 @@ function AssistantChat({ slug }: { slug: string }) {
 }
 
 function ConversationPicker() {
-  const { conversations, conversationId, selectConversation, deleteConversation } = useAssistant();
+  const { conversations, hasOlder, loadOlder, conversationId, selectConversation, deleteConversation } =
+    useAssistant();
+  const [loadingOlder, setLoadingOlder] = useState(false);
   const current = conversations.find((c) => c.id === conversationId);
   return (
     <DropdownMenu>
@@ -210,6 +212,19 @@ function ConversationPicker() {
                 </button>
               </DropdownMenuItem>
             ))}
+            {hasOlder && (
+              <DropdownMenuItem
+                disabled={loadingOlder}
+                className="justify-center text-xs text-muted-foreground"
+                onSelect={(e) => {
+                  e.preventDefault(); // keep the menu open: the older chats appear in it
+                  setLoadingOlder(true);
+                  void loadOlder().finally(() => setLoadingOlder(false));
+                }}
+              >
+                {loadingOlder && <Spinner className="size-3.5" />} Show older chats
+              </DropdownMenuItem>
+            )}
           </div>
         )}
       </DropdownMenuContent>

@@ -187,6 +187,23 @@ function settle(parts: AssistantPart[], status: AssistantMessageStatus): Assista
   });
 }
 
+/**
+ * The reply as it is kept once the turn has ended. What a successful tool call returned is a copy of
+ * workspace records: it is shown while the reply streams, never replayed to the model, and dropped
+ * here so it can't outlive the records it came from. What the tool was asked, and any error, stay.
+ */
+export function assistantReplyToKeep(reply: AssistantReply): AssistantReply {
+  if (reply.status === "running") return reply;
+  return {
+    ...reply,
+    parts: reply.parts.map((p) => {
+      if (p.type !== "tool" || p.status !== "done") return p;
+      const { output: _output, ...kept } = p;
+      return kept;
+    }),
+  };
+}
+
 /** A short readable name for an MCP tool: `create_task` → `create task`. */
 export function assistantToolLabel(name: string) {
   const bare = name.startsWith("mcp__") ? name.split("__").slice(2).join("__") || name : name;
@@ -204,6 +221,35 @@ export type AssistantContext = z.infer<typeof assistantContextSchema>;
 
 const providerField = z.enum(assistantProviders);
 export const assistantModelIdSchema = z.string().trim().min(1).max(ASSISTANT_MODEL_ID_MAX);
+
+/** Longest a workspace can keep unused chats before they are deleted (`assistantRetentionMonths`). */
+export const ASSISTANT_MAX_RETENTION_MONTHS = 120;
+/** Months after its last use a chat is deleted, for every member of the workspace; null keeps chats. */
+export const assistantRetentionMonthsSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(ASSISTANT_MAX_RETENTION_MONTHS)
+  .nullable();
+
+/** Chats per page (`GET …/assistant/conversations`). */
+export const ASSISTANT_CONVERSATIONS_PAGE = 50;
+const cursorTime = z.iso.datetime({ precision: 6 });
+/** The last chat of the previous page: its last use (to the microsecond) and its id. */
+export const assistantConversationCursorSchema = z.string().transform((value, ctx) => {
+  const [at = "", id = "", ...rest] = value.split("_");
+  if (rest.length || !cursorTime.safeParse(at).success || !z.uuid().safeParse(id).success) {
+    ctx.addIssue({ code: "custom", message: "Invalid cursor" });
+    return z.NEVER;
+  }
+  return { at, id };
+});
+export const assistantConversationListSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(100).default(ASSISTANT_CONVERSATIONS_PAGE),
+  /** `nextCursor` of the previous page. */
+  cursor: assistantConversationCursorSchema.optional(),
+});
+export type AssistantConversationListQuery = z.output<typeof assistantConversationListSchema>;
 
 export const assistantConversationCreateSchema = z.object({
   id: z.uuid().optional(),

@@ -1142,6 +1142,13 @@
       "when": 1797182706619,
       "tag": "0179_privacy_maintenance_runs",
       "breakpoints": true
+    },
+    {
+      "idx": 163,
+      "version": "7",
+      "when": 1798018396794,
+      "tag": "0180_assistant_retention",
+      "breakpoints": true
     }
   ]
 }

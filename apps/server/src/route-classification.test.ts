@@ -445,6 +445,7 @@ const ROUTES: Record<string, Classification> = {
   "GET /v1/workspaces/:slug/assistant/status": "token-forbidden",
   "GET /v1/workspaces/:slug/assistant/conversations": "token-forbidden",
   "POST /v1/workspaces/:slug/assistant/conversations": "token-forbidden",
+  "DELETE /v1/workspaces/:slug/assistant/conversations": "token-forbidden",
   "GET /v1/workspaces/:slug/assistant/conversations/:id": "token-forbidden",
   "PATCH /v1/workspaces/:slug/assistant/conversations/:id": "token-forbidden",
   "DELETE /v1/workspaces/:slug/assistant/conversations/:id": "token-forbidden",

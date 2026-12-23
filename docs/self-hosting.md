@@ -190,12 +190,15 @@ periods:
 - **Candidates** (Recruitment settings, off unless set): candidates with no active or hired
   application whose last application closed that long ago are anonymised, and their files are
   queued for [attachment cleanup](#attachment-cleanup).
+- **Assistant chats** (Workspace settings, off unless set): every member's chats last used that long
+  ago are deleted with their messages. They can't be opened or listed from the moment they fall due.
+  See [Chat history](assistant.md#chat-history).
 
 It runs for every workspace, including idle ones, whether or not the modules are on and whether or
 not the notification sweep is (`NOTIFICATION_SWEEP_INTERVAL_SECONDS=0` does not pause it).
 There is no `0`: a retention period that silently stops applying is a privacy failure. Raise the
 interval on all but one instance if you want fewer passes. Each batch is one short transaction
-(500 visitor rows or 100 candidates). A workspace is worked until nothing is due, or 50 batches of
+(500 visitor rows, 100 candidates or 100 chats). A workspace is worked until nothing is due, or 50 batches of
 each kind, and the next pass continues. Several API instances are safe: each batch takes the
 workspace's maintenance lock, an instance that finds it taken leaves that workspace to the other
 for the pass, and every step is idempotent.
@@ -204,7 +207,7 @@ Signed-in owners and admins can check `GET /api/v1/workspaces/<slug>/privacy-mai
 `lastRunAt`, `lastSuccessAt`, `lastFailureAt`, `lastSuccess` (what that pass removed, and
 `drained: false` when it stopped at its batch limit with more due) and `due` (what is past its
 period now). Counts and times only. `POST …/privacy-maintenance/run` runs the workspace's pass at
-once, at most 5 batches of each kind (2,500 visitor rows of each type and 500 candidates), so the
+once, at most 5 batches of each kind (2,500 visitor rows of each type, 500 candidates and 500 chats), so the
 request stays short; a larger backlog shows `drained: false` and the worker continues it. It
 answers `409 privacy_maintenance_busy` while another API process is working on the workspace,
 and `429 rate_limited` after 5 runs per workspace per minute (counted per API process). If

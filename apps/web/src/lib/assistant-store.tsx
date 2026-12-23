@@ -61,7 +61,11 @@ interface AssistantStore {
   open: boolean;
   setOpen: (open: boolean) => void;
   toggle: () => void;
+  /** The person's chats, last used first: the pages loaded so far. */
   conversations: AssistantConversation[];
+  /** Whether there are older chats than the ones loaded. */
+  hasOlder: boolean;
+  loadOlder: () => Promise<void>;
   conversationId: string | null;
   messages: AssistantMessage[];
   loading: boolean;
@@ -84,6 +88,8 @@ interface AssistantStore {
   newChat: () => void;
   selectConversation: (id: string) => void;
   deleteConversation: (id: string) => Promise<void>;
+  /** Deletes every chat the person has in this workspace; returns how many. Throws on failure. */
+  deleteAllConversations: () => Promise<number>;
 }
 
 const Ctx = createContext<AssistantStore | null>(null);
@@ -112,6 +118,37 @@ const readOpen = () => {
 export function currentContext(pathname: string): AssistantContext {
   const title = typeof document === "undefined" ? "" : document.title.replace(/\s*[·|–-]\s*Knotworking$/, "");
   return { path: pathname.slice(0, 500), ...(title ? { title: title.slice(0, 300) } : {}) };
+}
+
+export interface ConversationPages {
+  conversations: AssistantConversation[];
+  /** Where the next older page starts; null when everything is loaded. */
+  nextCursor: string | null;
+}
+
+/**
+ * The list after its first page was fetched again: the fresh page, then the older chats already
+ * loaded. A chat that should be on the fresh page but isn't was deleted elsewhere, so it goes.
+ * Unless the fresh page ends on a chat already loaded, there may be others between it and the older
+ * ones, so the list starts again from the fresh page and its cursor.
+ */
+export function refreshPages(current: ConversationPages, fresh: ConversationPages): ConversationPages {
+  const last = fresh.conversations.at(-1);
+  if (!last || fresh.nextCursor === null) return fresh;
+  if (!current.conversations.some((c) => c.id === last.id && c.updatedAt === last.updatedAt)) return fresh;
+  const seen = new Set(fresh.conversations.map((c) => c.id));
+  const older = current.conversations.filter((c) => !seen.has(c.id) && c.updatedAt <= last.updatedAt);
+  if (older.length === 0) return fresh;
+  return { conversations: [...fresh.conversations, ...older], nextCursor: current.nextCursor };
+}
+
+/** The list with its next older page added. */
+export function appendPage(current: ConversationPages, page: ConversationPages): ConversationPages {
+  const seen = new Set(current.conversations.map((c) => c.id));
+  return {
+    conversations: [...current.conversations, ...page.conversations.filter((c) => !seen.has(c.id))],
+    nextCursor: page.nextCursor,
+  };
 }
 
 /** Folds a stream message into the open conversation's messages. Exported for tests. */
@@ -160,7 +197,13 @@ export function AssistantProvider({
 }) {
   const pathname = usePathname();
   const [open, setOpenState] = useState(false);
-  const [conversations, setConversations] = useState<AssistantConversation[]>([]);
+  const [pages, setPages] = useState<ConversationPages>({ conversations: [], nextCursor: null });
+  const { conversations, nextCursor } = pages;
+  const setConversations = useCallback(
+    (update: (list: AssistantConversation[]) => AssistantConversation[]) =>
+      setPages((p) => ({ ...p, conversations: update(p.conversations) })),
+    [],
+  );
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [messages, setMessages] = useState<AssistantMessage[]>([]);
   const [loading, setLoading] = useState(false);
@@ -205,12 +248,23 @@ export function AssistantProvider({
 
   const refreshConversations = useCallback(async () => {
     try {
-      const { conversations } = await unwrap(ws().conversations.$get({ param: { slug } }));
-      setConversations(conversations);
+      const fresh = await unwrap(ws().conversations.$get({ param: { slug }, query: {} }));
+      setPages((current) => refreshPages(current, fresh));
     } catch {
       // shown as an empty list; sending reports real errors
     }
   }, [slug, ws]);
+
+  const loadOlder = useCallback(async () => {
+    if (!nextCursor) return;
+    try {
+      const page = await unwrap(ws().conversations.$get({ param: { slug }, query: { cursor: nextCursor } }));
+      // The list may have been emptied or reloaded meanwhile; only extend the one this page follows.
+      setPages((current) => (current.nextCursor === nextCursor ? appendPage(current, page) : current));
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  }, [slug, ws, nextCursor]);
 
   // Which keys the person has and their defaults: fetched whenever the panel opens, so a key added
   // on the settings page shows up without a reload.
@@ -376,8 +430,15 @@ export function AssistantProvider({
         setError(errorMessage(err));
       }
     },
-    [slug, ws, newChat],
+    [slug, ws, newChat, setConversations],
   );
+
+  const deleteAllConversations = useCallback(async () => {
+    const { deleted } = await unwrap(ws().conversations.$delete({ param: { slug } }));
+    setPages({ conversations: [], nextCursor: null });
+    newChat();
+    return deleted;
+  }, [slug, ws, newChat]);
 
   const current = conversations.find((c) => c.id === conversationId);
   const provider: AssistantProvider | null =
@@ -399,7 +460,7 @@ export function AssistantProvider({
         setError(errorMessage(err));
       }
     },
-    [slug, ws],
+    [slug, ws, setConversations],
   );
   const setModel = useCallback(
     async (next: string) => {
@@ -412,7 +473,7 @@ export function AssistantProvider({
         setError(errorMessage(err));
       }
     },
-    [slug, ws],
+    [slug, ws, setConversations],
   );
   const loadModels = useCallback(async (p: AssistantProvider) => {
     const cached = modelsCache.current.get(p);
@@ -436,6 +497,8 @@ export function AssistantProvider({
       setOpen,
       toggle,
       conversations,
+      hasOlder: nextCursor !== null,
+      loadOlder,
       conversationId,
       messages,
       loading,
@@ -452,6 +515,7 @@ export function AssistantProvider({
       newChat,
       selectConversation,
       deleteConversation,
+      deleteAllConversations,
     }),
     [
       enabled,
@@ -459,6 +523,8 @@ export function AssistantProvider({
       setOpen,
       toggle,
       conversations,
+      nextCursor,
+      loadOlder,
       conversationId,
       messages,
       loading,
@@ -475,6 +541,7 @@ export function AssistantProvider({
       newChat,
       selectConversation,
       deleteConversation,
+      deleteAllConversations,
     ],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

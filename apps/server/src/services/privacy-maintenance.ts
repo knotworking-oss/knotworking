@@ -1,4 +1,5 @@
 import {
+  assistantConversations,
   attendanceKioskRejections,
   attendanceVisits,
   notifications,
@@ -10,6 +11,7 @@ import {
 import { and, asc, count, eq, inArray, lt, sql, type SQL } from "drizzle-orm";
 import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
 import type { Storage } from "../storage";
+import { assistantChatCutoff } from "./assistant";
 import { visitorCutoff, visitorRetentionMonths } from "./attendance";
 import { tryAttachmentDeletions } from "./attachment-deletions";
 import { anonymiseExpiredCandidates, countExpiredCandidates } from "./recruitment";
@@ -25,7 +27,10 @@ import { anonymiseExpiredCandidates, countExpiredCandidates } from "./recruitmen
  *   hired application, whose last application closed before the period, are anonymised and their
  *   files queued for deletion (`attachment_deletions`).
  *
- * Both run for every workspace whatever modules are on, in this installation or the workspace:
+ * - **Assistant chats** (`assistantRetentionMonths`, workspace settings; off unless set): every
+ *   member's chats last used before the period are deleted with their messages.
+ *
+ * All run for every workspace whatever modules are on, in this installation or the workspace:
  * data kept while a module was on still expires after it is switched off. Months are calendar
  * months, clamped at short month ends (`monthsBefore`).
  *
@@ -34,7 +39,7 @@ import { anonymiseExpiredCandidates, countExpiredCandidates } from "./recruitmen
  *
  * **Several API processes.** Each batch takes the workspace's maintenance lock
  * (`pg_try_advisory_xact_lock`); a process that finds it held leaves the workspace for this pass.
- * Visits and notifications are claimed `for update skip locked`, and candidate erasure also
+ * Visits, notifications and chats are claimed `for update skip locked`, and candidate erasure also
  * holds the workspace's sync-log lock, so a row is never processed twice. Every step is
  * idempotent: a rerun finds nothing left.
  *
@@ -49,6 +54,8 @@ export const PRIVACY_MAINTENANCE_INTERVAL_MS = 3600_000;
 const VISITOR_BATCH = 500;
 /** Candidates per batch: each erasure writes several rows and the sync log. */
 const CANDIDATE_BATCH = 100;
+/** Chats per batch: each takes its messages with it. */
+const CHAT_BATCH = 100;
 /** Batches per kind per workspace per pass; the next pass continues. */
 const MAX_BATCHES = 50;
 /** Batches per kind for an admin's `POST /privacy-maintenance/run`, so the request stays short. */
@@ -63,6 +70,7 @@ export interface PrivacyMaintenanceOptions {
   /** Overrides for tests. */
   visitorBatch?: number;
   candidateBatch?: number;
+  chatBatch?: number;
   maxBatches?: number;
 }
 
@@ -71,6 +79,7 @@ export interface PrivacyCounts {
   visitorNotifications: number;
   visitorRejections: number;
   candidates: number;
+  assistantChats: number;
 }
 
 export interface PrivacyMaintenanceReport extends PrivacyCounts {
@@ -87,6 +96,7 @@ const zero = (): PrivacyCounts => ({
   visitorNotifications: 0,
   visitorRejections: 0,
   candidates: 0,
+  assistantChats: 0,
 });
 
 /** Rows of a raw `execute`: postgres.js returns an array, PGlite an object with `rows`. */
@@ -135,6 +145,22 @@ function visitorTargets(workspaceId: string, cutoff: Date) {
   ];
 }
 
+/** Chats past the workspace's retention period; null when it keeps them. */
+async function chatTarget(db: Executor, workspaceId: string, now: Date) {
+  const cutoff = await assistantChatCutoff(db, workspaceId, now);
+  if (!cutoff) return null;
+  return {
+    kind: "assistantChats" as const,
+    table: assistantConversations as PgTable,
+    id: assistantConversations.id as PgColumn,
+    // A chat with a reply running was used when its prompt was sent, so it is never past the cutoff.
+    where: and(
+      eq(assistantConversations.workspaceId, workspaceId),
+      lt(assistantConversations.updatedAt, cutoff),
+    )!,
+  };
+}
+
 /** Whether any row matches `where` (is anything left after the batch limit?). */
 async function anyLeft(db: Executor, table: PgTable, id: PgColumn, where: SQL) {
   return (await db.select({ id }).from(table).where(where).limit(1)).length > 0;
@@ -170,7 +196,12 @@ async function maintainWorkspace(
 
   const cutoff = visitorCutoff(now, await visitorRetentionMonths(db, workspaceId));
   const visitorBatch = options.visitorBatch ?? VISITOR_BATCH;
-  for (const target of visitorTargets(workspaceId, cutoff)) {
+  const chats = await chatTarget(db, workspaceId, now);
+  const targets = [
+    ...visitorTargets(workspaceId, cutoff).map((t) => ({ ...t, size: visitorBatch })),
+    ...(chats ? [{ ...chats, size: options.chatBatch ?? CHAT_BATCH }] : []),
+  ];
+  for (const target of targets) {
     for (let batch = 0; ; batch++) {
       if (batch === maxBatches) {
         // Stopped at the limit: drained only if the last full batch happened to take the rest.
@@ -179,13 +210,13 @@ async function maintainWorkspace(
       }
       const n = await db.transaction(async (tx) =>
         (await tryLock(tx, workspaceId))
-          ? deleteBatch(tx, target.table, target.id, target.where, visitorBatch)
+          ? deleteBatch(tx, target.table, target.id, target.where, target.size)
           : null,
       );
       // Another process is working on this workspace: leave the rest to it.
       if (n === null) return { counts, drained: false, busy: true };
       counts[target.kind] += n;
-      if (n < visitorBatch) break;
+      if (n < target.size) break;
     }
   }
 
@@ -250,6 +281,7 @@ export async function runPrivacyMaintenance(
         visitorNotificationsDeleted: counts.visitorNotifications,
         visitorRejectionsDeleted: counts.visitorRejections,
         candidatesAnonymised: counts.candidates,
+        assistantChatsDeleted: counts.assistantChats,
       };
       await db
         .insert(privacyMaintenanceRuns)
@@ -272,10 +304,15 @@ export async function runPrivacyMaintenance(
       if (options.workspaceId) throw err;
     }
   }
-  const removed = report.visits + report.visitorNotifications + report.visitorRejections + report.candidates;
+  const removed =
+    report.visits +
+    report.visitorNotifications +
+    report.visitorRejections +
+    report.candidates +
+    report.assistantChats;
   if (removed || report.failed || report.backlog)
     console.log(
-      `[privacy] maintenance removed ${report.visits} visits, ${report.visitorNotifications} visitor notifications, ${report.visitorRejections} refused visitor entries and anonymised ${report.candidates} candidates in ${report.workspaces} workspaces (${report.backlog} with more due, ${report.failed} failed)`,
+      `[privacy] maintenance removed ${report.visits} visits, ${report.visitorNotifications} visitor notifications, ${report.visitorRejections} refused visitor entries, ${report.assistantChats} assistant chats and anonymised ${report.candidates} candidates in ${report.workspaces} workspaces (${report.backlog} with more due, ${report.failed} failed)`,
     );
   return report;
 }
@@ -288,7 +325,8 @@ export async function privacyMaintenanceDue(
 ): Promise<PrivacyCounts> {
   const due = zero();
   const cutoff = visitorCutoff(now, await visitorRetentionMonths(db, workspaceId));
-  for (const target of visitorTargets(workspaceId, cutoff)) {
+  const chats = await chatTarget(db, workspaceId, now);
+  for (const target of [...visitorTargets(workspaceId, cutoff), ...(chats ? [chats] : [])]) {
     const [row] = await db.select({ n: count() }).from(target.table).where(target.where);
     due[target.kind] = Number(row?.n ?? 0);
   }
@@ -313,6 +351,7 @@ export async function privacyMaintenanceStatus(db: Database, workspaceId: string
           visitorNotifications: run.visitorNotificationsDeleted,
           visitorRejections: run.visitorRejectionsDeleted,
           candidates: run.candidatesAnonymised,
+          assistantChats: run.assistantChatsDeleted,
         }
       : null,
     due: await privacyMaintenanceDue(db, workspaceId, now),

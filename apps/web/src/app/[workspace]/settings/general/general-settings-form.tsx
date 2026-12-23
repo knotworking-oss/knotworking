@@ -1,6 +1,8 @@
 "use client";
 
 import {
+  ASSISTANT_MAX_RETENTION_MONTHS,
+  assistantRetentionMonthsSchema,
   MAX_CLOSED_TASK_WINDOW_DAYS,
   closedTaskWindowDaysSchema,
   financialYearOf,
@@ -88,6 +90,85 @@ export function ClosedTaskWindowForm({
               size="sm"
               className="self-start"
               disabled={!parsed.success || parsed.data === days || saving}
+            >
+              Save
+            </Button>
+          )}
+        </Field>
+      </Card>
+    </form>
+  );
+}
+
+/** How long unused assistant chats are kept, for every member. Blank keeps them. */
+export function AssistantRetentionForm({
+  slug,
+  months,
+  canManage,
+}: {
+  slug: string;
+  months: number | null;
+  canManage: boolean;
+}) {
+  const router = useRouter();
+  const [value, setValue] = useState(months?.toString() ?? "");
+  const [saving, setSaving] = useState(false);
+  const parsed = assistantRetentionMonthsSchema.safeParse(value.trim() === "" ? null : Number(value));
+  const next = parsed.success ? parsed.data : months;
+  const shortens = next !== null && (months === null || next < months);
+
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (!parsed.success) return;
+    setSaving(true);
+    try {
+      await unwrap(
+        browserApi().v1.workspaces[":slug"].settings.$patch({
+          param: { slug },
+          json: { assistantRetentionMonths: parsed.data },
+        }),
+      );
+      toast.success(parsed.data === null ? "Assistant chats are kept" : "Assistant chat retention saved");
+      router.refresh();
+    } catch (err) {
+      toast.error(errorMessage(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="mx-auto flex max-w-2xl flex-col gap-3 p-6">
+      <h3 className="font-medium">Assistant chats</h3>
+      <Card className="px-4">
+        <Field>
+          <FieldLabel htmlFor="assistant-retention">Delete unused chats after (months)</FieldLabel>
+          <Input
+            id="assistant-retention"
+            type="number"
+            min={1}
+            max={ASSISTANT_MAX_RETENTION_MONTHS}
+            value={value}
+            placeholder="Keep"
+            onChange={(e) => setValue(e.target.value)}
+            readOnly={!canManage}
+          />
+          <FieldDescription>
+            Counted from when each member last used the chat. Leave it blank to keep chats until their owner
+            deletes them.
+          </FieldDescription>
+          {canManage && shortens && (
+            <p role="alert" className="text-sm text-destructive">
+              Saving deletes every member&apos;s chats that haven&apos;t been used for {next}{" "}
+              {next === 1 ? "month" : "months"}. This can&apos;t be undone.
+            </p>
+          )}
+          {canManage && (
+            <Button
+              type="submit"
+              size="sm"
+              className="self-start"
+              disabled={!parsed.success || parsed.data === months || saving}
             >
               Save
             </Button>

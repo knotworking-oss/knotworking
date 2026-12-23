@@ -201,6 +201,8 @@ describe("assistant (member API keys)", () => {
     expect(kinds[0]).toBe("tool_use");
     expect(kinds.at(-1)).toBe("done");
     expect(kinds).toContain("tool_result");
+    // The result is streamed to the open chat, and not kept once the reply has ended (below).
+    expect(JSON.stringify(received)).toContain("3 tasks due");
 
     const done = await waitDone(chat.id);
     expect(done.conversation.title).toBe("What is due this week?");
@@ -209,7 +211,7 @@ describe("assistant (member API keys)", () => {
       ["assistant", "done"],
     ]);
     expect(done.messages[1]!.parts).toEqual([
-      { type: "tool", id: "c1", name: "list_tasks", input: "{}", status: "done", output: "3 tasks due" },
+      { type: "tool", id: "c1", name: "list_tasks", input: "{}", status: "done" },
       { type: "text", text: "Two tasks are due." },
     ]);
 

@@ -135,9 +135,11 @@ export interface ConversationPages {
 export function refreshPages(current: ConversationPages, fresh: ConversationPages): ConversationPages {
   const last = fresh.conversations.at(-1);
   if (!last || fresh.nextCursor === null) return fresh;
-  if (!current.conversations.some((c) => c.id === last.id && c.updatedAt === last.updatedAt)) return fresh;
+  const at = current.conversations.findIndex((c) => c.id === last.id && c.updatedAt === last.updatedAt);
+  if (at === -1) return fresh;
   const seen = new Set(fresh.conversations.map((c) => c.id));
-  const older = current.conversations.filter((c) => !seen.has(c.id) && c.updatedAt <= last.updatedAt);
+  // By position, not time: chats can share an `updatedAt`, which is only to the millisecond here.
+  const older = current.conversations.slice(at + 1).filter((c) => !seen.has(c.id));
   if (older.length === 0) return fresh;
   return { conversations: [...fresh.conversations, ...older], nextCursor: current.nextCursor };
 }

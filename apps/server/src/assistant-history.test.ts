@@ -11,7 +11,7 @@ import {
 import { eq, inArray, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { AssistantHub } from "./assistant-hub";
-import { startTurn } from "./services/assistant";
+import { startTurn, updateConversation } from "./services/assistant";
 import { privacyMaintenanceDue, runPrivacyMaintenance } from "./services/privacy-maintenance";
 import { makeApp, signIn, type TestCtx } from "./test-utils";
 
@@ -304,12 +304,13 @@ describe("assistant chat history", () => {
       expect(run).toMatchObject({ assistantChatsDeleted: 0, drained: true });
     });
 
-    it("answers 404, not 500, when the chat is deleted between opening it and sending", async () => {
+    it("answers 404, not 500, when the chat is deleted between opening it and using it", async () => {
       const [id] = await addChats(1);
       const db = ctx.handle.db;
       const [row] = await db.select().from(assistantConversations).where(eq(assistantConversations.id, id!));
       await db.delete(assistantConversations).where(eq(assistantConversations.id, id!));
       await expect(startTurn(db, row!, "hi", null)).rejects.toMatchObject({ status: 404 });
+      await expect(updateConversation(db, row!, { title: "Renamed" })).rejects.toMatchObject({ status: 404 });
     });
   });
 });

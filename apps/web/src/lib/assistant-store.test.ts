@@ -65,6 +65,17 @@ describe("chat list pages", () => {
   });
 });
 
+describe("chat list pages with equal times", () => {
+  it("doesn't bring back a deleted chat that shares its time with the fresh page's last one", () => {
+    const loaded = {
+      conversations: [chat("d", 40), chat("c", 30), chat("b", 30), chat("a", 10)],
+      nextCursor: "older",
+    };
+    const fresh = { conversations: [chat("d", 40), chat("b", 30)], nextCursor: "after-b" };
+    expect(idsOf(refreshPages(loaded, fresh))).toEqual(["d", "b", "a"]);
+  });
+});
+
 describe("applyStreamMessage", () => {
   it("folds events into the matching reply and ends it", () => {
     let messages = [reply];

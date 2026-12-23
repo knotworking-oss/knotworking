@@ -160,7 +160,9 @@ export async function updateConversation(
     })
     .where(eq(assistantConversations.id, row.id))
     .returning();
-  return conversationView(updated!);
+  // Deleted, by its owner or by retention, since the caller read it.
+  if (!updated) throw notFound("Conversation");
+  return conversationView(updated);
 }
 
 export async function deleteConversation(db: Database, row: ConversationRow) {

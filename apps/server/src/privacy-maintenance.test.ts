@@ -219,7 +219,7 @@ describe("privacy maintenance", () => {
       lastSuccessAt: null,
       lastFailureAt: null,
       lastSuccess: null,
-      due: { visits: 1, visitorNotifications: 1, visitorRejections: 3, candidates: 0 },
+      due: { visits: 1, visitorNotifications: 1, visitorRejections: 3, candidates: 0, assistantChats: 0 },
     });
     const notificationsBefore = await db.select().from(notifications).where(eq(notifications.userId, userId));
 
@@ -250,8 +250,15 @@ describe("privacy maintenance", () => {
       lastRunAt: expect.any(Date),
       lastSuccessAt: expect.any(Date),
       lastFailureAt: null,
-      lastSuccess: { drained: true, visits: 1, visitorNotifications: 1, visitorRejections: 3, candidates: 0 },
-      due: { visits: 0, visitorNotifications: 0, visitorRejections: 0, candidates: 0 },
+      lastSuccess: {
+        drained: true,
+        visits: 1,
+        visitorNotifications: 1,
+        visitorRejections: 3,
+        candidates: 0,
+        assistantChats: 0,
+      },
+      due: { visits: 0, visitorNotifications: 0, visitorRejections: 0, candidates: 0, assistantChats: 0 },
     });
     expect(JSON.stringify(status)).not.toMatch(/Gone|Synthetic/);
     // A second pass finds nothing and records an empty success.
@@ -472,8 +479,9 @@ describe("privacy maintenance", () => {
         visitorNotifications: expect.any(Number),
         visitorRejections: expect.any(Number),
         candidates: expect.any(Number),
+        assistantChats: expect.any(Number),
       },
-      due: { visits: 0, visitorNotifications: 0, visitorRejections: 0, candidates: 0 },
+      due: { visits: 0, visitorNotifications: 0, visitorRejections: 0, candidates: 0, assistantChats: 0 },
     });
     // A manual run is capped well below the worker's batch limit, so the request stays short.
     expect(vi.mocked(runPrivacyMaintenance)).toHaveBeenLastCalledWith(
@@ -491,6 +499,7 @@ describe("privacy maintenance", () => {
       visitorNotifications: 0,
       visitorRejections: 0,
       candidates: 0,
+      assistantChats: 0,
     });
     const busy = await ctx.req(`${path}/run`, { method: "POST", cookie: ada.cookie });
     expect(busy.status).toBe(409);

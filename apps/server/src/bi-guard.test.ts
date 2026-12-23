@@ -19,9 +19,11 @@ if (process.env.TEST_POSTGRES_URL) drivers.push(["postgres", () => createDb(proc
 
 describe.each(drivers)("analytic query guard (%s)", (_name, open) => {
   let handle: DbHandle;
-  beforeAll(() => {
+  beforeAll(async () => {
     handle = open();
-  });
+    // PGlite starts on first use: seconds on a busy machine, which the first test shouldn't pay for.
+    await handle.db.execute(sql`select 1`);
+  }, 60_000);
   afterAll(() => handle.close());
 
   it("runs a query and reports its estimated cost", async () => {

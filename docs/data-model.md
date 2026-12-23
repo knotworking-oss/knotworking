@@ -111,8 +111,8 @@ See [assistant.md](assistant.md).
 
 - `assistant_provider_keys`: a member's API key for one provider (`user_id`, `provider`, `ciphertext` sealed with AES-256-GCM under a key derived from the server secret, `last4`, `model` for new chats). Unique per `(user_id, provider)`; never returned by the API.
 - `assistant_settings`: a member's preferences (`user_id`, `scope` `read`/`write` for the agent's temporary token, `default_provider`, `modules` whose MCP tools it gets, null = tasks/docs/time).
-- `assistant_conversations`: one chat (`workspace_id`, `user_id`, `title`, `provider`, `model`).
-- `assistant_messages`: `role` `user` (with `text` and the page `context`) or `assistant` (`parts`: text and tool calls, `status` `running`/`done`/`error`/`cancelled`, `error`).
+- `assistant_conversations`: one chat (`workspace_id`, `user_id`, `title`, `provider`, `model`). `updated_at` is its last use, which `workspaces.assistant_retention_days` (default 30, null = keep) counts from.
+- `assistant_messages`: `role` `user` (with `text` and the page `context`) or `assistant` (`parts`: text and tool calls, without what a successful call returned once the reply has ended, `status` `running`/`done`/`error`/`cancelled`, `error`).
 
 ## Conventions
 

@@ -25,7 +25,13 @@ import type {
   TeamFeature,
   WorkspaceRole,
 } from "@knotworking/core";
-import { DEFAULT_CLOSED_TASK_WINDOW_DAYS, MAX_CLOSED_TASK_WINDOW_DAYS, newId } from "@knotworking/core";
+import {
+  ASSISTANT_DEFAULT_RETENTION_DAYS,
+  ASSISTANT_MAX_RETENTION_DAYS,
+  DEFAULT_CLOSED_TASK_WINDOW_DAYS,
+  MAX_CLOSED_TASK_WINDOW_DAYS,
+  newId,
+} from "@knotworking/core";
 import { pk, timestamps, ts, workspaceRef } from "./schema/helpers";
 import { documents } from "./schema/docs";
 import { tasks } from "./schema/tasks";
@@ -101,6 +107,11 @@ export const workspaces = pgTable(
      */
     requireTwoFactor: boolean("require_two_factor").notNull().default(false),
     /**
+     * Assistant chats are deleted this many days after their last use (privacy
+     * maintenance, docs/assistant.md#chat-history). Null keeps them until their owner deletes them.
+     */
+    assistantRetentionDays: integer("assistant_retention_days").default(ASSISTANT_DEFAULT_RETENTION_DAYS),
+    /**
      * The facility new records default to when none is given (docs/facilities.md). Never null: a
      * new workspace's row gets an id here (or from a trigger, for raw SQL inserts), and an insert
      * trigger creates the `MAIN` facility with that id. The foreign key to
@@ -117,6 +128,10 @@ export const workspaces = pgTable(
     check(
       "workspaces_closed_task_window_days_check",
       sql`${t.closedTaskWindowDays} between 1 and ${sql.raw(String(MAX_CLOSED_TASK_WINDOW_DAYS))}`,
+    ),
+    check(
+      "workspaces_assistant_retention_days_check",
+      sql`${t.assistantRetentionDays} between 1 and ${sql.raw(String(ASSISTANT_MAX_RETENTION_DAYS))}`,
     ),
   ],
 );
@@ -642,7 +657,7 @@ export const syncFloors = pgTable("sync_floors", {
 });
 
 /**
- * The privacy maintenance worker's last pass over each workspace (visitor and candidate expiry,
+ * The privacy maintenance worker's last pass over each workspace (visitor, candidate and chat expiry,
  * apps/server/src/services/privacy-maintenance.ts), for the admin status. Times and counts only.
  */
 export const privacyMaintenanceRuns = pgTable("privacy_maintenance_runs", {
@@ -659,6 +674,7 @@ export const privacyMaintenanceRuns = pgTable("privacy_maintenance_runs", {
   visitorNotificationsDeleted: integer("visitor_notifications_deleted").notNull().default(0),
   visitorRejectionsDeleted: integer("visitor_rejections_deleted").notNull().default(0),
   candidatesAnonymised: integer("candidates_anonymised").notNull().default(0),
+  assistantChatsDeleted: integer("assistant_chats_deleted").notNull().default(0),
 });
 
 // ─── Modules (one file each) ─────────────────────────────────────────────────

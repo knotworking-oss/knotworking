@@ -190,12 +190,16 @@ periods:
 - **Candidates** (Recruitment settings, off unless set): candidates with no active or hired
   application whose last application closed that long ago are anonymised, and their files are
   queued for [attachment cleanup](#attachment-cleanup).
+- **Assistant chats** (Workspace settings, 30 days unless changed): every member's chats last used that
+  long ago are deleted with their messages. They can't be opened or listed from the moment they fall due.
+  See [Chat history](assistant.md#chat-history). Existing workspaces get the 30 days when they update: see
+  [Updates](#5-updates).
 
 It runs for every workspace, including idle ones, whether or not the modules are on and whether or
 not the notification sweep is (`NOTIFICATION_SWEEP_INTERVAL_SECONDS=0` does not pause it).
 There is no `0`: a retention period that silently stops applying is a privacy failure. Raise the
 interval on all but one instance if you want fewer passes. Each batch is one short transaction
-(500 visitor rows or 100 candidates). A workspace is worked until nothing is due, or 50 batches of
+(500 visitor rows, 100 candidates or 100 chats). A workspace is worked until nothing is due, or 50 batches of
 each kind, and the next pass continues. Several API instances are safe: each batch takes the
 workspace's maintenance lock, an instance that finds it taken leaves that workspace to the other
 for the pass, and every step is idempotent.
@@ -204,7 +208,7 @@ Signed-in owners and admins can check `GET /api/v1/workspaces/<slug>/privacy-mai
 `lastRunAt`, `lastSuccessAt`, `lastFailureAt`, `lastSuccess` (what that pass removed, and
 `drained: false` when it stopped at its batch limit with more due) and `due` (what is past its
 period now). Counts and times only. `POST …/privacy-maintenance/run` runs the workspace's pass at
-once, at most 5 batches of each kind (2,500 visitor rows of each type and 500 candidates), so the
+once, at most 5 batches of each kind (2,500 visitor rows of each type, 500 candidates and 500 chats), so the
 request stays short; a larger backlog shows `drained: false` and the worker continues it. It
 answers `409 privacy_maintenance_busy` while another API process is working on the workspace,
 and `429 rate_limited` after 5 runs per workspace per minute (counted per API process). If
@@ -363,6 +367,8 @@ docker compose --env-file deploy/.env up -d --build
 Database migrations run automatically when the API container starts.
 
 > **Issues became tasks.** The update that renamed issues to tasks also removed task codes like `ENG-42`. Your data is kept: the migration renames the tables in place. Links that used the old codes (`/acme/issue/ENG-42`) no longer work, so copy fresh links from the task page.
+
+> **Unused assistant chats now expire.** The update that adds migration `0180_assistant_retention` gives every workspace, existing ones included, a 30-day limit. Chats nobody has used for longer are hidden at once and deleted for good about a minute after the API starts. To keep them, do this before updating: back up the database, apply the migrations from a checkout of the new version (`pnpm db:migrate` with `DATABASE_URL` or `MIGRATE_DATABASE_URL` pointing at the database), run `update workspaces set assistant_retention_days = null;` (or the number of days you want), then update as above. Owners and admins can change it later in Workspace settings.
 
 ### Sync history cutover
 

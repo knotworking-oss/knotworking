@@ -73,21 +73,32 @@ A key is sealed with AES-256-GCM under a key derived from `BETTER_AUTH_SECRET`, 
 4. The stream becomes `AssistantEvent`s (`text_delta`, `text`, `tool_use`, `tool_result`, `done`, `error`), batched about every 120 ms and written through the hub, which folds each into the reply and pushes it to the person's open `GET …/assistant/stream`.
 5. However the turn ends (done, error, Stop, timeout), the MCP client is closed and the token revoked. Page titles are written by members, so they only ever appear in the user message as a quoted note marked as data, never in the system prompt.
 
-**Stop** (`POST …/conversations/:id/cancel`) ends the reply at once; the process generating it notices within a second and aborts. That process checks its turn every second and records a heartbeat about every 10 seconds; a turn with no heartbeat for 45 seconds (its server died) is ended with an error. On a clean shutdown (SIGTERM) the server ends its running replies with an error and revokes their tokens, waiting up to 5 seconds. The MCP connection has a 15-second limit, a failed write of a reply's events is retried once and otherwise stops the turn, and a member can have 3 replies running at once (`429 assistant_too_many`). Finished coordination records, stream events and leftover turn tokens are pruned after a day. Conversation history stays. A conversation can switch provider or model between messages, because only text is replayed (neighbouring messages from the same person are merged, since providers disagree about two in a row).
+**Stop** (`POST …/conversations/:id/cancel`) ends the reply at once; the process generating it notices within a second and aborts. That process checks its turn every second and records a heartbeat about every 10 seconds; a turn with no heartbeat for 45 seconds (its server died) is ended with an error. On a clean shutdown (SIGTERM) the server ends its running replies with an error and revokes their tokens, waiting up to 5 seconds. The MCP connection has a 15-second limit, a failed write of a reply's events is retried once and otherwise stops the turn, and a member can have 3 replies running at once (`429 assistant_too_many`). Finished coordination records, stream events and leftover turn tokens are pruned after a day. Conversations stay until they expire or are deleted (see [Chat history](#chat-history)). A conversation can switch provider or model between messages, because only text is replayed (neighbouring messages from the same person are merged, since providers disagree about two in a row).
 
 Errors shown in the chat are the provider's own (with the key removed, and rate-limit retries looked through to the last real failure). Anything else, a database error for instance, is logged on the server and shown as a generic sentence.
 
+## Chat history
+
+Chats are private to the member who started them; owners and admins can't open or list them.
+
+- **Finding them.** The chat menu lists the 50 last used, and **Show older chats** loads the next page until every chat is there. `GET …/assistant/conversations?limit=&cursor=` returns `{ conversations, nextCursor, total }`: pass `nextCursor` back as `cursor` until it is null (`limit` 1–100, default 50).
+- **Deleting them.** One at a time in the chat menu, or **Settings → Assistant → Delete all chats** (`DELETE …/assistant/conversations`, answers `{ deleted }`). That removes the member's own chats in this workspace with their messages, and stops a reply still running. Chats in their other workspaces stay.
+- **Expiry.** A chat is deleted 30 days after its last use. Owners and admins can change that for every member in **Workspace settings → Assistant chats** (`assistantRetentionDays`, 1–3650 days, null keeps chats until their owner deletes them). Using a chat means sending a prompt, renaming it or changing its model. An expired chat is gone from the API at once, and [privacy maintenance](self-hosting.md#privacy-maintenance) then deletes it, whether or not the assistant is still switched on. Members see the period in Settings → Assistant.
+- **What a finished reply keeps.** The answer, which tools were called with what input, and any error. What a tool returned is shown while the reply is being written but isn't kept when it ends, because it is a copy of workspace records that would outlive them. It is never sent to the model again. Replies stored before this change keep their results until the chat is deleted or expires. The event log behind the live stream holds results for about a day.
+
+Deleting here doesn't reach the model provider, which got the prompts, the results and earlier text of the chat under the member's own account, or backups made earlier.
+
 ## Routes
 
-| Route                                                                           | Who                         |
-| ------------------------------------------------------------------------------- | --------------------------- |
-| `GET /v1/me/assistant/keys`, `PUT/PATCH/DELETE /v1/me/assistant/keys/:provider` | Sign-in session only        |
-| `GET /v1/me/assistant/keys/:provider/models`                                    | Sign-in session only        |
-| `GET/PATCH /v1/me/assistant/settings`                                           | Sign-in session only        |
-| `GET …/assistant/status`, `GET/POST …/assistant/conversations`                  | Session, module `assistant` |
-| `GET/PATCH/DELETE …/assistant/conversations/:id`                                | Session, own chats only     |
-| `POST …/assistant/conversations/:id/messages` `{ text, context? }`, `…/cancel`  | Session, own chats only     |
-| `GET …/assistant/stream` (SSE, `event: assistant`)                              | Session                     |
+| Route                                                                           | Who                     |
+| ------------------------------------------------------------------------------- | ----------------------- |
+| `GET /v1/me/assistant/keys`, `PUT/PATCH/DELETE /v1/me/assistant/keys/:provider` | Sign-in session only    |
+| `GET /v1/me/assistant/keys/:provider/models`                                    | Sign-in session only    |
+| `GET/PATCH /v1/me/assistant/settings`                                           | Sign-in session only    |
+| `GET …/assistant/status`, `GET/POST/DELETE …/assistant/conversations`           | Session, own chats only |
+| `GET/PATCH/DELETE …/assistant/conversations/:id`                                | Session, own chats only |
+| `POST …/assistant/conversations/:id/messages` `{ text, context? }`, `…/cancel`  | Session, own chats only |
+| `GET …/assistant/stream` (SSE, `event: assistant`)                              | Session                 |
 
 Workspace routes are under `/v1/workspaces/:slug`. They refuse API tokens (`forbidTokens` in `app.ts`), so nothing holding a token, not even the assistant's own temporary one, can spend someone's key or read their chats. Conversations are personal: they are written directly, never added to the sync log or bootstrap, and any other member's chat is a 404.
 

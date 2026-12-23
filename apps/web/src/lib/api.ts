@@ -1679,6 +1679,13 @@ export type ApiToken = Awaited<ReturnType<typeof getApiTokens>>["apiTokens"][num
 /** The signed-in person's assistant provider keys (provider and last four characters only) and preferences (sessions only). */
 export const getAssistantKeys = () => load((api) => unwrap(api.v1.me.assistant.keys.$get()));
 export const getAssistantSettings = () => load((api) => unwrap(api.v1.me.assistant.settings.$get()));
+/** How many chats the viewer has in this workspace. */
+export const getAssistantChatCount = async (slug: string) =>
+  (
+    await load((api) =>
+      unwrap(ws(api).assistant.conversations.$get({ param: { slug }, query: { limit: "1" } })),
+    )
+  ).total;
 export type AssistantKey = Awaited<ReturnType<typeof getAssistantKeys>>["keys"][number];
 export type AssistantSettings = Awaited<ReturnType<typeof getAssistantSettings>>["settings"];
 

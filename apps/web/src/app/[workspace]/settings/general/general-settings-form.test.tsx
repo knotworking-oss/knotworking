@@ -1,6 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { TwoFactorRequirementForm } from "./general-settings-form";
+import { AssistantRetentionForm, TwoFactorRequirementForm } from "./general-settings-form";
 
 vi.mock("next/navigation", () => {
   const router = { push: vi.fn(), refresh: vi.fn() };
@@ -9,6 +9,33 @@ vi.mock("next/navigation", () => {
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 const base = { slug: "acme", required: false, canManage: true };
+
+describe("AssistantRetentionForm", () => {
+  const field = () => screen.getByLabelText(/Delete unused chats after/) as HTMLInputElement;
+  const save = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+
+  it("warns before a shorter period deletes chats, not when it keeps them longer", () => {
+    render(<AssistantRetentionForm slug="acme" days={30} canManage />);
+    expect(save().disabled).toBe(true);
+    fireEvent.change(field(), { target: { value: "7" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/deletes every member's chats.*7 days/);
+    for (const longer of ["90", ""]) {
+      fireEvent.change(field(), { target: { value: longer } });
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(save().disabled).toBe(false);
+    }
+    for (const bad of ["0", "3651", "1.5"]) {
+      fireEvent.change(field(), { target: { value: bad } });
+      expect(save().disabled).toBe(true);
+    }
+  });
+
+  it("is read-only for members", () => {
+    render(<AssistantRetentionForm slug="acme" days={null} canManage={false} />);
+    expect(field().readOnly).toBe(true);
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  });
+});
 
 describe("TwoFactorRequirementForm", () => {
   it("can't be switched on by a viewer with a password and no two-factor", () => {

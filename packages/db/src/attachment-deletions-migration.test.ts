@@ -1,15 +1,19 @@
 import { newId } from "@knotworking/core";
+import { sql } from "drizzle-orm";
 import { expect, it } from "vitest";
 import { migrateDb } from "./migrate";
 import { createDbBeforeMigration } from "./migration-test-utils";
-import { attachmentDeletions, attachments, workspaces } from "./schema";
+import { attachmentDeletions, attachments } from "./schema";
 
 it("upgrades without scheduling unreviewed historical objects and preserves queued work on restart", async () => {
   const handle = await createDbBeforeMigration("0177_attachment_deletions");
   try {
     const { db } = handle;
     const workspaceId = newId();
-    await db.insert(workspaces).values({ id: workspaceId, slug: "upgrade", name: "Upgrade" });
+    // Raw SQL: the schema's columns are newer than this database.
+    await db.execute(
+      sql`insert into workspaces (id, slug, name) values (${workspaceId}, 'upgrade', 'Upgrade')`,
+    );
     const old = {
       workspaceId,
       storageKey: workspaceId + "/" + newId(),

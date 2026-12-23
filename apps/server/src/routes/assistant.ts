@@ -1,6 +1,7 @@
 import {
   ASSISTANT_STREAM_EVENT,
   assistantConversationCreateSchema,
+  assistantConversationListSchema,
   assistantConversationUpdateSchema,
   assistantKeySaveSchema,
   assistantMessageCreateSchema,
@@ -24,6 +25,7 @@ import { ApiError } from "../errors";
 import { requireSessionCredential } from "../middleware/auth";
 import {
   createConversation,
+  deleteAllConversations,
   deleteConversation,
   getConversationRow,
   listConversations,
@@ -179,9 +181,16 @@ export const assistantRoutes = new Hono<WorkspaceEnv>()
       settings: await getSettings(c.var.db, c.var.user.id),
     }),
   )
-  .get("/assistant/conversations", async (c) =>
-    c.json({ conversations: await listConversations(c.var.db, c.var.workspace.id, c.var.user.id) }),
+  /** The person's chats, last used first: `{ conversations, nextCursor, total }`. */
+  .get("/assistant/conversations", validate("query", assistantConversationListSchema), async (c) =>
+    c.json(await listConversations(c.var.db, c.var.workspace.id, c.var.user.id, c.req.valid("query"))),
   )
+  /** Deletes all the person's own chats in this workspace, stopping any reply still running. */
+  .delete("/assistant/conversations", async (c) => {
+    const { db, workspace, user } = c.var;
+    await c.var.assistantHub.cancelAll(workspace.id, user.id);
+    return c.json({ deleted: await deleteAllConversations(db, workspace.id, user.id) });
+  })
   .post("/assistant/conversations", validate("json", assistantConversationCreateSchema), async (c) => {
     const { db, user, workspace } = c.var;
     const input = c.req.valid("json");

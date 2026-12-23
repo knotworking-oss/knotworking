@@ -1,6 +1,7 @@
 import { ApiError } from "./errors";
 import {
   applyAssistantEvent,
+  assistantReplyToKeep,
   ASSISTANT_MAX_CONCURRENT_TURNS,
   endAssistantReply,
   isFinalAssistantEvent,
@@ -11,13 +12,14 @@ import {
 import {
   apiTokens,
   assistantClaims,
+  assistantConversations,
   assistantMessages,
   assistantRuntimeEvents,
   assistantTurns,
   type Database,
   type Transaction,
 } from "@knotworking/db";
-import { and, asc, count, eq, gt, isNull, lt, max, sql } from "drizzle-orm";
+import { and, asc, count, eq, gt, inArray, isNull, lt, max, sql, type SQL } from "drizzle-orm";
 
 type Turn = typeof assistantTurns.$inferSelect;
 interface TurnInput {
@@ -192,12 +194,31 @@ export class AssistantHub {
     );
   }
   /**
+   * Holds the turn's chat, so it can't be deleted while its reply is written, and answers whether
+   * it is still there. Taken before the turn row: deleting a chat (by its owner or by retention)
+   * locks the chat first and then its turns, so the other order would deadlock.
+   */
+  private async holdChat(tx: Transaction, turn: SQL) {
+    const [chat] = await tx
+      .select({ id: assistantConversations.id })
+      .from(assistantConversations)
+      .where(
+        inArray(
+          assistantConversations.id,
+          tx.select({ id: assistantTurns.conversationId }).from(assistantTurns).where(turn),
+        ),
+      )
+      .for("key share");
+    return !!chat;
+  }
+  /**
    * Folds a running turn's events into its reply and queues them for the browser. Answers whether
    * the turn is still running: `false` once it ended (stopped, timed out or swept), so the process
    * generating it stops.
    */
   async ingest(turnId: string, events: AssistantEvent[]): Promise<boolean> {
     const open = await this.db.transaction(async (tx) => {
+      if (!(await this.holdChat(tx, eq(assistantTurns.id, turnId)))) return false;
       const [turn] = await tx
         .select()
         .from(assistantTurns)
@@ -218,6 +239,7 @@ export class AssistantHub {
           break;
         }
       }
+      turn.reply = assistantReplyToKeep(turn.reply);
       await tx
         .update(assistantTurns)
         .set({ reply: turn.reply, lastEventAt: new Date(), endedAt: turn.endedAt })
@@ -275,6 +297,20 @@ export class AssistantHub {
   async cancel(conversationId: string) {
     return this.end(conversationId, "cancelled");
   }
+  /** Stops every reply this person has running in the workspace (before deleting all their chats). */
+  async cancelAll(workspaceId: string, userId: string) {
+    const running = await this.db
+      .select({ conversationId: assistantTurns.conversationId })
+      .from(assistantTurns)
+      .where(
+        and(
+          eq(assistantTurns.workspaceId, workspaceId),
+          eq(assistantTurns.userId, userId),
+          isNull(assistantTurns.endedAt),
+        ),
+      );
+    for (const { conversationId } of running) await this.cancel(conversationId);
+  }
   private async end(
     conversationId: string,
     status: "cancelled" | "error",
@@ -282,13 +318,11 @@ export class AssistantHub {
     expiredBefore?: Date,
   ) {
     const result = await this.db.transaction(async (tx) => {
-      const [turn] = await tx
-        .select()
-        .from(assistantTurns)
-        .where(and(eq(assistantTurns.conversationId, conversationId), isNull(assistantTurns.endedAt)))
-        .for("update");
+      const running = and(eq(assistantTurns.conversationId, conversationId), isNull(assistantTurns.endedAt))!;
+      if (!(await this.holdChat(tx, running))) return false;
+      const [turn] = await tx.select().from(assistantTurns).where(running).for("update");
       if (!turn || (expiredBefore && turn.lastEventAt > expiredBefore)) return false;
-      turn.reply = endAssistantReply(turn.reply, status, error);
+      turn.reply = assistantReplyToKeep(endAssistantReply(turn.reply, status, error));
       await tx
         .update(assistantTurns)
         .set({ reply: turn.reply, endedAt: new Date() })

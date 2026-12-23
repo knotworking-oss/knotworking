@@ -46,9 +46,9 @@ export default async function GeneralSettingsPage({ params }: { params: Promise<
         )}
         {boot.modules.some((m) => m.id === "assistant") && (
           <AssistantRetentionForm
-            key={`assistant-${boot.workspace.assistantRetentionMonths}`}
+            key={`assistant-${boot.workspace.assistantRetentionDays}`}
             slug={slug}
-            months={boot.workspace.assistantRetentionMonths}
+            days={boot.workspace.assistantRetentionDays}
             canManage={canManage}
           />
         )}

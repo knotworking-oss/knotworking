@@ -222,14 +222,16 @@ export type AssistantContext = z.infer<typeof assistantContextSchema>;
 const providerField = z.enum(assistantProviders);
 export const assistantModelIdSchema = z.string().trim().min(1).max(ASSISTANT_MODEL_ID_MAX);
 
-/** Longest a workspace can keep unused chats before they are deleted (`assistantRetentionMonths`). */
-export const ASSISTANT_MAX_RETENTION_MONTHS = 120;
-/** Months after its last use a chat is deleted, for every member of the workspace; null keeps chats. */
-export const assistantRetentionMonthsSchema = z
+/** Longest a workspace can keep unused chats before they are deleted (`assistantRetentionDays`). */
+export const ASSISTANT_MAX_RETENTION_DAYS = 3650;
+/** Days unused chats are kept unless a workspace chooses otherwise. */
+export const ASSISTANT_DEFAULT_RETENTION_DAYS = 30;
+/** Days after its last use a chat is deleted, for every member of the workspace; null keeps chats. */
+export const assistantRetentionDaysSchema = z
   .number()
   .int()
   .min(1)
-  .max(ASSISTANT_MAX_RETENTION_MONTHS)
+  .max(ASSISTANT_MAX_RETENTION_DAYS)
   .nullable();
 
 /** Chats per page (`GET …/assistant/conversations`). */

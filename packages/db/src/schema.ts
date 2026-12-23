@@ -26,7 +26,8 @@ import type {
   WorkspaceRole,
 } from "@knotworking/core";
 import {
-  ASSISTANT_MAX_RETENTION_MONTHS,
+  ASSISTANT_DEFAULT_RETENTION_DAYS,
+  ASSISTANT_MAX_RETENTION_DAYS,
   DEFAULT_CLOSED_TASK_WINDOW_DAYS,
   MAX_CLOSED_TASK_WINDOW_DAYS,
   newId,
@@ -106,10 +107,10 @@ export const workspaces = pgTable(
      */
     requireTwoFactor: boolean("require_two_factor").notNull().default(false),
     /**
-     * Assistant chats are deleted this many calendar months after their last use (privacy
+     * Assistant chats are deleted this many days after their last use (privacy
      * maintenance, docs/assistant.md#chat-history). Null keeps them until their owner deletes them.
      */
-    assistantRetentionMonths: integer("assistant_retention_months"),
+    assistantRetentionDays: integer("assistant_retention_days").default(ASSISTANT_DEFAULT_RETENTION_DAYS),
     /**
      * The facility new records default to when none is given (docs/facilities.md). Never null: a
      * new workspace's row gets an id here (or from a trigger, for raw SQL inserts), and an insert
@@ -129,8 +130,8 @@ export const workspaces = pgTable(
       sql`${t.closedTaskWindowDays} between 1 and ${sql.raw(String(MAX_CLOSED_TASK_WINDOW_DAYS))}`,
     ),
     check(
-      "workspaces_assistant_retention_months_check",
-      sql`${t.assistantRetentionMonths} between 1 and ${sql.raw(String(ASSISTANT_MAX_RETENTION_MONTHS))}`,
+      "workspaces_assistant_retention_days_check",
+      sql`${t.assistantRetentionDays} between 1 and ${sql.raw(String(ASSISTANT_MAX_RETENTION_DAYS))}`,
     ),
   ],
 );

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { assistantRetentionMonthsSchema } from "./assistant";
+import { assistantRetentionDaysSchema } from "./assistant";
 import { attachmentRefSchema } from "./attachments";
 import { docContentSchema, docToPlainText } from "./content";
 import { isValidSortKey } from "./ordering";
@@ -376,8 +376,8 @@ export const workspaceSettingsSchema = z.object({
    * workspace. Turning it on needs the person doing it to have two-factor sign-in on.
    */
   requireTwoFactor: z.boolean(),
-  /** Months after its last use an assistant chat is deleted; null (the default) keeps chats. */
-  assistantRetentionMonths: assistantRetentionMonthsSchema,
+  /** Days after its last use an assistant chat is deleted (default 30); null keeps chats. */
+  assistantRetentionDays: assistantRetentionDaysSchema,
 });
 export type WorkspaceSettings = z.infer<typeof workspaceSettingsSchema>;
 

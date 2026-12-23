@@ -50,10 +50,10 @@ describe("assistant chat history", () => {
     await setRetention(null);
   });
 
-  const setRetention = (months: number | null) =>
+  const setRetention = (days: number | null) =>
     ctx.handle.db
       .update(workspaces)
-      .set({ assistantRetentionMonths: months })
+      .set({ assistantRetentionDays: days })
       .where(inArray(workspaces.id, [acme, other]));
   const addChats = async (
     count: number,
@@ -222,7 +222,25 @@ describe("assistant chat history", () => {
   describe("retention", () => {
     const old = () => new Date(Date.now() - 100 * DAY);
 
-    it("is off by default: no chat expires, however old", async () => {
+    it("is 30 days for a workspace that never chose, counted from the last use", async () => {
+      const db = ctx.handle.db;
+      const [fresh] = await db.insert(workspaces).values({ slug: "fresh", name: "Fresh" }).returning();
+      expect(fresh!.assistantRetentionDays).toBe(30);
+      const usedDaysAgo = (days: number) => () => new Date(Date.now() - days * DAY);
+      const [kept] = await addChats(1, { workspaceId: fresh!.id, usedAt: usedDaysAgo(29) });
+      await addChats(1, { workspaceId: fresh!.id, usedAt: usedDaysAgo(31) });
+      expect(await runPrivacyMaintenance(db, { workspaceId: fresh!.id })).toMatchObject({
+        assistantChats: 1,
+      });
+      const left = await db
+        .select({ id: assistantConversations.id })
+        .from(assistantConversations)
+        .where(eq(assistantConversations.workspaceId, fresh!.id));
+      expect(left).toEqual([{ id: kept }]);
+      await db.delete(workspaces).where(eq(workspaces.id, fresh!.id));
+    });
+
+    it("can be switched off: then no chat expires, however old", async () => {
       const ids = await addChats(2, { usedAt: () => new Date("2020-01-01T00:00:00Z") });
       expect((await privacyMaintenanceDue(ctx.handle.db, acme)).assistantChats).toBe(0);
       await runPrivacyMaintenance(ctx.handle.db, { workspaceId: acme });
@@ -230,24 +248,24 @@ describe("assistant chat history", () => {
     });
 
     it("is set by owners and admins only, within bounds, and shown to everyone", async () => {
-      const patch = (cookie: string, assistantRetentionMonths: unknown) =>
+      const patch = (cookie: string, assistantRetentionDays: unknown) =>
         ctx.req("/v1/workspaces/acme/settings", {
           method: "PATCH",
           cookie,
-          json: { assistantRetentionMonths },
+          json: { assistantRetentionDays },
         });
       expect((await patch(marcus, 3)).status).toBe(403);
-      for (const bad of [0, -1, 1.5, 121, "3"]) expect((await patch(ada, bad)).status, `${bad}`).toBe(400);
-      expect((await (await patch(ada, 3)).json()).assistantRetentionMonths).toBe(3);
+      for (const bad of [0, -1, 1.5, 3651, "3"]) expect((await patch(ada, bad)).status, `${bad}`).toBe(400);
+      expect((await (await patch(ada, 3)).json()).assistantRetentionDays).toBe(3);
       const seen = await (await ctx.req("/v1/workspaces/acme/settings", { cookie: marcus })).json();
-      expect(seen.assistantRetentionMonths).toBe(3);
-      expect((await (await patch(ada, null)).json()).assistantRetentionMonths).toBeNull();
+      expect(seen.assistantRetentionDays).toBe(3);
+      expect((await (await patch(ada, null)).json()).assistantRetentionDays).toBeNull();
     });
 
     it("treats an expired chat as gone before the worker has run", async () => {
       const [expired] = await addChats(1, { usedAt: old });
       const [kept] = await addChats(1);
-      await setRetention(3);
+      await setRetention(90);
       expect(await list()).toMatchObject({ conversations: [{ id: kept }], total: 1 });
       expect((await ctx.req(`${CHATS}/${expired}`, { cookie: ada })).status).toBe(404);
       const send = await ctx.req(`${CHATS}/${expired}/messages`, {
@@ -265,7 +283,7 @@ describe("assistant chat history", () => {
       await addChats(2, { usedAt: old, userId: marcusId });
       const kept = await addChats(2);
       const elsewhere = await addChats(1, { usedAt: old, workspaceId: other });
-      await db.update(workspaces).set({ assistantRetentionMonths: 3 }).where(eq(workspaces.id, acme));
+      await db.update(workspaces).set({ assistantRetentionDays: 90 }).where(eq(workspaces.id, acme));
       expect((await privacyMaintenanceDue(db, acme)).assistantChats).toBe(7);
 
       const partial = await runPrivacyMaintenance(db, { workspaceId: acme, chatBatch: 2, maxBatches: 2 });

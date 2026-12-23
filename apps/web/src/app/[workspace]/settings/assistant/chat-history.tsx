@@ -21,7 +21,7 @@ import { errorMessage } from "@/lib/auth-client";
 const chats = (n: number) => `${n} ${n === 1 ? "chat" : "chats"}`;
 
 /** The viewer's stored chats in this workspace: how many, how long they are kept, and deleting them all. */
-export function ChatHistory({ total, retentionMonths }: { total: number; retentionMonths: number | null }) {
+export function ChatHistory({ total, retentionDays }: { total: number; retentionDays: number | null }) {
   const router = useRouter();
   const { deleteAllConversations } = useAssistant();
   const [open, setOpen] = useState(false);
@@ -47,8 +47,8 @@ export function ChatHistory({ total, retentionMonths }: { total: number; retenti
           <CardTitle>Chat history</CardTitle>
           <CardDescription>
             Only you can see your chats.{" "}
-            {retentionMonths
-              ? `This workspace deletes a chat ${retentionMonths} ${retentionMonths === 1 ? "month" : "months"} after you last used it.`
+            {retentionDays
+              ? `This workspace deletes a chat ${retentionDays} ${retentionDays === 1 ? "day" : "days"} after you last used it.`
               : "They are kept until you delete them."}
           </CardDescription>
         </CardHeader>

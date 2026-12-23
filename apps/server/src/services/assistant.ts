@@ -15,7 +15,6 @@ import {
 } from "@knotworking/db";
 import { and, asc, count, desc, eq, gte, sql } from "drizzle-orm";
 import { notFound } from "../errors";
-import { monthsBefore } from "./retention-dates";
 
 /**
  * The assistant's conversations and messages. All personal, so writes go straight to the tables
@@ -50,15 +49,15 @@ export const messageView = (m: MessageRow) => ({
 export type AssistantMessageView = ReturnType<typeof messageView>;
 
 /**
- * Chats last used before this instant are past the workspace's `assistantRetentionMonths`; null when
+ * Chats last used before this instant are past the workspace's `assistantRetentionDays`; null when
  * it keeps them. Privacy maintenance deletes them; until it has run, the reads below treat them as gone.
  */
 export async function assistantChatCutoff(db: Executor, workspaceId: string, now = new Date()) {
   const [row] = await db
-    .select({ months: workspaces.assistantRetentionMonths })
+    .select({ days: workspaces.assistantRetentionDays })
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId));
-  return row?.months ? monthsBefore(now, row.months) : null;
+  return row?.days ? new Date(now.getTime() - row.days * 86_400_000) : null;
 }
 
 /** The caller's own chats in this workspace that have not expired. */

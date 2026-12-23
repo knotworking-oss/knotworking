@@ -27,7 +27,7 @@ describe.skipIf(!process.env.TEST_POSTGRES_URL)("assistant chat retention on Pos
         id: workspaceId,
         slug: `chats-${workspaceId.slice(-12)}`,
         name: "Chat retention test",
-        assistantRetentionMonths: 1,
+        assistantRetentionDays: 30,
       });
       const old = new Date(Date.now() - 100 * 86_400_000);
       const chat = async () =>

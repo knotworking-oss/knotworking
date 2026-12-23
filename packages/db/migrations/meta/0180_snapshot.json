@@ -1,5 +1,5 @@
 {
-  "id": "6261dde1-efae-4996-9fe5-e79478e9f611",
+  "id": "be6f95e0-f743-426b-9893-b8fd456dfa66",
   "prevId": "e7805a98-3a05-43bb-ae3a-aa3427c5f59f",
   "version": "7",
   "dialect": "postgresql",
@@ -2703,11 +2703,12 @@
           "notNull": true,
           "default": false
         },
-        "assistant_retention_months": {
-          "name": "assistant_retention_months",
+        "assistant_retention_days": {
+          "name": "assistant_retention_days",
           "type": "integer",
           "primaryKey": false,
-          "notNull": false
+          "notNull": false,
+          "default": 30
         },
         "primary_facility_id": {
           "name": "primary_facility_id",
@@ -2768,9 +2769,9 @@
           "name": "workspaces_closed_task_window_days_check",
           "value": "\"workspaces\".\"closed_task_window_days\" between 1 and 3650"
         },
-        "workspaces_assistant_retention_months_check": {
-          "name": "workspaces_assistant_retention_months_check",
-          "value": "\"workspaces\".\"assistant_retention_months\" between 1 and 120"
+        "workspaces_assistant_retention_days_check": {
+          "name": "workspaces_assistant_retention_days_check",
+          "value": "\"workspaces\".\"assistant_retention_days\" between 1 and 3650"
         }
       },
       "isRLSEnabled": false

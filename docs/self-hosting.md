@@ -190,9 +190,10 @@ periods:
 - **Candidates** (Recruitment settings, off unless set): candidates with no active or hired
   application whose last application closed that long ago are anonymised, and their files are
   queued for [attachment cleanup](#attachment-cleanup).
-- **Assistant chats** (Workspace settings, off unless set): every member's chats last used that long
-  ago are deleted with their messages. They can't be opened or listed from the moment they fall due.
-  See [Chat history](assistant.md#chat-history).
+- **Assistant chats** (Workspace settings, 30 days unless changed): every member's chats last used that
+  long ago are deleted with their messages. They can't be opened or listed from the moment they fall due.
+  See [Chat history](assistant.md#chat-history). Existing workspaces get the 30 days when they update: see
+  [Updates](#5-updates).
 
 It runs for every workspace, including idle ones, whether or not the modules are on and whether or
 not the notification sweep is (`NOTIFICATION_SWEEP_INTERVAL_SECONDS=0` does not pause it).
@@ -366,6 +367,8 @@ docker compose --env-file deploy/.env up -d --build
 Database migrations run automatically when the API container starts.
 
 > **Issues became tasks.** The update that renamed issues to tasks also removed task codes like `ENG-42`. Your data is kept: the migration renames the tables in place. Links that used the old codes (`/acme/issue/ENG-42`) no longer work, so copy fresh links from the task page.
+
+> **Unused assistant chats now expire.** The update that adds migration `0180_assistant_retention` gives every workspace, existing ones included, a 30-day limit. Chats nobody has used for longer are hidden at once and deleted for good about a minute after the API starts. To keep them, do this before updating: back up the database, apply the migrations from a checkout of the new version (`pnpm db:migrate` with `DATABASE_URL` or `MIGRATE_DATABASE_URL` pointing at the database), run `update workspaces set assistant_retention_days = null;` (or the number of days you want), then update as above. Owners and admins can change it later in Workspace settings.
 
 ### Sync history cutover
 

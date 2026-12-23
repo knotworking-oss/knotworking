@@ -336,7 +336,7 @@ export async function getWorkspaceSettings(
       financialYearStartMonth: workspaces.financialYearStartMonth,
       closedTaskWindowDays: workspaces.closedTaskWindowDays,
       requireTwoFactor: workspaces.requireTwoFactor,
-      assistantRetentionMonths: workspaces.assistantRetentionMonths,
+      assistantRetentionDays: workspaces.assistantRetentionDays,
     })
     .from(workspaces)
     .where(eq(workspaces.id, workspaceId));
@@ -348,7 +348,7 @@ export async function getWorkspaceSettings(
     financialYearStartMonth: effectiveFinancialYearStartMonth(row?.financialYearStartMonth),
     closedTaskWindowDays: row?.closedTaskWindowDays ?? DEFAULT_CLOSED_TASK_WINDOW_DAYS,
     requireTwoFactor: row?.requireTwoFactor ?? false,
-    assistantRetentionMonths: row?.assistantRetentionMonths ?? null,
+    assistantRetentionDays: row?.assistantRetentionDays ?? null,
   };
 }
 
@@ -395,7 +395,7 @@ export async function updateWorkspaceSettings(
       financialYearStartMonth: effectiveFinancialYearStartMonth(row!.financialYearStartMonth),
       closedTaskWindowDays: row!.closedTaskWindowDays,
       requireTwoFactor: row!.requireTwoFactor,
-      assistantRetentionMonths: row!.assistantRetentionMonths,
+      assistantRetentionDays: row!.assistantRetentionDays,
     };
   });
 }

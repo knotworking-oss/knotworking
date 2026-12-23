@@ -1,8 +1,8 @@
 "use client";
 
 import {
-  ASSISTANT_MAX_RETENTION_MONTHS,
-  assistantRetentionMonthsSchema,
+  ASSISTANT_MAX_RETENTION_DAYS,
+  assistantRetentionDaysSchema,
   MAX_CLOSED_TASK_WINDOW_DAYS,
   closedTaskWindowDaysSchema,
   financialYearOf,
@@ -103,19 +103,19 @@ export function ClosedTaskWindowForm({
 /** How long unused assistant chats are kept, for every member. Blank keeps them. */
 export function AssistantRetentionForm({
   slug,
-  months,
+  days,
   canManage,
 }: {
   slug: string;
-  months: number | null;
+  days: number | null;
   canManage: boolean;
 }) {
   const router = useRouter();
-  const [value, setValue] = useState(months?.toString() ?? "");
+  const [value, setValue] = useState(days?.toString() ?? "");
   const [saving, setSaving] = useState(false);
-  const parsed = assistantRetentionMonthsSchema.safeParse(value.trim() === "" ? null : Number(value));
-  const next = parsed.success ? parsed.data : months;
-  const shortens = next !== null && (months === null || next < months);
+  const parsed = assistantRetentionDaysSchema.safeParse(value.trim() === "" ? null : Number(value));
+  const next = parsed.success ? parsed.data : days;
+  const shortens = next !== null && (days === null || next < days);
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -125,7 +125,7 @@ export function AssistantRetentionForm({
       await unwrap(
         browserApi().v1.workspaces[":slug"].settings.$patch({
           param: { slug },
-          json: { assistantRetentionMonths: parsed.data },
+          json: { assistantRetentionDays: parsed.data },
         }),
       );
       toast.success(parsed.data === null ? "Assistant chats are kept" : "Assistant chat retention saved");
@@ -142,12 +142,12 @@ export function AssistantRetentionForm({
       <h3 className="font-medium">Assistant chats</h3>
       <Card className="px-4">
         <Field>
-          <FieldLabel htmlFor="assistant-retention">Delete unused chats after (months)</FieldLabel>
+          <FieldLabel htmlFor="assistant-retention">Delete unused chats after (days)</FieldLabel>
           <Input
             id="assistant-retention"
             type="number"
             min={1}
-            max={ASSISTANT_MAX_RETENTION_MONTHS}
+            max={ASSISTANT_MAX_RETENTION_DAYS}
             value={value}
             placeholder="Keep"
             onChange={(e) => setValue(e.target.value)}
@@ -160,7 +160,7 @@ export function AssistantRetentionForm({
           {canManage && shortens && (
             <p role="alert" className="text-sm text-destructive">
               Saving deletes every member&apos;s chats that haven&apos;t been used for {next}{" "}
-              {next === 1 ? "month" : "months"}. This can&apos;t be undone.
+              {next === 1 ? "day" : "days"}. This can&apos;t be undone.
             </p>
           )}
           {canManage && (
@@ -168,7 +168,7 @@ export function AssistantRetentionForm({
               type="submit"
               size="sm"
               className="self-start"
-              disabled={!parsed.success || parsed.data === months || saving}
+              disabled={!parsed.success || parsed.data === days || saving}
             >
               Save
             </Button>

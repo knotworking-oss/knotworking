@@ -15,23 +15,23 @@ describe("AssistantRetentionForm", () => {
   const save = () => screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
 
   it("warns before a shorter period deletes chats, not when it keeps them longer", () => {
-    render(<AssistantRetentionForm slug="acme" months={6} canManage />);
+    render(<AssistantRetentionForm slug="acme" days={30} canManage />);
     expect(save().disabled).toBe(true);
-    fireEvent.change(field(), { target: { value: "3" } });
-    expect(screen.getByRole("alert").textContent).toMatch(/deletes every member's chats.*3 months/);
-    for (const longer of ["12", ""]) {
+    fireEvent.change(field(), { target: { value: "7" } });
+    expect(screen.getByRole("alert").textContent).toMatch(/deletes every member's chats.*7 days/);
+    for (const longer of ["90", ""]) {
       fireEvent.change(field(), { target: { value: longer } });
       expect(screen.queryByRole("alert")).toBeNull();
       expect(save().disabled).toBe(false);
     }
-    for (const bad of ["0", "121", "1.5"]) {
+    for (const bad of ["0", "3651", "1.5"]) {
       fireEvent.change(field(), { target: { value: bad } });
       expect(save().disabled).toBe(true);
     }
   });
 
   it("is read-only for members", () => {
-    render(<AssistantRetentionForm slug="acme" months={null} canManage={false} />);
+    render(<AssistantRetentionForm slug="acme" days={null} canManage={false} />);
     expect(field().readOnly).toBe(true);
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
   });

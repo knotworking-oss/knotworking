@@ -21,7 +21,7 @@ export default async function AssistantSettingsPage({ params }: { params: Promis
       </PageHeader>
       <div className="flex-1 overflow-y-auto">
         <KeysManager keys={keys} settings={settings} />
-        <ChatHistory total={chatCount} retentionMonths={boot.workspace.assistantRetentionMonths} />
+        <ChatHistory total={chatCount} retentionDays={boot.workspace.assistantRetentionDays} />
       </div>
     </>
   );

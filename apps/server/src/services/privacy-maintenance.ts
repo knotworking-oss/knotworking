@@ -27,12 +27,12 @@ import { anonymiseExpiredCandidates, countExpiredCandidates } from "./recruitmen
  *   hired application, whose last application closed before the period, are anonymised and their
  *   files queued for deletion (`attachment_deletions`).
  *
- * - **Assistant chats** (`assistantRetentionMonths`, workspace settings; off unless set): every
- *   member's chats last used before the period are deleted with their messages.
+ * - **Assistant chats** (`assistantRetentionDays`, workspace settings; 30 days unless changed, null
+ *   keeps them): every member's chats last used before the period are deleted with their messages.
  *
  * All run for every workspace whatever modules are on, in this installation or the workspace:
- * data kept while a module was on still expires after it is switched off. Months are calendar
- * months, clamped at short month ends (`monthsBefore`).
+ * data kept while a module was on still expires after it is switched off. Visitor and
+ * candidate months are calendar months, clamped at short month ends (`monthsBefore`).
  *
  * **Batches.** Each batch is one short transaction of at most `batchSize` rows. A workspace is
  * worked until nothing is due or `maxBatches` per kind is reached; the next pass continues.
